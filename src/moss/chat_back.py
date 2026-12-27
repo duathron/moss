@@ -33,7 +33,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
             last = receipt.last_text(conn, member_id, now, knew)
             if last is not None and last.kind == "back":
                 return NOTHING_BACK_TEXT
-            if chat_plans.has_plan(member_id) and (last is None or last.kind in ("plan", "proposal")):
+            if chat_plans.has_plan(member_id) and (last is None or last.kind == "plan"):
                 return None
             way_out = None if last is None or last.kind != "info" else last.thing
             text = CHANGE_TEXT if last is not None and last.about == "setting" else WAY_OUT_TEXT

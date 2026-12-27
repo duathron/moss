@@ -33,8 +33,6 @@ MOST_CHARS: Final = 200  # of one point
 MOST_KNOWN: Final = 10  # lines about what is there already
 MOST_HITS: Final = 2  # for one point
 TIMES_TOLD: Final = 2  # weekly briefings, then it is let go
-MOST_LINES: Final = 6  # below the heading of the weekly block
-MOST_THOUGHTS: Final = 5
 _LONG_TITLE: Final = 100  # characters of a thought in a weekly line, and of all that are let go in one
 _SHORT_TITLE: Final = 40
 
@@ -55,9 +53,7 @@ NOT_ALL_TEXT: Final = "{n} bleibt als Gedanke stehen, weil nicht alles davon im 
 STAYS_TEXT: Final = "{n} bleibt als Gedanke bei euch beiden stehen."
 NO_MONTH_TEXT: Final = "{n} wartet auf {word}, nicht auf einen Monat. {nothing}"
 NO_THOUGHTS_TEXT: Final = "Gerade habe ich keinen Gedanken. Neue: Kopf leeren: …"
-SUNDAY_TEXT: Final = "Sonntags stehen höchstens 5 Gedanken im Wochenbriefing, alle zeigt: zeig Gedanken."
-LET_GO_ONE: Final = "Ich spreche es nicht mehr an, es bleibt unter Was weißt du über Gedanken?"
-LET_GO_MORE: Final = "Ich spreche sie nicht mehr an, sie bleiben unter Was weißt du über Gedanken?"
+SUNDAY_TEXT: Final = "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken."
 
 _HOW_MANY: Final = ("", "Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs", "Sieben", "Acht", "Neun", "Zehn", "Elf")
 _EMPTY_HEAD: Final = re.compile(r"kopf[\s-]*(?:leeren\b|leer\s*(?=:|\W*\Z))[\s:.,;!–-]*(.*)", re.IGNORECASE | re.DOTALL)
@@ -567,8 +563,9 @@ def claim(
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    """Every thought in two briefings of this parent, then once that moss lets it go. One with a month waits for the
-    first Sunday of it; a briefing that is caught up on Monday is still the one of its Sunday."""
+    """Only how many wait, and the command that shows them. Every thought counts in two briefings of this parent, then
+    moss says once that it lets it go. One with a month waits for the first Sunday of it; a briefing that is caught up
+    on Monday is still the one of its Sunday."""
     sunday = today - timedelta(days=today.isoweekday() % 7)
     thoughts = keep.thoughts(conn, member_id)
     planned = _became_plans(_links(conn, member_id), thoughts)
@@ -577,26 +574,17 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
         for one in thoughts
         if one.state == "kept" and one.word is None and one.number not in planned
         if one.month is None or one.month <= sunday
+        if one.told <= TIMES_TOLD
     ]
-    due, over = [one for one in awake if one.told < TIMES_TOLD], [one for one in awake if one.told == TIMES_TOLD]
-    let_go, closing = _closing(over)
-    room = MOST_LINES - (closing is not None)
-    if len(due) > min(room, MOST_THOUGHTS):
-        room = min(room - 1, MOST_THOUGHTS)
-    lines = [Line(_line(one), one.number) for one in due[:room]]
-    if len(due) > room:
-        lines.append(Line(f"und {len(due) - room} weitere"))
-    if not lines and closing is None:
+    if not awake:
         return None
-    heading = None
-    if due:
-        n = due[0].number
-        heading = f"Gedanken. Aufheben: behalte {n}, planen: plane {n} am …, weg damit: Vergiss {n}"
-
-    def sent(shown: tuple[int, ...]) -> None:
-        keep.told(conn, member_id, (*shown, *let_go), today)
-
-    return Part(heading, tuple(lines), closing, sent=sent)
+    n, over = len(awake), sum(one.told == TIMES_TOLD for one in awake)
+    text = f"{n} {'Gedanke wartet' if n == 1 else 'Gedanken warten'}, ansehen: zeig Gedanken"
+    if over:
+        which = f"Die {over} ältesten davon" if 1 < over < n else "Den ältesten davon" if over < n else ""
+        which = which or ("Ihn" if n == 1 else "Sie alle")
+        text = f"{text}. {which} spreche ich danach nicht mehr an."
+    return Part(None, (Line(text),), sent=lambda shown: keep.told(conn, member_id, (o.number for o in awake), today))
 
 
 def _line(thought: Thought, most: int = _LONG_TITLE) -> str:
@@ -604,20 +592,6 @@ def _line(thought: Thought, most: int = _LONG_TITLE) -> str:
     if thought.is_shared and not thought.is_own and thought.origin == "parent":
         whose = ", vom anderen Elternteil"
     return f"{thought.number} {_short(thought.text, most)}{whose}"
-
-
-def _closing(over: Sequence[Thought]) -> tuple[list[int], str | None]:
-    """As many as one line can name. The others are let go a week later."""
-    numbers, names = list[int](), list[str]()
-    for one in over:
-        name = _short(one.text, _SHORT_TITLE)
-        if len(", ".join((*names, name))) > _LONG_TITLE:
-            break
-        numbers.append(one.number)
-        names.append(name)
-    if not names:
-        return [], None
-    return numbers, f"Losgelassen: {', '.join(names)}. {LET_GO_ONE if len(names) == 1 else LET_GO_MORE}"
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:

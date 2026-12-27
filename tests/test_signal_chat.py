@@ -116,11 +116,12 @@ def test_12_what_is_private_and_every_message_of_moss_goes_only_to_its_parent(ch
         (MIKA, ("Armbanduhr", "Schleife"), ("Ohrring", "Quittung")),
     ):
         got = chat.to(who)
-        # the reminder, its nudge, the briefing of the week, the proposal
-        assert [m.split()[0] for m in got] == ["Erinnerung:", "Noch", "Eure", "Vorschlag"]
+        # the reminder, its nudge, the briefing of the week with the title of the proposal
+        assert [m.split()[0] for m in got] == ["Erinnerung:", "Noch", "Eure"]
         assert all(any(word in m for m in got) for word in own)
         assert not any(word in m for m in got for word in other)
     assert all(len(to) == 1 for to, _ in chat.bridge.sent)
+    assert "noch nicht ganz gesehen" in chat.say("02-07 18:04", f"ja {ring}", JONAS)
     assert "Eingeplant: „Ohrring“." in chat.say("02-07 18:05", f"ja {ring}", JONAS)
     assert "Ohrring" not in chat.say("02-07 18:06", f"zeig {ring}", MIKA)
     assert "Ohrring" not in chat.say("02-07 18:07", f"ja {ring}", MIKA)

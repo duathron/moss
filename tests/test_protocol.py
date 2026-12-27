@@ -6,6 +6,7 @@ file.
 
 import json
 import logging
+import re
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -25,6 +26,9 @@ from test_sundays import begin
 from moss import (
     admin,
     backup,
+    chat_match,
+    chat_over,
+    chat_plans,
     cli_text,
     confirm,
     keep,
@@ -222,7 +226,7 @@ def test_what_becomes_a_thought_later_is_taken_out_again(on: Desk) -> None:
     on.say("Irgendwas mit dem Keller und dem Schimmel")
     on.say("ja")
     assert "Schimmel" not in on.bytes and "Regal" in on.bytes
-    assert on.notes()[-1] == on.notes()[-2] == LEFT_OUT
+    assert on.notes()[-1] == LEFT_OUT and on.notes()[-2] == ("nobody", 0, None, None)  # it counts, without its text
 
 
 def test_a_name_that_only_the_other_parent_has_given_leaves_no_placeholder(on: Desk) -> None:
@@ -636,3 +640,87 @@ def test_a_short_answer_of_the_sunday_may_stand_in_it(on: Desk) -> None:
         ask_only(on, topic)
         by, _, message, reply = on.noted(text)
         assert (by, message) == ("code", text) and "UNBEKANNT" not in reply, reply
+
+
+def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:
+    """Every text of these files that has no gap, but not a bare word and what is only for one of them."""
+    for module, private in ((chat_match, {"OK_TEXT"}), (chat_over, {"GREETING_TEXT"}), (chat_plans, {"STAYS_TEXT"})):
+        texts = {name: text for name, text in vars(module).items() if name.endswith("_TEXT") and isinstance(text, str)}
+        told = {name for name, text in texts.items() if "{" not in text and protocol._own_words(text).strip()}
+        assert told == private, module.__name__
+
+
+# ---- what was misunderstood stays, without its text (corrections of wave 9) --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Das mit dem Keller und dem Dings",
+        "Wir bräuchten mal so ein Gestell",
+        "Irgendwas ist mit dem Zaun hinten",
+        "Der Schuppen quietscht schon wieder",
+    ],
+)
+def test_a_misunderstood_sentence_that_becomes_a_thought_still_counts(on: Desk, text: str) -> None:
+    on.say("Erinnere mich morgen um 9 an das Paket")
+    on.say(text)
+    assert on.notes()[-1][0] == "nobody" and text in on.bytes
+    on.say("ja")
+    assert [one.text for one in keep.thoughts(on.conn, M1)] == [text]
+    first, second, _ = on.notes()
+    assert second == ("nobody", 0, None, None) and first[2] is not None and text not in on.bytes
+    shown = on.say("Protokoll")
+    assert "nicht verstanden, ohne Text" in shown and text not in shown
+    number = re.search(r"Nummer (\d+), [^\n]*nicht verstanden, ohne Text", shown)
+    assert number is not None
+    said = on.say(f"melden {number[1]}")
+    assert said == protocol.NO_TEXT_LEFT_TEXT.format(n=number[1])
+
+
+def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:
+    """The filter knows no word that moss begins a sentence with; a name is a name in every sentence."""
+    says = (
+        "Wer macht was?",
+        "Rückgängig machen: zurück",
+        "Dein Morgenbriefing kommt um 07:00 Uhr.",
+        "Überspringen geht auch.",
+        "Gedanken zeigt: zeig Gedanken",
+    )
+    for text in says:
+        parts = protocol._own_and_others(text, frozenset({"mika", "jonas"}))
+        assert not re.search("[A-ZÄÖÜ]", "".join(part for part, is_own in parts if not is_own)), text
+    for text, name in (
+        ("Wer macht was? Mika, Jonas oder du?", "Mika"),
+        ("Eingeplant: „Rückgängig“.", "Rückgängig"),  # in quotes it is a word of the parent
+        ("Dattelpalme kenne ich noch nicht.", "Dattelpalme"),
+        ("Mikas Morgenbriefing", "Mikas"),
+        ("Zoo mit Erna", "Erna"),
+        ("Am Sonntag kommt das Wochenbriefing.", "Sonntag"),  # here a name of the family is a word of moss too
+    ):
+        parts = protocol._own_and_others(text, frozenset({"mika", "mikas", "jonas", "sonntag"}))
+        assert any(name in part for part, is_own in parts if not is_own), text
+    for text in ("Briefing um 7", "zeig", "zurück", "Was ist offen?", "Überspringen", "Kuchen und Wasser irgendwie"):
+        assert "UNBEKANNT" not in on.noted(text)[3], text
+    note = on.noted("Kuchen für Mika backen am 20.2. und Dattelpalme gießen")
+    assert "Mika" not in f"{note[2]}{note[3]}"
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["Schick", "Kind", "Mensch", "Gut", "Morgen", "Voller", "Kurzes", "Rückgängig", "Papiermüll", "Sonntag"],
+)
+def test_a_word_of_moss_that_a_parent_calls_a_name_is_one_in_the_file(on: Desk, word: str) -> None:
+    number = memory.propose(on.conn, memory.Word(word), created_by=None, private=False, health=False, now=on.now)
+    said = on.say(f"nein {number}")
+    assert f"Unser Tier heißt {word}" in said  # null control: moss itself says it
+    reply = on.notes()[-1][3]
+    assert reply is not None and "Unser Tier heißt PERSON_" in reply and word not in reply
+
+
+@pytest.mark.parametrize("place", ["An der Alten Post 3", "Unter den Linden 7", "Frau Morgen", "Herrn Sonntag"])
+def test_a_place_in_a_message_is_not_cut_at_a_word_of_moss_in_the_answer(on: Desk, place: str) -> None:
+    said = on.say(f"Erinnere mich morgen um 10 Uhr an Paket {place} und um 17:15 Uhr Ben abholen")
+    assert place in said  # moss itself says it
+    note = on.notes()[-1]
+    assert place not in f"{note[2]}{note[3]}"

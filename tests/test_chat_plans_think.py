@@ -183,6 +183,24 @@ def test_a_present_for_the_other_parent_becomes_private(say: Chat, claude: Fake)
     assert "Ring holen" not in texts and any(stored(say.conn, n, M1).private for n in mine)
 
 
+@pytest.mark.parametrize(
+    ("text", "is_private"),
+    [
+        ("plane Laufschuhe für Papa zum Geburtstag am 20.2.", True),
+        ("plane Laufschuhe für Mika zum Geburtstag am 20.2.", False),
+        ("plane Geburtstag von Papa am 20.2.", False),
+    ],
+)
+def test_something_for_the_day_of_a_parent_is_a_present_whatever_claude_says(
+    say: Chat, claude: Fake, text: str, is_private: bool
+) -> None:
+    claude.answers.append(answer(titel="Laufschuhe", anlass="Geburtstag", fragen=[]))
+    reply = say(text)
+    [number] = open_plans(say.conn)
+    assert (open_plans(say.conn, M2) == []) is is_private
+    assert (f"gemeinsam {number}" in reply) is is_private
+
+
 PRESENTS = ("Ich schenke Papa ein Fahrrad", "Das Geschenk für Papa ist ein Fahrrad", "Wir schenken ihm ein Fahrrad")
 
 
@@ -963,3 +981,39 @@ def test_every_printed_command_of_a_run_is_understood(say: Chat, claude: Fake) -
     seen = printed(say(f"denk {number}"))
     assert seen == [f"denk {number}"]
     assert all(chat_plans.command(one, ()) is not None for one in seen)
+
+
+def test_guessed_steps_that_come_too_late_are_spread_from_tomorrow_on(say: Chat, claude: Fake) -> None:
+    """Friday, 15 January. Claude does not know how near the day is, and must not: it is a birthday of the family."""
+
+    def days(order: str, target: str, *steps: tuple[str, str]) -> dict[str, str]:
+        claude.answers.append(answer(*(step(text, day) for text, day in steps), zieltag=target, fragen=[]))
+        before = set(open_plans(say.conn))
+        say(order)
+        new = min(set(open_plans(say.conn)) - before)  # a present is a plan of its own, behind it
+        return {one.text: f"{one.due_on:%m-%d}" for one in content(say.conn, new).steps}
+
+    ahead = [("Ort", 42), ("Raum", 40), ("Gäste", 21), ("Hilfe", 14), ("Spiele", 10), ("Kuchen", 1)]
+    counted = [(text, f"Zieltag minus {n}") for text, n in ahead]
+    found = days("plane Mikas Geburtstag am 29.1.", "2027-01-29", *counted)
+    assert found == {
+        **{"Ort": "01-16", "Raum": "01-16", "Gäste": "01-17", "Hilfe": "01-18"},
+        **{"Spiele": "01-19", "Kuchen": "01-28"},
+    }
+    assert "Geburtstag am DATUM_1" in claude.text
+    assert not any(told in claude.text for told in ("29.1", "01-29", "29. Januar", "Wochen", "14"))
+    # a named day stays, also as the first one that still fits; without one it is a week at most
+    order, named = "plane Theater am 20.2., Karten bis 18.1.", ("Karten", "2027-01-18")
+    late = [(f"Schritt {n}", f"Zieltag minus {60 - n}") for n in range(4)]
+    assert list(days(order, "2027-02-20", *late, named).values()) == ["01-16", "01-16", "01-17", "01-17", "01-18"]
+    assert list(days("plane Zoo am 20.2.", "2027-02-20", *late).values()) == ["01-16", "01-17", "01-19", "01-21"]
+    # the other parent could read a present from a gap: it takes no day from the steps for both
+    present = ("Geschenk für Jonas kaufen", "Zieltag minus 34")  # Sunday, 17 January
+    assert list(days("plane Kino am 20.2.", "2027-02-20", *late, present).values()) == [
+        *("01-16", "01-17", "01-19", "01-21")
+    ]
+    # nothing guessed is put behind a deadline of today
+    due = ("Karten", "2027-01-15")
+    assert set(days("plane Zirkus am 20.2., Karten bis heute 15.1.", "2027-02-20", *late, due).values()) == {"01-15"}
+    # no room: what should be done before tomorrow is for today
+    assert set(days("plane Oper am 16.1.", "2027-01-16", *late).values()) == {"01-15"}

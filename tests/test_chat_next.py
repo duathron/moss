@@ -187,7 +187,7 @@ def test_it_is_never_let_go_like_an_ordinary_thought(home: Home) -> None:
     home.say(CAP)
     keep.carry_out(home.conn, M1, memory.Gathered("thoughts", ("Turnbeutel",)), int(home.now.timestamp()))
     weeks = [home.week(f"2027-{day} 18:00")[M1] for day in ("02-07", "02-14", "02-21", "02-28")]
-    assert "Losgelassen: „Turnbeutel“." in weeks[2]  # null control
+    assert "1 Gedanke wartet, " in weeks[2] and "Gedanke" not in weeks[3]  # null control
     assert not any("Badekappe" in week for week in weeks)
     n = number(home) - 1
     assert f"{n} „Badekappe ist zu klein“, nur für dich, beim nächsten „Schwimmen“\n" in home.say("zeig Gedanken")

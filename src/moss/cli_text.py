@@ -114,6 +114,11 @@ QUOTED_SEVERAL_TEXT = (
     "Diese Erinnerung habe ich mehrmals geschickt, und ich weiß nicht, welche du meinst. "
     "Schreib es ohne Zitat, dann gilt es für die letzte."
 )
+WHAT_HOUR_TEXT = "Um wie viel Uhr? Schreib zum Beispiel: um 9"
+TWO_REMINDERS_TEXT = (
+    "Das sind zwei Erinnerungen, und ich merke mir immer nur eine auf einmal. Schick sie mir bitte einzeln, "
+    "gespeichert habe ich noch nichts."
+)
 QUOTED_GONE_TEXT = "Die Erinnerung, auf die du antwortest, wartet nicht mehr. Es hat sich nichts geändert."
 DISCARDED_TEXT = "Verworfen. Es wurde nichts gespeichert."
 EXPIRED_TEXT = "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."

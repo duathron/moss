@@ -1,4 +1,4 @@
-"""The open questions of running plans (part W6-6): the weekly briefing names them until they are answered, or until
+"""The open questions of running plans (part W6-6): the weekly briefing counts them until they are answered, or until
 this parent wants no questions about the plan. The other parent never learns of that."""
 
 import re
@@ -13,7 +13,7 @@ from moss.briefing import Line, Part
 from moss.cli_text import quote
 from moss.memory import Plan
 
-MOST_PLANS: Final = 3
+MOST_PLANS: Final = 3  # with their command
 _SWITCH: Final = re.compile(
     r"\s*(?:bitte\s+)?(?P<off>keine\s+)?fragen\s+(?:mehr\s+)?zu(?:m\s+vorhaben)?\s+#?(?P<number>[1-9][0-9]{0,8})"
     r"(?:\s*,?\s*bitte)?\s*[.!?]?\s*",
@@ -56,24 +56,26 @@ def claim(
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    """The next three plans with open questions. The numbers come from what this person sees, and from nothing else."""
+    """One line: how many there are, and the commands that show them, the next plan first. The numbers come from what
+    this person sees, and from nothing else."""
     quiet = memory.marks(conn, member_id, "quiet").keys()
     plans = [
         (e.content.target_on, e)
         for e in memory.entries(conn, member_id, "plan", "active")
-        if isinstance(e.content, Plan)
+        if isinstance(e.content, Plan) and quiet.isdisjoint((e.id, _original(conn, e.id)))
     ]
-    lines: list[Line] = []
-    for day, entry in sorted(plans, key=lambda one: (one[0], one[1].id)):
-        if len(lines) == MOST_PLANS:
-            break
-        count = len(chat_plans.open_questions(conn, member_id, entry, today))
-        if count and quiet.isdisjoint((entry.id, _original(conn, entry.id))):
-            text = (
-                f"{entry.id} {quote(memory.label(entry.content))}, {chat_plans.day_words(day, today)}: {count} offene "
-                f"{'Frage' if count == 1 else 'Fragen'}, ansehen mit zeig {entry.id}"
-            )
-            lines.append(Line(text, entry.id))
-    if not lines:
+    found = [
+        (entry, count)
+        for _, entry in sorted(plans, key=lambda one: (one[0], one[1].id))
+        if (count := len(chat_plans.open_questions(conn, member_id, entry, today)))
+    ]
+    if not found:
         return None
-    return Part("Offene Fragen:", tuple(lines), f"Nicht mehr fragen: Keine Fragen zu {lines[0].number}")
+    total = sum(count for _, count in found)
+    first = found[0][0]
+    about = quote(memory.label(first.content)) if len(found) == 1 else f"{len(found)} Vorhaben"
+    shown = ", ".join(f"zeig {entry.id}" for entry, _ in found[:MOST_PLANS])
+    text = f"{total} offene {'Frage' if total == 1 else 'Fragen'} zu {about}, ansehen: {shown}"
+    if len(found) > MOST_PLANS:
+        text += ". Alle Vorhaben zeigt: zeig"
+    return Part(None, (Line(text, first.id),))

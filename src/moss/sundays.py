@@ -1,10 +1,11 @@
 """The two Sundays of the first weeks with moss, and what comes of the answers (part W9-2).
 
 - On the first Sunday moss asks each parent three things, below their weekly briefing and one after the other: too
-  much or too little, too early or too late, what was missing. On the second one it says how it has understood them.
-  The rules for an open question are those of `settling`.
-- How many proposals a parent reads in full is theirs alone (`agenda.most_new`). The lead of new steps is for both
-  (`keep.lead`). What was missing is kept for the writer and changes nothing.
+  much or too little, too early or too late, what was missing. On the evening after the second one it says how it has
+  understood them. The rules for an open question are those of `settling`.
+- What has no place in the weekly briefing comes on a morning after it: `after_week` and `about_words`.
+- How many proposals the weekly briefing names is a parent's own choice (`agenda.most_new`). The lead of new steps is
+  for both (`keep.lead`). What was missing is kept for the writer and changes nothing.
 - Who takes care of what is only a word in a line of a briefing, ", meist Jonas" (`usually`). It changes no owner and no
   receiver, and nothing of it goes to Claude. Nobody learns an answer of the other before `_together` allows it.
 - `Einspielen` shows the overview at any time, `Einspielen neu` begins again, for this parent alone.
@@ -16,12 +17,27 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
-from moss import agenda, auth, brain, chat_plans, confirm, family, keep, memory, scheduler, settling, thinking
+from moss import (
+    agenda,
+    auth,
+    brain,
+    briefing,
+    chat_plans,
+    confirm,
+    family,
+    keep,
+    memory,
+    pilot,
+    scheduler,
+    settling,
+    thinking,
+)
 from moss.agenda import Item
+from moss.briefing import Line, Part
 from moss.cli_text import quote
-from moss.memory import Fact
+from moss.memory import Fact, Word
 from moss.scheduler import TZ
 from moss.settling import Before, Reply, Topic, Who
 
@@ -59,10 +75,10 @@ AGAIN_TEXT: Final = (
     "andere bleibt, bis du es änderst."
 )
 
-_IN_FULL: Final = {
-    1: "stelle ich dir nur einen meiner Vorschläge ausführlich vor, die anderen nur mit Titel",
-    3: "stelle ich dir bis zu drei meiner Vorschläge ausführlich vor, die anderen nur mit Titel",
-    5: "stelle ich dir bis zu fünf meiner Vorschläge ausführlich vor, die anderen nur mit Titel",
+_NAMED: Final = {
+    1: "nenne ich dir nur einen Vorschlag und dazu, was dringend ist, von den anderen nur die Zahl",
+    3: "nenne ich dir bis zu drei Vorschläge, von den anderen nur die Zahl",
+    5: "nenne ich dir bis zu fünf Vorschläge, von den anderen nur die Zahl",
 }
 _LEAD: Final = {
     1: "lege ich früher, je nach Anlass drei Tage oder eine Woche",
@@ -93,6 +109,14 @@ _STEPS: Final[dict[Topic, dict[int, re.Pattern[str]]]] = {
     "amount": {-1: _LESS, 0: _RIGHT, 1: _MORE},
     "lead": {-1: _LATER, 0: _RIGHT, 1: _EARLIER},
 }
+_OFFERED: Final = re.compile(
+    r"(?:(?:ja|nein|danke|das|es|war|ist|alles|so|eher|viel|etwas) )*(?:passt|gepasst|zu (?:viel|wenig|frueh|spaet))"
+    r"(?: (?:so|alles|danke|fuer mich))*"
+)
+# On the evening of the questions nobody means anything else by it, whatever moss has shown or asked since
+_ALONE: Final = re.compile(
+    r"(?:(?:danke|das|es|war|ist|alles|so|eher|viel|etwas) )*zu (?:viel|wenig|frueh|spaet)(?: (?:danke|fuer mich))?"
+)
 _ANSWERS: Final[dict[Topic, dict[int, str]]] = {
     "amount": {-1: "less", 0: "right", 1: "more"},
     "lead": {-1: "later", 0: "right", 1: "earlier"},
@@ -132,6 +156,73 @@ _OVERVIEW: Final = re.compile(
 )
 
 
+# ---- the mornings after a weekly briefing ------------------------------------------------------------------------
+
+MAX_WORDS: Final = 5  # unknown words in one question
+_WORDS_FROM: Final = 3  # Wednesday
+_SATURDAY: Final = 6
+
+
+def _week_of(conn: sqlite3.Connection, member_id: int, today: date) -> date | None:
+    """The day on which the weekly briefing of this week went out to this parent."""
+    sent = memory.marker(conn, f"weekly-{member_id}")
+    day = None if sent is None else date.fromisoformat(sent)
+    return day if day is not None and settling.sunday_of(today) <= day <= today else None
+
+
+def after_week(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """Once a week, on the first morning that has no other question: what was useful, and above it the line that the
+    weekly briefing has left for it. `nützlich` counts for the week of that briefing (`chat_family`)."""
+    day, sunday = _week_of(conn, member_id, today), settling.sunday_of(today)
+    if day is None or day == today or memory.noted(conn, member_id, "weekly", 0, sunday):
+        return None
+    found = keep.later(conn, member_id, sunday), _figures(conn, now, sunday), briefing.USEFUL_TEXT
+
+    def sent(shown: tuple[int, ...]) -> None:
+        memory.claim_notice(conn, member_id, "weekly", 0, sunday, counts=False, now=now)
+        keep.clear_later(conn, member_id)
+
+    return Part(None, tuple(Line(text) for text in found if text), sends=True, sent=sent)
+
+
+def _figures(conn: sqlite3.Connection, now: int, sunday: date) -> str:
+    """The sums of the week that is over. Without any request to Claude there is no line about its cost."""
+    text = pilot.summary(conn, now, sunday).replace("diese Woche", "letzte Woche")
+    year, week, _ = sunday.isocalendar()
+    used = conn.execute(
+        "SELECT 1 FROM pilot_count WHERE week = ? AND what IN ('tokens_in', 'tokens_out') AND n > 0",
+        (f"{year:04}-{week:02}",),
+    ).fetchone()
+    return text if used is not None else "\n".join(line for line in text.splitlines() if "gekostet" not in line)
+
+
+def about_words(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
+    """Once a week, from Wednesday on: the unknown words this person was not asked about yet, neither here nor in the
+    chat. On Saturday it is worth a briefing of its own."""
+    if today.isoweekday() == 7 or today.isoweekday() < _WORDS_FROM or _week_of(conn, member_id, today) is None:
+        return None
+    asked, words = memory.marks(conn, member_id, "asked"), []
+    for status in get_args(memory.Status):
+        for entry in memory.entries(conn, member_id, "word", status):
+            if entry.id in asked:
+                if date.fromisoformat(asked[entry.id]) > settling.sunday_of(today):
+                    return None
+            elif isinstance(entry.content, Word) and memory.is_open(entry, now) and entry.asked_again_at is None:
+                words.append((entry.id, quote(entry.content.word)))
+    words = words[:MAX_WORDS]
+    if not words:
+        return None
+    n = words[0][0]
+    named = ", ".join(f"{number} {word}" for number, word in words)
+    text = f"Kenne ich noch nicht: {named}. Ein normales Wort? Schreib zum Beispiel: ja {n}. Ein Name? Dann: nein {n}"
+
+    def sent(shown: tuple[int, ...]) -> None:
+        for number, _ in words:
+            memory.set_marker(conn, f"asked-{member_id}-{number}", today.isoformat())
+
+    return Part(None, (Line(text),), sends=today.isoweekday() == _SATURDAY, sent=sent)
+
+
 # ---- the evening of a weekly briefing ----------------------------------------------------------------------------
 
 
@@ -144,19 +235,24 @@ class Due:
 
 
 def due(conn: sqlite3.Connection, member_id: int, now: int) -> Due | None:
-    """What this parent gets below the weekly briefing that has just gone out."""
+    """What this parent gets in the evening: below the weekly briefing that has just gone out the questions, on an
+    evening after it the overview."""
     today = datetime.fromtimestamp(now, TZ).date()
+    if (briefed := _week_of(conn, member_id, today)) is None:
+        return None
     number, asked = settling.sunday_number(conn, member_id, today), settling._asked(conn, member_id)
     if number not in SUNDAYS or _overview_on(conn, member_id) is not None:
         return None
     topic, key = _next(conn, member_id), f"settling-sunday-{member_id}"
     is_missed = memory.marker(conn, key) is None and topic is not None  # nobody has asked yet: it begins today
     if number == 1 or settling.is_first_sunday(conn, member_id, today) or (is_missed and number < SUNDAYS[-1]):
-        if topic is None:
+        if topic is None or briefed != today:
             return None
         text = settling._text(conn, member_id, topic, now)
         text = FIRST_TEXT.format(question=text) if not any(one in asked for one in ORDER) else text
         return Due(text, lambda: settling._put(conn, member_id, topic, now))
+    if briefed == today:
+        return None
     # what was asked a week ago and has no answer comes this second time, and nothing new
     again = next((one for one in ORDER if one in asked and asked[one].state == "open"), None)
     again = again if again is not None and asked[again].tries < settling.MOST else None
@@ -193,6 +289,16 @@ def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: 
     """`settling.take`, with the questions of a Sunday and the commands of this file before it."""
     text = " ".join(chat_plans._words(typed))
     is_command = missed(typed) is not None or any(form.match(text) for form in (_OVERVIEW, _TURNED, _SETTING))
+    is_alone = _ALONE.fullmatch(text) is not None and "?" not in typed
+    if was.evening in _STEPS and not is_command:  # only the words that the question has offered, nothing around them
+        may_count = is_alone or (not was.has_other and _OFFERED.fullmatch(text) is not None)
+        step = _step(was.evening, typed) if may_count else None
+        if step is not None:
+            with memory._transaction(conn):
+                return _take(conn, member_id, was.evening, step, now)
+    open_one = was.evening or was.topic
+    if is_alone and open_one in _STEPS and _step(open_one, typed) is None:  # "zu viel" to "zu früh oder zu spät?"
+        return Reply(settling._again(conn, member_id, open_one, now))
     if was.topic not in ORDER and not is_command:
         return settling.take(conn, member_id, typed, now, was)
     with memory._transaction(conn):
@@ -287,7 +393,7 @@ def _take_amount(conn: sqlite3.Connection, member_id: int, wanted: int, now: int
     conn.execute("UPDATE settling SET most_new = ? WHERE member_id = ?", (new, member_id))
     _note(conn, member_id, "amount", (new > old) - (new < old) if step is None else step, now)
     end = AMOUNT_ENDS[new] if wanted != new else ""
-    text = AMOUNT_TEXT.format(amount=_IN_FULL[new], back="mehr" if new < old or new == 1 else "weniger")
+    text = AMOUNT_TEXT.format(amount=_NAMED[new], back="mehr" if new < old or new == 1 else "weniger")
     return Reply(end + text, f"Vorschläge: {old}" if new != old else None)
 
 
@@ -389,10 +495,12 @@ def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int
 
 def go_on(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before, *, asks: bool) -> str | None:
     """`settling.go_on`, and on the first Sunday the next of its questions, below the answer to the one before it."""
-    if was.topic not in ORDER:
-        return settling.go_on(conn, member_id, typed, now, was, asks=asks)
     today, asked = datetime.fromtimestamp(now, TZ).date(), settling._asked(conn, member_id)
-    before = asked.get(was.topic)  # None: `Einspielen neu`
+    is_answered = was.evening is not None and was.evening in asked and asked[was.evening].state != "open"
+    topic_before = was.evening if is_answered else was.topic
+    if topic_before not in ORDER:
+        return settling.go_on(conn, member_id, typed, now, was, asks=asks)
+    before = asked.get(topic_before)  # None: `Einspielen neu`
     is_evening = before is not None and before.at >= settling._day_start(now)  # on Monday the briefing asks again
     if asks or not is_evening or not settling.is_first_sunday(conn, member_id, today):
         return None
@@ -536,12 +644,12 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         lines += ["", "Für euch beide:", *shared]
     morning = scheduler.morning_on(conn, member_id, today + timedelta(days=1))
     amount, lead = agenda.most_new(conn, member_id), _own_lead(conn, member_id)
-    full = {1: "einer", 3: "bis zu drei", 5: "bis zu fünf"}[amount]
+    full = {1: "einer und dazu, was dringend ist", 3: "bis zu drei", 5: "bis zu fünf"}[amount]
     lines += [
         "",
         "Nur für dich:",
         f"Morgenbriefing um {morning:%H:%M} Uhr. Ändern: Briefing um {'8' if morning.hour != 8 else '7'}",
-        f"Neue Vorschläge ausführlich: {full}. Ändern: Vorschläge: {'mehr' if amount == 1 else 'weniger'}",
+        f"Vorschläge am Sonntag: {full}. Ändern: Vorschläge: {'mehr' if amount == 1 else 'weniger'}",
         f"{_LEAD_IS[lead]}. Ändern: Vorlauf: {'früher' if lead < 0 else 'später'}",
     ]
     if missing := what_was_missing(conn, member_id):

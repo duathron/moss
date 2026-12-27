@@ -2,16 +2,20 @@
 
 - What nobody understood can become a thought of its writer. It stays in the house: nothing here goes to Claude, and the
   other parent never learns of it. In doubt moss does not ask: a question below a "danke" is worse than none.
+- A need ("mika braucht neue hausschuhe") becomes a small proposal, or with a time of day a reminder, in the parent's
+  own words. Only a sentence that says so does that, and the other parent sees it after the yes at the earliest.
 - What moss says by itself here never asks for a yes or no: an old "ja" must not reach it.
 """
 
 import re
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final
 
 from moss import (
+    brain,
     chat_back,
     chat_dates,
     chat_facts,
@@ -25,25 +29,29 @@ from moss import (
     scheduler,
     state,
     store,
+    thinking,
     words,
 )
 from moss.briefing import Line, Part
 from moss.chat_plans import day_words, key
 from moss.cli_text import WELCOME_TEXT, quote
 from moss.memory import Fact, Gathered, Plan, Step
+from moss.parse import Proposal
 from moss.scheduler import TZ
 
 MOST_CHARS: Final = 200  # of a thought
 LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
 
 KEEP_TEXT: Final = (
-    "Soll ich es mir als Gedanken merken? Dann spreche ich es am Sonntag wieder an. Antworte ja oder nein."
+    "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten. Antworte ja oder nein."
 )
 OCCASION_TEXT: Final = "Mit Tag denke ich es durch. Schreib: plane {what} am …"
 OCCASION_ALONE_TEXT: Final = "Mit Tag mache ich ein Vorhaben daraus. Schreib: plane {what} am …"  # without Claude
 LAPSED_TEXT: Final = "{what} ({when}) habe ich nicht gespeichert, dein Ja fehlte. {then}"
 AGAIN_TEXT: Final = "Soll ich doch, schreib es mir noch einmal."
 TOO_LATE_TEXT: Final = "Der Zeitpunkt ist inzwischen vorbei."
+PART_IS_NEW_TEXT: Final = "{part} finde ich bei dir noch nicht."
+TWO_TIMES_TEXT: Final = "Darin stehen zwei Zeiten, gespeichert habe ich nichts."
 OVER_TEXT: Final = (
     "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {done}. Nicht mehr nötig: streiche {number}"
 )
@@ -229,6 +237,264 @@ def offer(conn: sqlite3.Connection, member_id: int, text: str, now: int, reason:
         return KEEP_TEXT
     hint = OCCASION_TEXT if reason in ("asked", "refusal", "schema", "length") else OCCASION_ALONE_TEXT
     return f"{hint.format(what=occasion)}\n{KEEP_TEXT}"
+
+
+# ---- a need, and the new part of a message ------------------------------------------------------------------------
+
+_NEEDS_IT: Final = _set("brauche brauch brauchen braucht bräuchte bräuchten")
+# With one of these it is no need, or nobody can plan it yet: "irgendwas mit Turnschuhen, glaub ich".
+_NO_NEED: Final = _set(
+    "nicht nichts kein keine keinen keinem keiner nie wenn falls ob irgendwas irgendetwas glaub glaube vielleicht evtl"
+)
+# "ich brauche Urlaub": nothing to plan for the family.
+_FOR_MYSELF: Final = _SMALL_TALK | _set(
+    "urlaub kaffee schlaf bett wein bier nerven geduld kraft energie luft arbeit kind kinder eltern familie frau mann"
+)
+_REST: Final = ("schlaf", "pause", "ruhe", "zeit", "hilfe", "liebe", "naehe", "aufmerksamkeit")  # "Mittagsschlaf"
+# Things a family has and uses up, wears out or outgrows. A longer word that ends with one is a kind of it.
+_WARES: Final = tuple(
+    _set(
+        """milch eier brot brötchen butter käse wurst obst gemüse bananen äpfel kartoffeln nudeln reis mehl zucker salz
+        öl kaffee tee müsli joghurt brei wasser saft futter streu windel windeln tücher creme seife shampoo zahnpasta
+        zahnbürste zahnbürsten mittel tabs pulver papier tüten beutel säcke folie socken strümpfe strumpfhose
+        strumpfhosen hose hosen hemd hemden shirt shirts pulli pullis pullover jacke jacken mantel kleid kleider body
+        bodys schlafanzug schlafanzüge schuh schuhe stiefel sandalen mütze mützen handschuhe schal helm rucksack ranzen
+        fahrrad laufrad roller kindersitz matratze heft hefte stift stifte buch bücher kleber batterie batterien karte
+        karten umschläge briefmarken geschenk flasche flaschen dose dosen kerzen glühbirne glühbirnen"""
+    )
+)
+_GETTING: Final = _set(
+    """kaufen einkaufen nachkaufen besorgen bestellen nachbestellen holen abholen mitbringen beschaffen auftreiben
+    leihen ausleihen mieten"""
+)
+_MUST: Final = "(?:muss|muessen|soll|sollen|sollte|sollten|muesste|muessten)"
+_ADVERBS: Final = r"(?:(?:schon|fast|jetzt|bald|leider|auch|wieder|langsam|komplett|viel|total|ganz|eh|nun) )*"
+# "das paket braucht drei tage": how long something takes. "in zwei wochen" says when.
+_HOW_LONG: Final = re.compile(
+    r"(?<!\bin )(?<!\balle )(?<!\bvor )(?<!\bfuer )\b(?:[0-9]+|einen?|eine|zwei|drei|vier|fuenf|sechs|sieben|acht|neun"
+    r"|zehn|zwanzig|dreissig|\w+zig|\w+zehn|halbe|paar|anderthalb|mehrere) (?:(?:gute|halbe|knappe|ganze|volle) )?"
+    r"(?:sekunden?|min|minuten?|minuetchen|stuendchen|stunden?|std|tage?n?|wochen?|monate?n?|jahre?n?)\b"
+    r"|\b(?:laenger|lange|zeit|ewig|ewigkeit)\b"
+)
+# "ich brauche das auto am freitag": who uses it, and nothing to get.
+_USES: Final = re.compile(
+    r"\b(?:ich|wir) brauch\w* (?:\w+ ){0,2}(?:das|den|die|dein\w*) (?:auto|wagen|schluessel|handy|laptop|nummer)\b"
+)
+_NO_MORE: Final = re.compile(
+    r"(?:.* )?(?:hat|haben|habe|hab|gibts?|ist|sind) (?:.* )?keine?n? (?:.+) mehr(?: (?:da|hier|daheim|uebrig))?"
+)
+_RUN_OUT: Final = re.compile(
+    rf".* (?:ist|sind) {_ADVERBS}(?:alle|leer|aufgebraucht|zu (?:klein|kurz|eng)(?: geworden)?)"
+    r"|.* pass(?:t|en) (?:\w+ ){0,3}nicht mehr|(?:.* )?fehl(?:t|en)(?: .*)?"
+)
+_BROKEN: Final = re.compile(rf".* (?:ist|sind|geht|gehen) {_ADVERBS}kaputt(?: gegangen)?")
+_SENTENCES: Final = re.compile(r"(?<=[^\W\d][.!?;])\s+|\s*\n\s*|;\s*")
+_MOST_WORDS_OF_A_TIME: Final = 6
+
+
+@dataclass(frozen=True, repr=False)
+class Taken:
+    """What becomes of something new. `said`: the answer, or with `proposal` what stands below the question about that
+    reminder. `is_kept`: it is the offer to keep it as a thought, of the whole message or (`is_whole_answer`) of the
+    part it names."""
+
+    said: str
+    proposal: Proposal | None = None
+    is_kept: bool = False
+    is_whole_answer: bool = False
+
+
+def _sentences(text: str) -> list[str]:
+    return [one.strip() for one in _SENTENCES.split(text) if one.strip()]
+
+
+def _is_ware(word: str) -> bool:
+    typed = key(word)
+    return any(typed.endswith(ware) and len(typed) - len(ware) not in (1, 2) for ware in _WARES)
+
+
+def is_used_up(name: str) -> bool:
+    """Is it something that families use up, with a word that moss knows for it?"""
+    return _is_ware(name.split()[-1])
+
+
+def _is_gone(text: str, plain: str, things: Sequence[str]) -> bool:
+    """ "ben hat keine windeln mehr", "windeln sind alle", "mikas jacke ist zu klein", "der Drucker ist kaputt". Not
+    "die kinder sind alle" and "der raum ist zu klein": only what a family gets anew."""
+    if "?" in text or _is_question(plain.split(), text):
+        return False
+    if _BROKEN.fullmatch(plain):
+        return any(_is_noun(word) for word in things)
+    return bool(_NO_MORE.fullmatch(plain) or _RUN_OUT.fullmatch(plain)) and any(map(_is_ware, things))
+
+
+def is_need(text: str, people: Sequence[tuple[str, ...]], parents: Sequence[str] = ()) -> bool:
+    """Does the family have to get something? "mika braucht neue hausschuhe", "windeln sind alle", "ich muss noch ein
+    Heft besorgen", but no other thing that somebody has to do. `parents`: their names; what one of them is said to do
+    is none."""
+    typed = chat_plans._words(text)
+    said, plain = {*typed}, " ".join(typed)
+    if not typed or _is_question(typed, text) or _is_half(typed, text):
+        return False
+    read = matching.read(text, people)
+    things = [
+        word
+        for word in read.things
+        if key(word) not in _FOR_MYSELF | _NEEDS and (not key(word).endswith(_REST) or _is_ware(word))
+    ]
+    if _is_gone(text, plain, things):
+        return True
+    if not said & _NEEDS or said & _NO_NEED:
+        return False
+    if read.done or any(one.kind == "participle" for one in read.doings) and said & _IS_DONE:
+        return False
+    is_thing = any(map(_is_ware, things))
+    if said & _NEEDS_IT:
+        if _HOW_LONG.search(plain) or _USES.search(plain):
+            return False
+        is_named = any(_is_noun(word) or word[0].isupper() for word in things)
+        return is_thing or (is_named and _has_a_thing(text, read))
+    who = "|".join(["mein mann", "meine frau", "papa", "mama", *(re.escape(key(name)) for name in parents)])
+    if not said & _GETTING or re.search(rf"\b(?:{who}) {_MUST}\b|\b{_MUST} (?:{who})\b", plain):
+        return False
+    return is_thing or any(_is_noun(word) for word in things)
+
+
+def reminder_at(when: str, now: datetime, thing: str = "Paket") -> Proposal | None:
+    """The reminder of `thing` if `when` is nothing but a time. Only `brain` reads it, as in a sentence of a parent."""
+    whole = brain.with_time(when, "", thing, now)
+    read = None if whole is None else brain.by_code(whole, now)
+    return read.proposal if isinstance(read, brain.Offer) else None
+
+
+def _with_a_time(text: str, now: int) -> Proposal | None:
+    """The reminder in a need that names a time of day: the longest run of words that is one."""
+    at, words = datetime.fromtimestamp(now, TZ), text.split()
+    for size in range(min(_MOST_WORDS_OF_A_TIME, len(words) - 1), 0, -1):
+        for n in range(len(words) - size + 1):
+            when = " ".join(words[n : n + size]).strip(" ,.;")
+            if reminder_at(when, at) is None:
+                continue
+            front = words[:n]
+            while front and key(front[-1]) in ("bis", "am", "ab", "um", "zum"):
+                front.pop()
+            return reminder_at(when, at, " ".join([*front, *words[n + size :]]).strip(" ,.;"))
+    return None
+
+
+def once_more(rest: Sequence[str]) -> str:
+    """What else a message says, below a reply that asks nothing."""
+    return _once_more([one for one in rest if not _is_empty(one)], is_asked=False)
+
+
+def _once_more(rest: Sequence[str], *, is_asked: bool = True) -> str:
+    text = chat_match.THEN_ONCE_MORE_TEXT if is_asked else chat_match.ONCE_MORE_TEXT
+    return text.format(pieces=", ".join(map(quote, rest))) if rest else ""
+
+
+_EMPTY: Final = chat_plans._NOTHING | chat_plans._SAY_YES | chat_plans._PRAISE | _SMALL_TALK
+_WAS_NICE: Final = re.compile(
+    r"(?:\w+ ){1,4}war(?:en|s)? (?:\w+ )?(?:gut|schoen|toll|super|lustig|lecker|nett|klasse|anstrengend|okay|ok)"
+)
+
+
+def _is_empty(text: str) -> bool:
+    """ "danke", "ok super", "schwimmen war gut": nobody misses it."""
+    typed = chat_plans._words(text)
+    return _WAS_NICE.fullmatch(" ".join(typed)) is not None or {*typed} <= _EMPTY
+
+
+def matters(text: str, found: chat_match.Unfound | None) -> list[str]:
+    """Every part of a message that moss has not dealt with, each once, in the parent's own words. What Claude has taken
+    for small talk is none, and without an answer of Claude it is every sentence."""
+    left, idle = ((), ()) if found is None else (found.left, found.idle)
+    some = list(dict.fromkeys(one for part in left for one in _sentences(part)))
+    some = [one for one in some if not any(one != other and one in other for other in some)]
+    known = [*some, *idle]
+    whole = _sentences(chat_plans._one_form(text))
+    lost = [one for one in whole if not any(one in part or part in one for part in known)]
+    return [one for one in (*some, *lost) if not _is_empty(one)]
+
+
+def beside_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, found: chat_match.Unfound) -> str:
+    """What stood beside something done that moss does not know, below the answer to that."""
+    people, rest = _people(conn, member_id), matters(text, found)
+    if len(rest) > 1:
+        rest = [one for one in rest if not _is_report(matching.read(one, people), chat_plans._WORD.findall(one))]
+        return _once_more(rest, is_asked=bool(confirm.asked_at(conn, member_id, now)))
+    return ""
+
+
+def take_up(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    reason: str,
+    found: chat_match.Unfound | None,
+    *,
+    keeps: bool = True,
+) -> Taken | None:
+    """What nobody has taken: a need becomes a small plan or a reminder, an answer to the questions of today is asked
+    about, and the rest may be kept as a thought. `found`: what Claude has said to it, None without an answer of Claude.
+    `keeps`: it may become a thought. About health all stays as it was: only that."""
+    people, typed = _people(conn, member_id), " ".join(chat_plans._one_form(text).split())
+    is_letter = chat_plans._is_long(text) or len(typed) > MOST_CHARS
+    parts = matters(text, found)
+    is_free = not confirm.asked_at(conn, member_id, now) and not chat_facts.asked_at(conn, member_id, now)
+    may_plan = reason not in ("health", "marker", "empty") and not is_letter and is_free
+    names = list(chat_plans._names(conn, member_id).values())
+    # what moss counts, or can count, is no project
+    if may_plan and (short := chat_facts.runs_out(conn, member_id, text, now)) is not None:
+        return Taken("\n".join(filter(None, (short[0], once_more(short[1])))))
+    if may_plan and (need := next((one for one in parts if is_need(one, people, names)), None)) is not None:
+        rest = [one for one in parts if one != need and not _is_only_a_wish(one, people)]
+        proposal = None if chat_plans._REGULAR.search(need) else _with_a_time(need, now)
+        if proposal is not None and chat_match._CLOCK.search(proposal.text):
+            halves = [half.strip(" ,.") for half in re.split(r"\s+und\s+", need)]
+            return Taken(f"{TWO_TIMES_TEXT}\n{_once_more([*halves, *rest], is_asked=False)}")
+        if proposal is not None:
+            return Taken(_once_more(rest), proposal)
+        if (planned := chat_plans.small_plan(conn, member_id, need, now, message=typed)) is not None:
+            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+    looked = found is not None and found.about == "other" and not found.is_small_talk
+    if looked and may_plan and not _is_asked(conn, member_id, now) and _may_be_an_answer(typed, people):
+        # beside a plan for both a present would not be one any more
+        if not chat_plans.stays_private(conn, member_id, typed):
+            if (asked := chat_plans.ask_where_it_belongs(conn, member_id, typed, now)) is not None:
+                return Taken(asked)
+    if not keeps:
+        return None
+    if (offered := offer(conn, member_id, text, now, reason)) is not None:
+        return Taken(offered, is_kept=True)
+    for part in parts if found is not None and found.new and not is_letter else ():
+        if (offered := offer(conn, member_id, part, now, reason)) is not None:
+            more = _once_more([one for one in parts if one != part])
+            said = "\n".join(filter(None, (PART_IS_NEW_TEXT.format(part=quote(part)), offered, more)))
+            return Taken(said, is_kept=True, is_whole_answer=True)
+    return None
+
+
+def _is_only_a_wish(text: str, people: Sequence[tuple[str, ...]]) -> bool:
+    """ "sag jonas nichts", "das ist privat": moss has done so."""
+    is_wish = (
+        chat_plans._for_me(text)[1]
+        or chat_plans.asks_for_silence(text)
+        or thinking._SECRET.search(thinking._fold(text)) is not None
+    )
+    return is_wish and not _has_a_thing(text, matching.read(text, people))
+
+
+def _may_be_an_answer(text: str, people: Sequence[tuple[str, ...]]) -> bool:
+    typed = chat_plans._words(text)
+    if len(typed) < 2 or _is_question(typed, text) or _is_half(typed, text) or state.command(text) is not None:
+        return False
+    said = matching.read(text, people)
+    if _is_report(said, chat_plans._WORD.findall(text)):
+        return False
+    known = words.load().known
+    is_thing = any(word.capitalize() in known and key(word) not in _SMALL_TALK for word in said.things)
+    return is_thing or any(word.isdecimal() for word in typed)
 
 
 # ---- an offer without its yes ------------------------------------------------------------------------------------

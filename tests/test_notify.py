@@ -204,9 +204,9 @@ def test_d5_a_week_that_was_missed(live: Live, start: str, comes: str) -> None:
     live.through(start, "02-21 19:00")
     weeks = live.to(M1, *WEEK)[1:]
     assert weeks == ([comes] if comes == "02-21 18:00" else [comes, "02-21 18:00"])
-    assert live.to(M1, f"{PROPOSAL}{number}") == [comes]
-    asked = f"Ich frage nur dieses eine Mal nach:\n{number} „Zoo“" in live.sent[-1][2]
-    assert asked is (comes != "02-21 18:00")
+    named = [(when, text) for who, when, text in live.sent if who == M1 and f"\n{number} „Zoo“" in text]
+    assert [when for when, _ in named] == weeks
+    assert ["ich frage zum letzten Mal" in text for _, text in named] == [False, True][: len(named)]
 
 
 # ---- rows T: the clock -------------------------------------------------------------------------------------------
@@ -322,7 +322,7 @@ def test_g4_a_late_yes_of_the_other_goes_out_at_once(live: Live, day: str) -> No
         add(live.w, rhythm(f"um {hour}", first_on=d(day), lead_days=0, at=time(hour)))
     live.through(f"{day} 07:00", f"{day} 19:45")
     before = len(live.to(M1))
-    todo(live.w, "Kerzen", day, yes=at(f"{day} 20:00"), yes_by=M2, owner="both")
+    todo(live.w, "Kerzen", day, yes=at(f"{day} 20:00"), yes_by=M2, owner="both", due_fixed=True)
     live.go(f"{day} 20:01")
     assert live.to(M1, FOLLOWUP) == [f"{day} 20:01"] and len(live.to(M1)) == before + 1
     assert live.to(M2, FOLLOWUP) == []  # who said yes knows it
@@ -417,12 +417,12 @@ def busy(live: Live) -> None:
 
 
 SPAN = {DAY: ("02-09", "06:45"), "„Tonne“": ("02-09", "09:00"), FOLLOWUP: ("02-09", "18:00")}
-SPAN |= {key: ("02-14", "18:00") for key in ("Eure Woche", "Idee 0", "Idee 2", "Chat 2")}
+SPAN |= {key: ("02-14", "18:00") for key in ("Eure Woche",)}
 
 
 def is_it(kind: str, member: int, text: str) -> bool:
     """Is this the message to Anna that is about to break?"""
-    return member == M1 and (text.startswith(kind) or (kind[:4] in ("Idee", "Chat") and f"beide: „{kind}“" in text))
+    return member == M1 and text.startswith(kind)
 
 
 def run_day(live: Live, on: str) -> None:
@@ -448,8 +448,7 @@ def quiet_run(tmp_path: Path, on: str) -> list[str]:
         (DAY, "after", 1),
         (DAY, "after", 2),
         ("Eure Woche", "before", 1),
-        ("Idee 0", "before", 2),
-        ("Idee 2", "after", 1),
+        ("Eure Woche", "after", 1),
     ],
 )
 def test_g6_a_crash_costs_one_message_at_most(
@@ -483,9 +482,6 @@ def test_g6_a_crash_costs_one_message_at_most(
     assert [text for text in got if text != broken] == [text for text in normal if text != broken]
     assert live.mark("sending") == "-"
     assert ("given up" in caplog.text) is (times == 2)
-    if kind[:4] in ("Idee", "Chat"):  # read is what was delivered, so what was given up is new again next week
-        number = int(broken.split(",")[0].removeprefix(PROPOSAL))
-        assert (number in memory.marks(live.w.conn, M1, "shown")) is (times == 1)
 
 
 @pytest.mark.parametrize(
@@ -522,7 +518,7 @@ def test_g6_an_error_of_the_channel_is_tried_again_after_two_minutes(live: Live,
 
 
 def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
-    propose(live.w, Word("Filou"), by=None)
+    number = propose(live.w, idea("Zoo"), by=None)
 
     def crash(member: int, text: str) -> None:
         if member == M1:
@@ -534,9 +530,11 @@ def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
             live.go("02-07 18:00")
         live.restart()
     live.before = lambda member, text: None
-    live.go("02-07 18:00", "02-14 18:00")
-    assert live.to(M1, *WEEK) == ["02-14 18:00"]
-    assert [when for who, when, text in live.sent if who == M1 and "„Filou“" in text] == ["02-14 18:00"]
+    live.go("02-07 18:00")
+    assert memory.marks(live.w.conn, M1, "announced") == {} != memory.marks(live.w.conn, M2, "announced")
+    live.go("02-14 18:00")
+    [text] = [text for who, _, text in live.sent if who == M1 and text.startswith(WEEK)]
+    assert f"{number} „Zoo“" in text and "zum letzten Mal" not in text
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -567,10 +565,10 @@ def test_g6_five_tries_are_enough_if_the_channel_keeps_failing(live: Live, arriv
     assert tries[10:] == ["22:47 Heute noch o"]
 
 
-@pytest.mark.parametrize(("place", "stored", "when"), [(1, "1", "02-07 18:05"), (2, "0", "02-08 07:00")])
-def test_w8_the_answers_that_the_week_asks_for_count(live: Live, when: str, place: int, stored: str) -> None:
-    live.go("02-07 18:00")
-    text = next(text for who, _, text in live.sent if who == M1)
+@pytest.mark.parametrize(("place", "stored", "when"), [(1, "1", "02-08 07:00"), (2, "0", "02-10 07:00")])
+def test_w8_the_answers_that_monday_asks_for_count(live: Live, when: str, place: int, stored: str) -> None:
+    live.go("02-07 18:00", "02-08 06:45")
+    text = [text for who, _, text in live.sent if who == M1][-1]
     said = re.search(r"Antworte: (.+) oder (.+)\.$", text)
     assert said is not None
     [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), said[place]), at(when))
@@ -597,7 +595,7 @@ def test_g6_a_week_the_channel_refused_is_caught_up_on_monday(live: Live, last: 
         live.round.run(live.now)
     assert tries == ["Sun 18:00", "Sun 18:02", "Sun 18:12", "Sun 19:12", "Sun 20:12", "Mon 18:00"]
     assert live.mark(f"weekly-{M1}") == "2027-02-08"
-    assert [who for who, _, text in live.sent if "beide: „Zeltlager“" in text] == [M2, M1]
+    assert [who for who, _, text in live.sent if "„Zeltlager“" in text] == [M2, M1]
 
 
 def test_g6_nothing_goes_out_if_it_cannot_be_noted(live: Live, caplog: pytest.LogCaptureFixture) -> None:
@@ -684,70 +682,38 @@ def test_x8_a_reply_at_once_counts_nothing_and_ends_nothing(live: Live) -> None:
 # ---- rows W4 to W7: the week -------------------------------------------------------------------------------------
 
 
-def test_a_proposal_is_read_only_once_its_message_is_delivered(live: Live) -> None:
-    number = propose(live.w, idea("Zoo"), by=None)
-    seen: list[dict[int, str]] = []
-    live.after = lambda member, text: seen.append(memory.marks(live.w.conn, member, "shown"))
+def test_a_title_on_sunday_is_nothing_that_was_read(live: Live) -> None:
+    """So the first yes shows the whole proposal, and only what was named gets its second and last question."""
+    numbers = [propose(live.w, idea(f"Idee {n}"), by=None) for n in range(4)]
     live.go("02-07 18:00")
-    assert seen == [{}, {}, {}, {}]
-    assert memory.marks(live.w.conn, M1, "shown") == {number: "2027-02-07"}
+    [text] = [text for who, _, text in live.sent if who == M1]
+    assert [f"\n{n} „Idee" in text for n in numbers] == [True, True, True, False]
+    assert "\nund 1 weitere, alle zeigt: zeig" in text
+    assert memory.marks(live.w.conn, M1, "shown") == {}
+    assert memory.marks(live.w.conn, M1, "announced") == dict.fromkeys(numbers[:3], "2027-02-07")
+    say = Inbound(Sender("cli", "local"), f"ja {numbers[0]}")
+    for part in (
+        "Den hast du noch nicht ganz gesehen.",
+        "Eingeplant: „Idee 0“.",
+    ):  # null control: the second yes counts
+        live.now += 60
+        [reply] = chat.respond(live.w.conn, M1, say, datetime.fromtimestamp(live.now, scheduler.TZ))
+        assert reply.text.startswith(part), reply.text
+    live.go("02-14 18:00")
+    text = [text for who, _, text in live.sent if who == M1][-1]
+    said = [
+        line.endswith("zum letzten Mal") for line in text.splitlines() if line.startswith(tuple(map(str, numbers[1:])))
+    ]
+    assert said == [False, True, True]
 
 
-def test_a_proposal_read_in_the_chat_today_is_only_named(live: Live) -> None:
+def test_a_proposal_read_in_the_chat_today_is_not_asked_for_the_last_time(live: Live) -> None:
     number = propose(live.w, idea("Zoo"), by=None)
     memory.set_marker(live.w.conn, f"shown-{M1}-{number}", "2027-02-07")
     live.go("02-07 18:00")
-    [text] = [text for who, _, text in live.sent if who == M1]
-    assert f"Weitere Ideen, nur mit Titel:\n{number} „Zoo“" in text
-
-
-def test_w3_a_title_is_nothing_that_was_shown(live: Live) -> None:
-    numbers = [propose(live.w, idea(f"Idee {n}"), by=None) for n in range(4)]
-    live.go("02-07 18:00")
-    assert numbers[3] not in memory.marks(live.w.conn, M1, "shown")
     live.go("02-14 18:00")
-    assert live.to(M1, f"Vorschlag {numbers[3]},") == ["02-14 18:00"]
-
-
-def test_w4_an_error_at_the_third_proposal(live: Live) -> None:
-    numbers = [propose(live.w, idea(f"Idee {n}"), by=None) for n in range(4)]
-    theirs = [propose(live.w, plan(f"Chat {n}", target_on=d("05-01")), by=M2) for n in range(3)]
-    order = [*numbers[:3], *theirs]
-    broken = [True]
-
-    def fail(member: int, text: str) -> None:
-        if member == M1 and broken[0] and text.startswith(f"Vorschlag {order[2]},"):
-            raise OSError
-
-    live.before = fail
-    live.go("02-07 18:00")
-    assert len(live.to(M1)) == 3
-    assert confirm.answer(live.w.conn, M1, f"ja {order[0]}", live.now).outcome == "activated"
-    late = propose(live.w, plan("Neues", target_on=d("05-01")), by=M2, made=at("02-07 18:30"))
-    broken[0] = False
-    live.through("02-07 18:45", "02-07 22:45")
-    assert [live.to(M1, f"Vorschlag {n},") for n in order[2:]] == [["02-07 18:45"]] * 4
-    assert len(live.to(M1)) == 7  # the fourth idea does not move up today, and what is new comes on Sunday
-    live.go("02-14 18:00")
-    assert live.to(M1, f"Vorschlag {numbers[3]},", f"Vorschlag {late},") == ["02-14 18:00"] * 2
-
-
-def test_w4_what_never_got_out_is_new_a_week_later(live: Live) -> None:
-    number = propose(live.w, idea("Zoo"), by=None)
-    broken = [True]
-
-    def fail(member: int, text: str) -> None:
-        if broken[0] and text.startswith(PROPOSAL):
-            raise OSError
-
-    live.before = fail
-    live.through("02-07 18:00", "02-08 21:00")
-    assert live.to(M1, PROPOSAL) == []
-    broken[0] = False
-    live.through("02-08 21:15", "02-14 17:45")
-    assert live.to(M1, PROPOSAL) == []
-    live.go("02-14 18:00")
-    assert live.to(M1, f"Vorschlag {number},") == ["02-14 18:00"]
+    weeks = [text for who, _, text in live.sent if who == M1]
+    assert [("„Zoo“" in text, "zum letzten Mal" in text) for text in weeks] == [(True, False), (True, True)]
 
 
 def asked_again(live: Live, number: int) -> int | None:
@@ -781,13 +747,14 @@ def test_w5_a_version_nobody_has_seen_does_not_begin_to_close(live: Live) -> Non
     live.go("02-14 18:20")
     assert asked_again(live, new) is None
     live.go("02-21 18:00")
-    assert live.to(M1, f"Vorschlag {new},") == ["02-21 18:00"]
+    [line] = [line for line in live.sent[-1][2].splitlines() if line.startswith(f"{new} „Zoo teuer“")]
+    assert "zum letzten Mal" not in line
 
 
 @pytest.mark.parametrize("how", ["nothing in the list", "failed", "start"])
 def test_w6_the_pass_comes_also_for_what_is_in_no_list(live: Live, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
     number = propose(live.w, idea("Zoo"), by=None)
-    live.go("02-07 18:00")
+    live.go("02-07 18:00", "02-08 06:45", "02-13 11:00")
     for member in (M1, M2):
         memory.set_marker(live.w.conn, f"asked-{member}-{number}", "2027-02-13")
         memory.set_marker(live.w.conn, f"asked-{member}-99", "2027-02-13")  # a number without an entry
@@ -809,20 +776,19 @@ def test_w7_five_words_and_then_the_rest(live: Live) -> None:
     secret = propose(live.w, Word("Ohrring"), private=True)
     old = propose(live.w, Word("Kerze"), by=None)
     memory.mark_asked_again(live.w.conn, M1, old, int(at("02-06 12:00").timestamp()))  # the chat has asked
-    live.go("02-07 18:00", "02-14 18:00", "02-21 18:00")
-    weeks = [[text for who, _, text in live.sent if who == m and text.startswith("Eure")] for m in (M1, M2)]
-    assert [[w for w in (*words, "Ohrring", "Kerze") if f"„{w}“" in text] for text in weeks[0]] == [
+    for sunday in (7, 14, 21):  # on Monday another question has its turn
+        live.go(f"02-{sunday:02} 18:00", f"02-{sunday + 1:02} 06:45", f"02-{sunday + 6} 06:45")
+    said = [[text for who, _, text in live.sent if who == m and "Kenne ich noch nicht" in text] for m in (M1, M2)]
+    assert [[w for w in (*words, "Ohrring", "Kerze") if f"„{w}“" in text] for text in said[0]] == [
         list(words[:5]),
         [words[5], "Ohrring"],
-        [],
     ]
-    assert [[w for w in (*words, "Ohrring", "Kerze") if f"„{w}“" in text] for text in weeks[1]] == [
+    assert [[w for w in (*words, "Ohrring", "Kerze") if f"„{w}“" in text] for text in said[1]] == [
         list(words[:5]),
         [words[5]],
-        [],
     ]
-    assert asked_again(live, numbers[0]) == int(at("02-07 18:00").timestamp())
-    assert asked_again(live, secret) == int(at("02-14 18:00").timestamp())
+    assert asked_again(live, numbers[0]) == int(at("02-13 06:45").timestamp())
+    assert asked_again(live, secret) == int(at("02-20 06:45").timestamp())
 
 
 # ---- rows P: nothing private reaches the other parent ------------------------------------------------------------
@@ -953,7 +919,7 @@ def real_run(live: Live, times: list[str]) -> int:
 
 @pytest.mark.parametrize("name", STEPS)
 def test_e3_an_error_in_one_step_stops_nothing_else(live: Live, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    todo(live.w, "Kerzen", "02-07", yes=at("02-07 20:00"), yes_by=M2, owner="both")
+    todo(live.w, "Kerzen", "02-07", yes=at("02-07 20:00"), yes_by=M2, owner="both", due_fixed=True)
     number = propose(live.w, idea("Zoo"), by=None)
     for member in (M1, M2):
         memory.set_marker(live.w.conn, f"asked-{member}-{number}", "2027-02-01")

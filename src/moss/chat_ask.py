@@ -50,6 +50,10 @@ NOTHING_ABOUT_TEXT: Final = "Zu {name} steht bei mir nichts."
 NOTHING_AHEAD_TEXT: Final = "Zu {name} steht bei mir nichts an."
 NOTHING_OPEN_TEXT: Final = "Bei mir steht kein offener Schritt."
 NOTHING_OVERDUE_TEXT: Final = "Bei mir steht kein überfälliger Schritt."
+STILL_OPEN_TEXTS: Final = (
+    "1 Schritt ist von früher noch offen, alle offenen zeigt: Was ist offen?",
+    "{n} Schritte sind von früher noch offen, alle offenen zeigt: Was ist offen?",
+)
 NO_OPEN_STEP_TEXT: Final = "Zu {name} steht bei mir kein offener Schritt."
 SIMILAR_TEXT: Final = "Ähnlich klingt:"
 NO_MORE_TEXT: Final = "Mehr steht nicht bei mir."
@@ -226,7 +230,7 @@ class _Thing:
     """`label` names it, `extra` stands behind it. `also`: another day on which it is told.
 
     `about` are the words it is found by, `beside` those of what it belongs to. `is_current`: an open step whose day has
-    passed is not over.
+    passed is not over. `is_fixed`: a step with a deadline, not with a day that moss has guessed.
     """
 
     label: str
@@ -240,6 +244,7 @@ class _Thing:
     is_plan: bool = False
     is_step: bool = False
     is_current: bool = False
+    is_fixed: bool = False
     is_appointment: bool = False
     note: str | None = None
 
@@ -405,6 +410,7 @@ class _Reader:
                 also=self.today if is_open and step.due_on < self.today else done_on,
                 is_step=True,
                 is_current=is_open,
+                is_fixed=step.due_fixed,
             )
 
     def _owners(self, step: Step) -> str:
@@ -581,8 +587,8 @@ def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
     return text + (f", {thing.extra}" if thing.extra else "")
 
 
-def _days_text(reader: _Reader, days: Days, query: _Query | None) -> str:
-    """Appointments and the like in the line of their day, every step in a line of its own."""
+def _days_text(reader: _Reader, days: Days, query: _Query | None, *, is_whole: bool = False) -> str:
+    """Appointments and the like in the line of their day, every step in a line of its own. `is_whole`: uncut."""
     first, last = days
     placed: dict[date, list[_Thing]] = {}
     for thing in reader.on_days(first, last):
@@ -614,7 +620,7 @@ def _days_text(reader: _Reader, days: Days, query: _Query | None) -> str:
         said = [text]
     else:
         head = [] if first == last else [f"{reader.day(first)} bis {reader.day(last)}:"]
-        most = MOST_LINES - len(head)
+        most = len(lines) if is_whole else MOST_LINES - len(head)
         more = sum(n for n, _ in lines[most:])
         said = [*head, *(text for _, text in lines[:most]), MORE_TEXT.format(n=more) if more else NO_MORE_TEXT]
     return "\n".join([*said, *reader.calendar(days)])
@@ -719,11 +725,15 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
 
 
 def _open_text(reader: _Reader, *, overdue: bool) -> str:
+    """All of them: a briefing that has left some out says so. Only a deadline is overdue, as in the briefings."""
     steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
-    steps = [one for one in steps if not overdue or one.first < reader.today]
-    return "\n".join(
-        _cut([_dated(reader, one) for one in steps]) or [NOTHING_OVERDUE_TEXT if overdue else NOTHING_OPEN_TEXT]
-    )
+    if not overdue:
+        return "\n".join([_dated(reader, one) for one in steps] or [NOTHING_OPEN_TEXT])
+    old = [one for one in steps if one.first < reader.today]
+    lines = [_dated(reader, one) for one in old if one.is_fixed]
+    if still := len(old) - len(lines):
+        return "\n".join([*(lines or [NOTHING_OVERDUE_TEXT]), STILL_OPEN_TEXTS[still > 1].format(n=still)])
+    return "\n".join(lines or [NOTHING_OVERDUE_TEXT])
 
 
 def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
@@ -921,6 +931,7 @@ _FORMS: Final = (
     *(_AHEAD, _OPEN, _WITH, _AT, _MISSING, _DAY, _ANYTHING, _MUST, _WHEN, _WHO),
     *(_HOW_LONG, _HOW_MUCH, _SHOE, _STILL_THERE),
 )
+_WEEKS: Final = re.compile(r"\bwochen?\b", re.IGNORECASE)
 _IS_PAST: Final = re.compile(r"\b(?:zuletzt|letzte[rnms]?)\b", re.IGNORECASE)
 _IS_END: Final = re.compile(r"\b(?:zu ende|schluss|vorbei)\b", re.IGNORECASE)
 
@@ -991,7 +1002,9 @@ def _answer(reader: _Reader, text: str) -> str | None:
     if form in (_WITH, _AT, _DAY, _ANYTHING, _MUST) and days:
         if query is not None and len(query.words) > 1 and _is_odd(reader, query, strict=True):
             return None
-        return "\n".join(_days_text(reader, one, query) for one in days)
+        # a briefing that has left something out says that the question about these weeks shows everything
+        is_whole = query is None and _WEEKS.search(m["x"]) is not None
+        return "\n".join(_days_text(reader, one, query, is_whole=is_whole) for one in days)
     if query is None:
         return None
     if form in (_WITH, _AT):

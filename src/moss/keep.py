@@ -371,6 +371,38 @@ def told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: 
                 conn.execute("INSERT OR IGNORE INTO thought_told VALUES (?, ?, ?)", (number, member_id, _iso(day)))
 
 
+# ---- what a week has left for the morning after it ---------------------------------------------------------------
+
+
+def set_later(conn: sqlite3.Connection, member_id: int, sunday: date, text: str) -> None:
+    """The finished line for this parent, with nothing in it that only the other one may read. Neither a restart nor a
+    change in the calendar takes it away. Empty: there is none."""
+    with memory._transaction(conn):
+        clear_later(conn, member_id)
+        if text:
+            conn.execute("INSERT INTO week_later VALUES (?, ?, ?)", (member_id, _iso(sunday), text))
+
+
+def later(conn: sqlite3.Connection, member_id: int, sunday: date) -> str:
+    row = conn.execute(
+        "SELECT text FROM week_later WHERE member_id = ? AND sunday = ?", (member_id, _iso(sunday))
+    ).fetchone()
+    return "" if row is None else row[0]
+
+
+def clear_later(conn: sqlite3.Connection, member_id: int) -> None:
+    """It has been read."""
+    if conn.execute("DELETE FROM week_later WHERE member_id = ?", (member_id,)).rowcount:
+        _mark_scrub(conn)
+
+
+def end_later(conn: sqlite3.Connection, sunday: date) -> None:
+    """The lines of the weeks before this Sunday are over."""
+    with memory._transaction(conn):
+        if conn.execute("DELETE FROM week_later WHERE sunday < ?", (_iso(sunday),)).rowcount:
+            _mark_scrub(conn)
+
+
 # ---- journeys ----------------------------------------------------------------------------------------------------
 
 

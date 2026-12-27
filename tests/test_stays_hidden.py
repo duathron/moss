@@ -179,7 +179,7 @@ def test_steps_counted_from_a_day_that_claude_knows_only_roughly(conn: sqlite3.C
     number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
     assert number is not None
     found = {s.text: s.due_on for s in content(conn, number).steps}
-    assert found == {"Heute": TODAY, "Torte": date(2027, 2, 13), "Fest": TARGET}
+    assert found == {"Heute": TODAY + timedelta(days=1), "Torte": date(2027, 2, 13), "Fest": TARGET}
     assert "20.02." not in again(conn, asked, number)
 
 

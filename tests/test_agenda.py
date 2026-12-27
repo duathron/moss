@@ -244,6 +244,8 @@ def test_p10_a_yes_after_six_reaches_the_other_at_once(due: str, clock: str) -> 
     assert place(due, due=due, yes=yes).followup == time.fromisoformat(clock)
     assert place(due, due=due, yes=yes, own_yes=True).followup is None
     assert place(due, due=due, yes=yes, responsible=False).followup is None
+    # a yes of the same day, before six: who said it keeps the message of that evening
+    assert place(due, due=due, yes=f"{due} 09:00", own_yes=True, can_wait=True).followup == EVENING
     assert place(d(due) + timedelta(days=1), due=due, yes=yes, own_yes=True).daily is True
 
 
@@ -489,8 +491,8 @@ def test_p8_what_is_done_dropped_or_finished_is_nowhere(world: World) -> None:
     ("due", "clock", "who", "reached"),
     [
         ("02-10", "18:01", MINE, []),
-        ("02-10", "18:01", YOURS, [M2]),
-        ("02-14", "20:00", {"owner": "open"}, [M2]),
+        ("02-10", "18:01", YOURS | {"due_fixed": True}, [M2]),
+        ("02-14", "20:00", {"owner": "open", "due_fixed": True}, [M2]),
     ],
 )
 def test_p10_the_yes_in_the_evening(
@@ -503,6 +505,24 @@ def test_p10_the_yes_in_the_evening(
     morning = (d(due) + timedelta(days=1)).isoformat()
     responsible = [M1, M2] if "member_id" not in who else [who["member_id"]]
     assert [m for m in (M1, M2) if texts(daily(world, m, morning), "overdue")] == responsible
+
+
+def test_only_a_guessed_day_for_a_far_event_waits_for_the_morning(world: World) -> None:
+    """Owner, 27 December 2026: it depends on how urgent it is, and rather in the evening than too late."""
+    for title, target, fixed, named in (
+        ("Weit", "02-18", False, True),
+        ("In sieben Tagen", "02-17", False, True),
+        ("Frist", "02-18", True, True),
+        ("Ohne Anlass", "02-18", False, False),  # moss has guessed the day of the plan too
+    ):
+        steps = (step(title, due_on=d("02-10"), due_fixed=fixed),)
+        add(world, plan(title, target_on=d(target), target_fixed=named, steps=steps), yes=at("02-10 18:46"), yes_by=M1)
+    evening = [item.text for item in singles(world, M2, "02-10")]
+    assert evening == ["In sieben Tagen", "Frist", "Ohne Anlass"]
+    assert "Weit" in [item.text for item in daily(world, M2, "02-11", "02-10")]
+    # the yes of another day changes nothing: due today, so both hear of it in the evening
+    late = todo(world, "Schon länger geplant", "02-11", yes=at("02-01 12:00"))
+    assert all(late in [i.number for i in singles(world, member, "02-11")] for member in (M1, M2))
 
 
 def lists(w: World, member: int) -> list[tuple[Item, ...]]:

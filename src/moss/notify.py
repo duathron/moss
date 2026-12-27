@@ -1,4 +1,4 @@
-"""What moss sends by itself, and what it notes about it (part V10): the briefings, the proposals of the week, the
+"""What moss sends by itself, and what it notes about it (part V10): the briefings, the
 follow-up and the rhythms, besides the reminders of `scheduler.tick`.
 
 Every message goes out through `Round.deliver`. It notes "going out" before it sends and "done" after it, so a crash
@@ -52,24 +52,22 @@ from moss.agenda import Item
 from moss.channel import NotSent, Outbound, Sender
 from moss.cli_text import CLAUDE_NOTICE
 from moss.lookahead import Lookahead, Thinking
-from moss.memory import Word
 from moss.scheduler import AWAITING_SECONDS, BEFORE_WEEK, EVENING, LAST_CALL, TZ
 from moss.thinking import Connection, Leftover
 
 log = logging.getLogger(__name__)
 
 MAX_A_DAY: Final = 3  # messages of their own, for each parent; briefings and reminders do not count
-MAX_WORDS: Final = 5  # unknown words in one weekly briefing
 WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every later error of the channel
 MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
-_NOTHING: Final = "-"  # `sending` while no message is going out
+_NOTHING: Final = "-"  # `sending` while no message is going out; an announcement that was taken back
 STUCK_TEXT: Final = (
     "Eine Nachricht an dich {when} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
     "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`
-    *("daily", "weekly", "followup", "rhythm", "proposal", "failed"),
+    *("daily", "weekly", "followup", "rhythm", "failed"),
     *("stuck", "expired", "greeting", "sunday"),
 )
 _LAST: Final[dict[str, receipt.Unasked]] = {
@@ -77,10 +75,9 @@ _LAST: Final[dict[str, receipt.Unasked]] = {
     "weekly": "weekly",
     "followup": "followup",
     "rhythm": "rhythm",
-    "proposal": "proposal",
 }
 
-Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck", "expired", "greeting", "sunday"]
+Kind = Literal["daily", "weekly", "followup", "rhythm", "failed", "stuck", "expired", "greeting", "sunday"]
 Send = Callable[[Outbound], None]
 
 
@@ -176,6 +173,7 @@ class Round:
             memory.clear_gathered(self._conn, now - confirm.TTL_SECONDS)
         with _caught("end of what is kept for a day"):
             memory.clear_passing(self._conn, now)
+            keep.end_later(self._conn, settling.sunday_of(datetime.fromtimestamp(now, TZ).date()))
         with _caught("end of the pilot"):
             pilot.end(self._conn, now)
         with _caught("end of what the protocol keeps"):
@@ -211,9 +209,7 @@ class Round:
                 self._daily(member, at)
             with _caught("weekly briefing"):
                 self._weekly(member, at)
-            with _caught("proposals"):
-                self._proposals(member, at)
-            with _caught("question of a Sunday"):
+            with _caught("question or overview of a Sunday"):
                 self._sunday(member, at)
         for member in members:
             with _caught("follow-up or rhythm"):
@@ -475,7 +471,7 @@ class Round:
                 log.warning("message not sent: %s", type(exc).__name__)
                 memory.set_marker(self._conn, "sending", _NOTHING)
                 return
-            thing = number if kind in ("followup", "rhythm", "proposal") else None
+            thing = number if kind in ("followup", "rhythm") else None
             receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing))
             settling.passed(self._conn, member, now)  # a question in this very message is noted by `done`
             self._not_noted[message] = tried + 1
@@ -551,6 +547,7 @@ class Round:
             if sent:
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
                 extra.sent()
+                self._pass_due = True  # it may have asked about words
 
         has_news = bool(items or dates or unread or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
@@ -569,55 +566,53 @@ class Round:
         if last is None:  # the very first one is caught up too, if it does not get out today
             self._mark(key, today - timedelta(days=1))
 
+        later = ""
+
         def over() -> None:
             self._mark(key, today)
+            keep.set_later(self._conn, member, settling.sunday_of(today), later)
             self._pass_due = True
 
         try:
             asked = memory.marks(self._conn, member, "asked")
             items = self._week_items(member, today, asked)
-            words = self._words(member, int(at.timestamp()), asked)
             tomorrow, sunday = today + timedelta(days=1), date.fromordinal(agenda.week_end(today))
             dates = briefing.appointments(self._conn, member, tomorrow, sunday)
             rest, gap, connections = self._outlook(today, int(at.timestamp()))
+            later = briefing.later_text(self._conn, member, rest, settling.sunday_of(today))
             unread = briefing.calendar_text(self._conn, member, at)
-            taken = len(briefing.connection_lines(connections))
-            extra = more.weekly(self._conn, member, today, int(at.timestamp()), taken)
-            sums = ""
-            with _caught("figures of the week"):
-                sums = pilot.summary(self._conn, int(at.timestamp()), settling.sunday_of(today))
-            text = briefing.weekly_text(
+            extra = more.weekly(self._conn, member, today, int(at.timestamp()))
+            week = briefing.weekly_text(
                 self._conn,
                 member,
                 items,
                 today,
                 appointments=dates,
-                words=words,
                 rest=rest,
+                connections=connections,
                 gap=gap,
                 unread=unread,
                 extra=extra.blocks,
-                connections=connections,
-                sums=sums,
                 beside=self._beside(member),
                 usually=self._usually(member, today),
             )
+            later = "\n".join(filter(None, (later, week.for_later)))
         except Exception as exc:
             self._say_failed(member, at, exc, over)
             return
 
         def done(sent: bool) -> None:
             over()
-            for item in items:
-                if item.block == "new":
-                    self._mark(f"announced-{member}-{item.number}", today)
             if not sent:  # nobody was asked anything: the questions come again next week
                 return
-            for number in (*(i.number for i in items if i.block == "again"), *(number for number, _ in words)):
-                self._mark(f"asked-{member}-{number}", today)
+            for item in (one for one in items if one.number in week.named):
+                if item.block == "again":
+                    self._mark(f"asked-{member}-{item.number}", today)
+                elif item.block == "new":  # of a plan only its title was there: nobody has read it yet
+                    self._mark(f"{'announced' if item.kind == 'plan' else 'shown'}-{member}-{item.number}", today)
             extra.sent()
 
-        self.deliver(member, "weekly", 0, text, at, done)
+        self.deliver(member, "weekly", 0, week.text, at, done)
 
     def _beside(self, member: int) -> Callable[[briefing.Appointment], str]:
         def beside(found: briefing.Appointment) -> str:
@@ -650,69 +645,37 @@ class Round:
         self.deliver(member, "failed", 0, briefing.FAILED_TEXT, at, done)
 
     def _week_items(self, member: int, today: date, asked: dict[int, str]) -> list[Item]:
-        shown = {number: date.fromisoformat(day) for number, day in memory.marks(self._conn, member, "shown").items()}
+        """A proposal that a week has named counts like one that was read: a week later moss asks for the last time."""
+        shown = self._read_or_named(member)
         most = agenda.MAX_NEW
-        with _caught("how many proposals in full"):
+        with _caught("how many proposals by name"):
             most = agenda.most_new(self._conn, member)
         items = agenda.weekly(
             self._conn,
             member,
             today,
-            most=most,
+            most=0,  # so "new" is only what cannot wait for a week
             shown={(member, number): day for number, day in shown.items()},
             asked={(member, number): date.fromisoformat(day) for number, day in asked.items()},
         )
         # a rule that moss offers has a line of its own; one that a parent has typed is asked about like everything
         own = memory.rules(self._conn, member) & self._by_moss(member)
-        items = [i for i in items if i.number not in own]
-        # read in the chat today: the title is enough
-        return [replace(i, block="more") if i.block == "new" and shown.get(i.number) == today else i for i in items]
+        kept = [item for item in items if item.number not in own]
+        return briefing.named(kept, most, today)
+
+    def _read_or_named(self, member: int) -> dict[int, date]:
+        """The day on which this parent has read a proposal, or else the day on which a week has named it."""
+        days = {**memory.marks(self._conn, member, "announced"), **memory.marks(self._conn, member, "shown")}
+        return {number: date.fromisoformat(day) for number, day in days.items() if day != _NOTHING}
 
     def _by_moss(self, member: int) -> set[int]:
         """The proposals to remember something that no parent has made."""
         return {e.id for e in memory.entries(self._conn, member, "fact", "proposed") if e.created_by is None}
 
-    def _words(self, member: int, now: int, asked: dict[int, str]) -> list[tuple[int, str]]:
-        """The unknown words this person was not asked about yet, neither here nor in the chat."""
-        found = [
-            (entry.id, entry.content.word)
-            for entry in memory.entries(self._conn, member, "word", "proposed")
-            if isinstance(entry.content, Word) and memory.is_open(entry, now)
-            if entry.asked_again_at is None and entry.id not in asked
-        ]
-        return found[:MAX_WORDS]
-
-    def _proposals(self, member: int, at: datetime) -> None:
-        """What the weekly briefing of today has announced, each in a message of its own. Read is what was delivered."""
-        today = at.date()
-        shown = memory.marks(self._conn, member, "shown")
-        waiting = {
-            number
-            for number, day in memory.marks(self._conn, member, "announced").items()
-            if day == today.isoformat() and shown.get(number) != day
-        }
-        if not waiting:
-            return
-        asked = memory.marks(self._conn, member, "asked")
-        for item in self._week_items(member, today, asked):
-            if item.number not in waiting or item.block not in ("new", "more"):
-                continue
-            text = briefing.proposal_text(self._conn, member, item.number, int(at.timestamp()))
-            if text is None:
-                continue
-
-            def done(sent: bool, number: int = item.number) -> None:
-                if sent:
-                    self._mark(f"shown-{member}-{number}", today)
-                else:  # nobody has read it: it is new again next week
-                    memory.set_marker(self._conn, f"announced-{member}-{number}", _NOTHING)
-
-            self.deliver(member, "proposal", item.number, text, at, done)
-
     def _sunday(self, member: int, at: datetime) -> None:
-        """Below the weekly briefing and its proposals, on the same evening: the first question about moss, a week later
-        how moss has understood them (`sundays`)."""
-        if self._day_of(f"weekly-{member}") != at.date():
+        """Below the weekly briefing, on the same evening: the first question about moss. On the evening after the next
+        one how moss has understood them (`sundays.due`)."""
+        if at.time() < EVENING:
             return
         found = sundays.due(self._conn, member, int(at.timestamp()))
         if found is not None:
@@ -801,7 +764,7 @@ class Round:
     def _outlook(
         self, today: date, now: int
     ) -> tuple[tuple[Leftover, ...], briefing.Gap | None, tuple[Connection, ...]]:
-        """For the weekly briefing: titles without a plan, why something is missing, and what belongs together."""
+        """Titles without a plan, why something is missing and what belongs together, for the weekly briefing."""
         with _caught("result of the outlook"):
             ahead = self._lookahead
             if ahead is None or not scheduler.is_of_this_week(ahead.day, today):
@@ -819,7 +782,7 @@ class Round:
         viewer: dict[int, int] = {}
         for member in self._members():
             asked = memory.marks(self._conn, member, "asked").keys()
-            read = asked & memory.marks(self._conn, member, "shown").keys()
+            read = asked & self._read_or_named(member).keys()
             for kind in get_args(memory.Kind):
                 for entry in memory.entries(self._conn, member, kind, "proposed"):
                     if entry.asked_again_at is None and memory.is_open(entry, now):

@@ -6,9 +6,10 @@ Only steps of this parent, of both and of nobody: one of the other parent stands
 moss never asks why.
 """
 
+import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Final, Literal
@@ -30,6 +31,28 @@ NOTHING_TEXT: Final = (
 STAYS_TEXT: Final = "Das geht nicht weg:"
 APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet:"
 CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
+REST_TEXT: Final = (
+    "Den Rest deiner Nachricht habe ich nicht ausgewertet. Soll ich an etwas denken, schreib es bitte einzeln."
+)
+# "Land unter hier", "Land unter bei uns heute": nothing else is said, so nothing was left unread
+_FILLERS: Final = frozenset(
+    map(
+        chat_plans.key,
+        """hier heute jetzt gerade grad grade bei uns mir im moment total voll echt wirklich komplett absolut so mal
+        wieder schon leider mega ganz daheim zuhause zu hause ist und puh hilfe bitte""".split(),
+    )
+)
+# "Land unter vorbei", "Land unter war gestern"
+_IS_OVER: Final = re.compile(
+    r"\W*(?:(?:war|waren)\b|(?:(?:ist|jetzt|nun|endlich|schon|zum\s+gl(?:ü|ue)ck|gott\s+sei\s+dank)\s+)*"
+    r"(?:vorbei|vor(?:ü|ue)ber|(?:ü|ue)berstanden|geschafft|erledigt|rum|zu\s+ende|nicht\s+mehr)\b)",
+    re.IGNORECASE,
+)
+# not "Land unter was heißt das"
+_LAND_UNTER: Final = re.compile(
+    r"land\s*unter\b(?!\W+(?:was|wie|wer|wann|wo|warum|wieso|welche[rs]?|kannst|hei(?:ß|ss)t|bedeutet)\b)(?P<rest>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def claim(
@@ -40,16 +63,18 @@ def claim(
     engine: Engine | None,
     send_now: Callable[[str], object] | None,
 ) -> str | None:
-    """The answer to a whole message this file knows by itself. None: not ours."""
-    if chat_plans._words(text) != ["land", "unter"]:
+    """The answer to a message that begins with "Land unter" and asks nothing. None: not ours. What stands behind it
+    never goes to Claude, and the reply says that it was not read."""
+    m = _LAND_UNTER.match(text.strip())
+    if m is None or chat_plans._is_question(text) or _IS_OVER.match(m["rest"]):
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
     stays, waits, moves = [], [], []
-    late = 0
+    late: list[Item] = []
     for item, plan, put_off in open_steps(conn, member_id, today, tomorrow):
         if item.on is None or item.on < today:
-            late += 1
+            late.append(item)
             continue
         when = _when(item.on, today)
         whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, put_off.due_on)
@@ -77,6 +102,8 @@ def claim(
     if unread := briefing.calendar_text(conn, member_id, here):
         lines.append(unread)
     lines += overdue(late)
+    if any(word not in _FILLERS for word in chat_plans._words(m["rest"])):
+        lines.append(REST_TEXT)
     if moves:
         if not confirm.gather(conn, member_id, Gathered("later", tuple(moves)), now):
             raise RuntimeError("nothing to ask about")
@@ -165,12 +192,14 @@ def day_at_home(conn: sqlite3.Connection, member_id: int, day: date, due: date, 
     return day if day <= latest else None
 
 
-def overdue(count: int) -> list[str]:
-    if not count:
-        return []
-    if count == 1:
-        return ["Dazu ist 1 Schritt überfällig, den habe ich nicht angefasst."]
-    return [f"Dazu sind {count} überfällig, die habe ich nicht angefasst."]
+def overdue(late: Sequence[Item]) -> list[str]:
+    """Only a deadline is overdue. With a day that moss has guessed it is still open, as in the briefings."""
+    fixed = sum(item.fixed for item in late)
+    counts = ((fixed, "überfällig"), (len(late) - fixed, "noch offen"))
+    said = " und ".join(f"{count} {word}" for count, word in counts if count)
+    if len(late) == 1:
+        return [f"Dazu ist {said.replace(' ', ' Schritt ', 1)}, den habe ich nicht angefasst."]
+    return [f"Dazu sind {said}, die habe ich nicht angefasst."] if late else []
 
 
 def called(conn: sqlite3.Connection, member_id: int, other: int, article: Literal["der", "dem", "den"] = "der") -> str:

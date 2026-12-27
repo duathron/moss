@@ -282,8 +282,10 @@ but a part of it still lies there: start nothing, and ask.
 **`meldungen`.** Each parent can write `Protokoll an`. moss then notes their messages and the beginning of its answers for
 7 days, with names replaced and without anything it recognises as health, private or a present for one of you, and
 without what a parent has missed in moss (`Gefehlt: …`) and the overview (`Einspielen`). With `melden` a parent sees one
-entry, says `ja`, and only then it stands in `meldungen`, for eight weeks and without their name. `Protokoll aus` deletes
-all of it. The protocol is in no backup and never leaves the Pi by itself. Whoever has `sudo` could also read what was
+entry, says `ja`, and only then it stands in `meldungen`, for eight weeks and without their name. A message that moss did
+not understand and that then became private, a thought for example, stays in the parent's own `Protokoll` as
+`nicht verstanden, ohne Text`: without its words it cannot be reported, so it never stands in `meldungen`. What was
+reported before keeps its text there for the eight weeks. `Protokoll aus` deletes all of it. The protocol is in no backup and never leaves the Pi by itself. Whoever has `sudo` could also read what was
 not reported: please do not. If you ever begin with a new database, delete `moss.db.protokoll` beside it too: it knows
 the parents only by their number, and another one could have that number then.
 

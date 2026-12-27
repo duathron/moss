@@ -87,6 +87,7 @@ _PLACE: Final = (
     r"|(?:auf|in|nach) (?!der |den |dem |die |das |einer |reha\b|behandlung|quarant|elternzeit|schule|arbeit"
     r"|hause|therapie|haft|ordnung|montage)[^\W\d]{4,})"
 )
+_TO: Final = r"(?: bis | ?[-–—])"
 _VERB: Final = r"(?:ist|sind|bin|f(?:ä|ae)hrt|fahren|fahre|fliegt|fliegen|fliege)"
 _WHO: Final = r"(?P<who>[^\W\d]+(?: und [^\W\d]+)?)"
 _SENTENCES: Final = tuple(
@@ -95,8 +96,8 @@ _SENTENCES: Final = tuple(
         rf"{_WHO} {_VERB} (?P<when>.+?) {_AWAY_WORDS}",
         rf"{_WHO} {_VERB} {_AWAY_WORDS},? (?P<when>.+?)",
         rf"(?P<when>.+?) {_VERB} {_WHO} {_AWAY_WORDS}",
-        rf"{_WHO} {_VERB} (?P<when>.+? bis .+?) {_PLACE}",
-        rf"{_WHO} {_VERB} {_PLACE} (?P<when>.+? bis .+?)",
+        rf"{_WHO} {_VERB} (?P<when>.+?{_TO} ?.+?) {_PLACE}",
+        rf"{_WHO} {_VERB} {_PLACE} (?P<when>.+?{_TO} ?.+?)",
     )
 )
 _NO_SUBJECT: Final = re.compile(r"(?:bin|fahre|fliege)\s(?!ich\b)", re.IGNORECASE)  # "bin bis Mittwoch auf Dienstreise"
@@ -106,6 +107,11 @@ _WEEK: Final = re.compile(
     re.IGNORECASE,
 )
 _WEEKEND: Final = re.compile(r"(?:am |dieses |das )*wochenende", re.IGNORECASE)
+_OF_A_WEEK: Final = re.compile(  # what stands beside "nächste Woche"; the short names are written out before
+    rf"(?:(?:von|vom|am) )?(?P<first>{'|'.join(parse._WEEKDAYS)})"
+    rf"(?:(?:{_TO}(?:zum )?| ?(?P<both>und|,) ?) ?(?P<last>{'|'.join(parse._WEEKDAYS)}))?",
+    re.IGNORECASE,
+)
 _MOST_INSIDE: Final = 6
 _NOTE: Final = re.compile(r"notiz\s+#?(\d{1,9})\b", re.IGNORECASE)
 
@@ -275,6 +281,8 @@ def _inside(
 def _days(when: str, now: int) -> tuple[date, date] | str | None:
     """First and last day, a question or the reason why not, or None: these words name no days."""
     today = _today(now)
+    if (of_a_week := _days_of_a_week(when, today)) is not None:
+        return _checked(*of_a_week, when, now)
     if (open_end := _OPEN_END.fullmatch(when)) is not None and _UNTIL.search(when) is None:
         day = _day(open_end[1], now)
         return f"Bis wann? Schreib: Ich bin {open_end[1]} bis {GAP} weg" if day else None
@@ -300,6 +308,30 @@ def _days(when: str, now: int) -> tuple[date, date] | str | None:
     if isinstance(last, DayAsk) and first.day == today:  # "bis Freitag" on a Friday
         return _which(*(_as_message(today, until, now) for until in last.options))
     return _checked(first.day, ends[0], when, now)
+
+
+def _days_of_a_week(when: str, today: date) -> tuple[date, date] | None:
+    """ "nächste Woche Di bis Do", or the week behind the days. The weeks begin on Monday.
+
+    Of a time that runs already only what is ahead. "Diese Woche Di bis Do", written on a Sunday, is the week that
+    begins tomorrow: nobody tells of a journey that is over.
+    """
+    week = _WEEK.search(when)
+    if week is None or (week.start() and week.end() < len(when)):
+        return None
+    beside = _SHORT_DAY.sub(_in_full, (when[: week.start()] or when[week.end() :]).strip(" ,"))
+    m = _OF_A_WEEK.fullmatch(beside)
+    if m is None:
+        return None
+    begin, end = (parse._WEEKDAYS.index((day or m["first"]).lower()) for day in (m["first"], m["last"]))
+    if m["both"] and end != begin + 1:
+        return None
+    monday = today + timedelta(weeks=0 if week["this"] else 2 if week["after"] else 1, days=-today.weekday())
+    first = monday + timedelta(days=begin)
+    last = first + timedelta(days=(end - begin) % 7 or (7 if m["last"] else 0))  # "Mo bis Mo" is eight days
+    if last < today and today.weekday() == 6:
+        first, last = first + timedelta(weeks=1), last + timedelta(weeks=1)
+    return (max(first, today) if last >= today else first), last
 
 
 def _one_day(when: str, now: int) -> tuple[date, date] | str | None:
@@ -384,7 +416,7 @@ class _Sorted:
     shared: list[str]  # of both or of nobody
     moves: list[PutOff]
     offers: list[Give]
-    late: int  # overdue when the journey begins today
+    late: list[Item]  # from before, when the journey begins today
 
 
 def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now: int) -> str:
@@ -435,17 +467,17 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
 
 def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: date, last: date, now: int) -> _Sorted:
     today = _today(now)
-    found = _Sorted({}, [], [], [], [], [], [], [], [], [], 0)
+    found = _Sorted({}, [], [], [], [], [], [], [], [], [], [])
     away = [one for one in keep.absences(conn, member_id, first, last) if one.member_id == other]
     reads = None if other is None else _reads_on(first, last, now)
-    late = 0
     for item, plan, put_off in open_steps(conn, member_id, today, last):
         due, name = item.on or put_off.due_on, briefing._step(conn, member_id, item)
         dated = _dated(name, item, today)
         is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
         is_own = other is None or item.owner == "member" or is_private
         if due < first:
-            late += is_own and first == today
+            if is_own and first == today:
+                found.late.append(item)
             continue
         if not is_own:
             found.shared.append(dated)
@@ -465,7 +497,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
         else:
             (found.deadlines if item.fixed else found.too_late).append(dated)
             found.offers.append(Give(item.number, put_off.due_on, bool(item.fixed), put_off.target_on, other))
-    return replace(found, late=late)
+    return found
 
 
 def _offered_to(

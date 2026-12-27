@@ -7,12 +7,15 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW_DT, World
+from llm_world import ScriptedClaude, make_engine
 from memory_world import person, plan, step
 from test_agenda import MINE, YOURS, add, at, d, propose, todo
 
-from moss import chat, keep, memory, store
+from moss import chat, chat_load, keep, memory, store
+from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
+from moss.claude import Failed
 
 NOTHING = (
     "Für heute und morgen habe ich keinen Schritt und keinen Termin. Erinnerungen kommen wie immer. "
@@ -102,10 +105,30 @@ def test_2_1_nothing_known_and_nothing_to_move(w: World) -> None:
     assert stored(w, 1 + max(e.id for e in memory.entries(w.conn, M1, "plan", "active"))).due_on == d("01-15")
 
 
-@pytest.mark.parametrize("text", ["Land unter in der Küche", "Land"])
-def test_only_the_whole_message(w: World, text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "is_ours", "rest"),
+    [
+        ("land unter hier. ben daheim und zwei calls, schieb alles was nicht brennt", True, True),
+        ("Landunter heute!", True, False),
+        ("land unter bei uns, total", True, False),
+        ("land unter, ben abholen", True, True),
+        ("land unter ist vorbei", False, False),
+        ("land unter war gestern", False, False),
+        ("Land unter?", False, False),
+        ("land unter was heißt das", False, False),
+        ("hier ist land unter", False, False),
+        ("Land", False, False),
+    ],
+)
+def test_the_message_begins_with_it_and_claude_reads_nothing_of_it(
+    w: World, text: str, is_ours: bool, rest: bool
+) -> None:
     one(w, "Kuchenform suchen", "01-15", **MINE)
-    assert "Kuchenform" not in say(w, text)
+    claude = ScriptedClaude(*([] if is_ours else [Reading("unklar", None, None), Failed("net")]))
+    engine = make_engine(claude, wall_start=NOW_DT).engine
+    [out] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT, engine=engine)
+    assert ("Kuchenform" in out.text, chat_load.REST_TEXT in out.text) == (is_ours, rest)
+    assert (claude.reads > 0) is not is_ours
 
 
 def test_2_2_a_step_of_the_other_parent_stands_in_no_line_and_no_number(w: World) -> None:
@@ -119,11 +142,13 @@ def test_2_2_a_step_of_the_other_parent_stands_in_no_line_and_no_number(w: World
 
 
 def test_2_2_what_is_overdue_is_only_counted(w: World) -> None:
-    old = one(w, "Alt", "01-10", **MINE)
-    assert say(w, "Land unter") == f"{NOTHING}\nDazu ist 1 Schritt überfällig, den habe ich nicht angefasst."
-    one(w, "Älter", "01-09", owner="both")
+    old = one(w, "Alt", "01-10", **MINE)  # moss has guessed that day
+    assert say(w, "Land unter") == f"{NOTHING}\nDazu ist 1 Schritt noch offen, den habe ich nicht angefasst."
+    one(w, "Älter", "01-09", owner="both", due_fixed=True)
+    assert "\nDazu sind 1 überfällig und 1 noch offen, die habe ich nicht angefasst." in say(w, "Land unter")
+    one(w, "Am ältesten", "01-08", owner="both", due_fixed=True)
     one(w, "Kuchenform suchen", "01-15", **MINE)
-    assert f"\nDazu sind 2 überfällig, die habe ich nicht angefasst.\n{ASKS}" in say(w, "Land unter")
+    assert f"\nDazu sind 2 überfällig und 1 noch offen, die habe ich nicht angefasst.\n{ASKS}" in say(w, "Land unter")
     say(w, "ja")
     assert stored(w, old).due_on == d("01-10")
 
@@ -189,7 +214,7 @@ def test_2_6_a_private_step_only_for_its_owner(w: World) -> None:
     one(w, "Gravur abholen", "01-10", private=True, owner="open")
     assert say(w, "Land unter", member=M2) == NOTHING
     mine = say(w, "Land unter")
-    assert f"{number} „Kette kaufen“" in mine and "„Geheimtreff“" in mine and "1 Schritt überfällig" in mine
+    assert f"{number} „Kette kaufen“" in mine and "„Geheimtreff“" in mine and "1 Schritt noch offen" in mine
 
 
 def test_a_step_changed_before_the_yes_is_left_alone(w: World) -> None:

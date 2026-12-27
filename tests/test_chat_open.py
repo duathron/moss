@@ -56,14 +56,11 @@ def test_7_the_next_three_with_their_numbers(t: Talk) -> None:
         party(t),
         party(t, "Zoo", "03-21"),
     )
-    assert (
-        f"{HEADING}\n"
-        f"{first} „Geburtstag Mika“, Sa 20.03.: 2 offene Fragen, ansehen mit zeig {first}\n"
-        f"{second} „Zoo“, So 21.03.: 2 offene Fragen, ansehen mit zeig {second}\n"
-        f"{third} „Ostern“, So 28.03.: 1 offene Frage, ansehen mit zeig {third}\n"
-        f"Nicht mehr fragen: Keine Fragen zu {first}"
-    ) in week(t)
-    assert f"zeig {late}" not in week(t, day="02-14") and HEADING in week(t, day="02-21")  # every week
+    line = (
+        f"7 offene Fragen zu 4 Vorhaben, ansehen: zeig {first}, zeig {second}, zeig {third}. Alle Vorhaben zeigt: zeig"
+    )
+    assert f"\n{line}\n" in week(t)
+    assert f"zeig {late}," not in week(t, day="02-14") and line in week(t, day="02-21")  # every week
 
 
 def test_7_what_has_nothing_to_ask_is_not_there(t: Talk) -> None:
@@ -73,7 +70,7 @@ def test_7_what_has_nothing_to_ask_is_not_there(t: Talk) -> None:
     seen(t.conn, add(t.conn, plan("Vorschlag", target_on=d("03-20"), questions=ASKS)))
     assert HEADING not in week(t)
     party(t, "Heute", "02-14")
-    assert "„Heute“, " in week(t, day="02-14")
+    assert "zu „Heute“, " in week(t, day="02-14")
 
 
 def test_8_a_private_plan_shows_only_to_its_owner(t: Talk) -> None:
@@ -81,8 +78,7 @@ def test_8_a_private_plan_shows_only_to_its_owner(t: Talk) -> None:
     assert "„Geburtstag Mika“" in week(t)
     assert HEADING not in week(t, M2, "02-14")
     shared = party(t, "Zoo", "03-21")
-    lines = week(t, M2, "02-21").partition(f"{HEADING}\n")[2].splitlines()
-    assert lines[0].startswith(f"{shared} „Zoo“") and lines[1] == f"Nicht mehr fragen: Keine Fragen zu {shared}"
+    assert f"\n2 offene Fragen zu „Zoo“, ansehen: zeig {shared}\n" in week(t, M2, "02-21")
 
 
 def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,7 +100,7 @@ def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monk
 def test_9_the_number_falls_with_every_answer_until_the_line_is_gone(t: Talk) -> None:
     number = party(t)
     memory.settle_questions(t.conn, M1, [number], ["Wo?"])
-    assert "1 offene Frage, " in week(t)
+    assert "1 offene Frage zu " in week(t)
     memory.settle_questions(t.conn, M1, [number], ["Wie viele kommen?"])
     assert HEADING not in week(t, day="02-14")
     assert "Noch offen" not in t.say(f"zeig {number}")
@@ -128,7 +124,7 @@ def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, m
     assert say(f"antwort {number}: b) 8 Kinder").startswith("Notiert für")
     say("fertig")
     assert "8 Kinder" in claude.text and "\nNoch offen:\na) „Wo?“\nAntworten: " in say(f"zeig {number}")
-    assert "1 offene Frage, " in week(t)
+    assert "1 offene Frage zu " in week(t)
 
 
 def test_9_the_question_about_a_day_goes_when_a_step_has_it(t: Talk) -> None:
@@ -136,7 +132,7 @@ def test_9_the_question_about_a_day_goes_when_a_step_has_it(t: Talk) -> None:
     party(t, "Zoo", "03-20", asks)  # its step is on that day
     assert HEADING not in week(t)
     party(t, "Ostern", "03-28", asks.replace("01.03.", "02.03.").replace("Montag", "Dienstag"))
-    assert "„Ostern“, So 28.03.: 1 offene Frage, " in week(t, day="02-14")
+    assert "1 offene Frage zu „Ostern“, " in week(t, day="02-14")
 
 
 @pytest.mark.parametrize("changes", [{"target_on": d("01-14")}, {"questions": ()}], ids=["over", "no question"])
@@ -193,21 +189,19 @@ def block(heading: str | None, count: int, first: int, closing: str | None = Non
     return lambda *args: Part(heading, tuple(Line(f"{n} „Punkt“", n) for n in range(first, first + count)), closing)
 
 
-def test_12_a_full_week_has_at_most_fourteen_new_lines(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_12_a_full_week_has_at_most_ten_new_lines(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
     for title, day in (("Zoo", "03-20"), ("Ostern", "03-28"), ("Umzug", "06-01"), ("Taufe", "06-02")):
         party(t, title, day)
     monkeypatch.setattr(chat_care, "weekly", block(None, 1, 500))
-    monkeypatch.setattr(chat_head, "weekly", block("Aus deinem Kopf:", 5, 600, "und 2 weitere"))
+    monkeypatch.setattr(chat_head, "weekly", block(None, 1, 600))
     monkeypatch.setattr(chat_rules, "weekly", block(None, 1, 700))
-    without = more.weekly(t.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert sum(text.count("\n") + 1 for text in without.blocks) == 14
     keep.offer_points(t.conn, [(f"Was macht ihr in Woche {n}?", d("2027-03-01")) for n in range(5)], NOW)
     extra = more.weekly(t.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert sum(text.count("\n") + 1 for text in extra.blocks) == 13
+    assert sum(text.count("\n") + 1 for text in extra.blocks) == 10
     text = week(t)
-    assert text.count("„Was macht ihr") == 5 and far_view.HEADING in text and "500 „Punkt“" in text
-    assert "Aus deinem Kopf" not in text and "700 „Punkt“" not in text  # they wait for a week
-    assert "Aus deinem Kopf" in week(t, day="02-14")
+    assert text.count("„Was macht ihr") == 5 and far_view.HEADING in text
+    assert "500 „Punkt“" in text and "600 „Punkt“" in text and "700 „Punkt“" not in text  # the rule waits for a week
+    assert "700 „Punkt“" in week(t, day="02-14")
 
 
 def test_12_without_a_new_block_the_week_is_as_before(t: Talk) -> None:

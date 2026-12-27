@@ -143,6 +143,37 @@ def test_2_7_the_days_are_read(w: World, text: str, first: str, last: str) -> No
     assert days(w) == [(d(first), d(last))]
 
 
+@pytest.mark.parametrize(
+    ("when", "text", "first", "last"),
+    [
+        ("01-15", "bin nächste woche di bis do in kassel", "01-19", "01-21"),
+        ("01-15", "bin di-do nächste woche in kassel", "01-19", "01-21"),
+        ("01-15", "Ich bin nächste Woche Mittwoch weg", "01-20", "01-20"),
+        ("01-15", "bin übernächste woche do bis mo in berlin", "01-28", "02-01"),
+        ("01-15", "bin nächste woche mo bis mo weg", "01-18", "01-25"),
+        ("01-13", "bin diese woche di bis do in kassel", "01-13", "01-14"),  # it runs since yesterday
+        ("01-17", "bin nächste woche di bis do in kassel", "01-19", "01-21"),  # a Sunday
+        ("01-17", "bin diese woche di bis do in kassel", "01-19", "01-21"),
+        ("01-15", "bin diese woche di bis do in kassel", None, None),  # over, and no Sunday
+        ("01-15", "bin nächste woche di und do nicht da", None, None),
+        ("01-15", "bin nächste woche di bis do nicht in kassel", None, None),
+        ("01-15", "bin nächste woche di bis do in behandlung", None, None),
+        ("01-15", "mika ist nächste woche di bis do in kassel", None, None),
+    ],
+)
+def test_the_days_of_a_named_week(w: World, when: str, text: str, first: str | None, last: str | None) -> None:
+    now = at(f"{when} 09:00")
+    said = say(w, text, when=now)
+    if first is None or last is None:
+        assert "Du bist weg" not in said
+        say(w, "ja", when=now)
+        assert days(w) == []
+        return
+    assert f"{d(last):%d.%m.}" in said  # the question names the date
+    say(w, "ja", when=now)
+    assert days(w) == [(d(first), d(last))]
+
+
 def test_2_7_over_the_new_year(w: World) -> None:
     away(w, "Ich bin vom 30.12. bis 2.1. weg", when=at("12-20 09:00"))
     assert days(w) == [(d("2027-12-30"), d("2028-01-02"))]

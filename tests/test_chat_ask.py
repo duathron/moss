@@ -348,7 +348,16 @@ def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
     late = f"{tent} „Zelt leihen“ („Sommerfest“), offen seit Mi 13.01., niemand hat es übernommen"
     today = f"Fr 15.01.: {late}\n{candles} „Kerzen holen“ („Sommerfest“), erledigt am Fr 15.01."
     assert empty.say("Was ist heute?") == f"{today}\n{MORE}\n{NO_CALENDAR}"
-    assert empty.say("Was ist noch offen?") == empty.say("Was ist überfällig?") == late
+    assert empty.say("Was ist noch offen?") == late
+    none = "Bei mir steht kein überfälliger Schritt."  # moss has guessed that day
+    still = "1 Schritt ist von früher noch offen, alle offenen zeigt: Was ist offen?"
+    assert empty.say("Was ist überfällig?") == f"{none}\n{still}"
+    fixed = (step("Zelt abholen", due_on=before, due_fixed=True),)
+    [pick_up] = empty.steps(active(empty.conn, plan("Zeltlager", target_on=ZOO + timedelta(days=9), steps=fixed)))
+    assert empty.say("Was ist überfällig?") == (
+        f"{pick_up} „Zelt abholen“ („Zeltlager“), offen seit Mi 13.01., niemand hat es übernommen\n{still}"
+    )
+    memory.change_step(empty.conn, M1, pick_up, "drop", NOW)
     memory.change_step(empty.conn, M1, tent, "done", NOW)
     assert empty.say("Was muss ich noch machen?") == "Bei mir steht kein offener Schritt."
     assert empty.say("Was ist überfällig?") == "Bei mir steht kein überfälliger Schritt."

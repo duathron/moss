@@ -91,6 +91,7 @@ class Hit:
     _literal: frozenset[str] = frozenset()
     _longer: frozenset[str] = frozenset()
     _is_all: bool = False  # the candidate names nothing beside the sentence
+    _is_sure: bool = False  # every word of the sentence names something of it, and none only may
 
     @property
     def is_clean(self) -> bool:
@@ -115,6 +116,7 @@ arrange: vereinbaren vereinbart; aus|machen ausgemacht
 ask: an|fragen angefragt; nach|fragen nachgefragt; fragen gefragt
 call: an|rufen angerufen; telefonieren telefoniert
 enrol: an|melden angemeldet
+enter: ein|tragen eingetragen (trägt)
 cancel: ab|sagen abgesagt; ab|melden abgemeldet; kündigen gekündigt; stornieren storniert
 return: zurück|geben zurückgegeben (gibt gib); zurück|schicken zurückgeschickt; zurück|bringen zurückgebracht;
   um|tauschen umgetauscht
@@ -681,6 +683,7 @@ def _hit(place: int, said: Said, own: _Own, slipped: frozenset[int]) -> Hit | No
         frozenset(said._things[n].stem for n in rest if core[n] and n not in literal),
         all(any(_is_literal(s, o) for s in said._things) for o in (*own.core, *own.beside))
         and all(any(_is_same_person(m, o) for m in here) for o in theirs),
+        all(level == 2 for level in best.values()),
     )
 
 
@@ -705,8 +708,20 @@ def pick(hits: Sequence[Hit]) -> tuple[Hit, ...]:
     another activity than was said. More than one: the sentence does not tell them apart.
 
     "Milch" is the "Milch" and not the "Buttermilch". But where the word as it was said stands only in something looser
-    ("Hose und Jacke"), that comes with the longer one ("Badehose")."""
+    ("Hose und Jacke"), that comes with the longer one ("Badehose"). And if none of them is about the activity that was
+    said, one that is and that leaves nothing of the sentence comes too: "Tisch ist eingetragen" may well be about the
+    "Flohmarkttisch" of "in die Liste eintragen", also beside a step with the bare "Tisch"."""
+    best = _nearest(hits)
+    if any(hit.told for hit in best):
+        return best
+    return tuple(
+        hit
+        for hit in hits
+        if hit in best or (hit.told and hit._is_sure and hit.where != "title" and not hit.left and not hit.left_people)
+    )
 
+
+def _nearest(hits: Sequence[Hit]) -> tuple[Hit, ...]:
     def rank(hit: Hit) -> tuple[bool, bool, bool, int]:
         return not hit.is_clean, not hit.exact, hit.where == "title", len(hit.left) + len(hit.left_people)
 

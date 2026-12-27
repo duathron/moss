@@ -27,8 +27,8 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
@@ -112,15 +112,17 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     STILL_ASKED_TEXT,
+    TWO_REMINDERS_TEXT,
     UNCLEAR_ALARM_TEXT,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
     UNSURE_ALARM_TEXT,
     UNSURE_FORGET_TEXT,
     WELCOME_TEXT,
+    WHAT_HOUR_TEXT,
     quote,
 )
-from moss.parse import Unclear, snooze
+from moss.parse import Proposal, Unclear, snooze
 from moss.privacy import Name
 from moss.scheduler import TZ
 from moss.visible import one_form
@@ -261,9 +263,7 @@ def _family(conn: sqlite3.Connection, member_id: int) -> tuple[tuple[Name, ...],
         raise brain.Damaged from None
 
 
-def _safely(
-    conn: sqlite3.Connection, member_id: int, text: Callable[[], str | None], instead: str | None
-) -> str | None:
+def _safely[T](conn: sqlite3.Connection, member_id: int, text: Callable[[], T | None], instead: T | None) -> T | None:
     """What stands beside an answer that is stored already: an error there must not hide the answer.
 
     Only the type of the error is logged, its text can hold what is stored.
@@ -350,10 +350,11 @@ def _understood_text(
     turn.by = _BY.get(understood.reason, "code")
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
         turn.by = "code"
-    if isinstance(outcome, brain.Offer):
-        confirm.offer(conn, member_id, outcome.proposal, fresh)
-        chat_plans.end_talk(member_id)  # the last question of moss counts: an `ok` is not for a proposal any more
-        core = ASK_TEXT.format(when=when_text(outcome.proposal.at), text=outcome.proposal.text)
+    if isinstance(outcome, brain.Offer) and (both := _two_reminders(text, outcome.proposal, understood.now)):
+        core, turn.asks = both, True
+        chat_plans.end_talk(member_id)
+    elif isinstance(outcome, brain.Offer):
+        core = _offered(conn, member_id, outcome.proposal, fresh)
     elif isinstance(outcome, brain.Ask):
         core, turn.asks = question_text(outcome), True
         chat_plans.end_talk(member_id)
@@ -370,30 +371,121 @@ def _understood_text(
                 said = chat_match.handle(conn, member_id, text, fresh, engine, outcome)
                 if said is None:
                     said = chat_match.unclear(conn, member_id, text, fresh, engine, understood)
+            if isinstance(said, chat_match.Unfound):  # Claude has looked, so the words are not searched once more
+                return _not_found(conn, member_id, text, fresh, understood, said, turn)
             if said is None:
                 said = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
             core = said
-    elif (found := _unclear(conn, member_id, text, fresh, engine, understood)) is not None:
+    elif isinstance(found := _unclear(conn, member_id, text, fresh, engine, understood), str):
         return found, None
+    elif found is not None and found.about != "other":
+        return _not_found(conn, member_id, text, fresh, understood, found, turn)
     else:
+        taken = _taken_up(conn, member_id, text, fresh, understood.reason, found)
+        if taken is not None and not taken.is_kept:
+            turn.by = "claude" if turn.by == "claude" else "code"
+            return taken.said, None
         turn.is_unread = True
         turn.by = "down" if turn.by == "down" else "nobody"
+        if taken is not None and taken.is_whole_answer:
+            return taken.said, None
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
         if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
             core = "\n".join(filter(None, (core, chat_plans.about_a_letter(text))))
-        keep_it = partial(chat_over.offer, conn, member_id, text, fresh, understood.reason)
-        offered = _safely(conn, member_id, keep_it, None)
-        if offered is not None:
-            return core, offered
+        if taken is not None:
+            return core, taken.said
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:
-        if turn.first or words is None or chat_plans.in_talk(member_id, fresh):
+        if turn.first or words is None or chat_plans.in_talk(member_id, fresh) or chat_match.asks_again(core):
             return None
         return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh, text)
 
     return core, _safely(conn, member_id, about_a_word, None)
+
+
+def _offered(conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int) -> str:
+    confirm.offer(conn, member_id, proposal, now)
+    chat_plans.end_talk(member_id)  # the last question of moss counts: an `ok` is not for a proposal any more
+    return ASK_TEXT.format(when=when_text(proposal.at), text=proposal.text)
+
+
+# "... an die Schwimmsachen und um 17:15 Ben abholen". Not "an den Termin um 17 Uhr".
+_AND_AT: Final = re.compile(
+    r"[,;]?\s+und\s+(?:dann\s+)?(?P<when>um\s+(?:halb\s+\w+|(?:drei)?viertel\s+(?:(?:vor|nach)\s+)?\w+"
+    r"|\d{1,2}(?:[:.]\d\d)?(?:\s*(?:uhr|h)\b)?)(?![\w:]))\s*",
+    re.IGNORECASE,
+)
+
+
+def _two_reminders(text: str, first: Proposal, now: datetime) -> str | None:
+    """Two times in one sentence: moss stores one at a time, and never one with the other inside. Both come
+    back as sentences to send, if the code reads each of them as it was meant."""
+    found = _AND_AT.search(text)
+    if found is None:
+        return None
+    second = chat_over.reminder_at(found["when"], first.at.astimezone(TZ).replace(hour=0, minute=0))
+    one = _AND_AT.split(first.text)[0].strip(" ,.")
+    other = re.sub(r"^(?:an|daran,?)\s+", "", text[found.end() :].strip(" ,.!"), flags=re.IGNORECASE)
+    if second is None or not one or not other:
+        return TWO_REMINDERS_TEXT
+    day = first.at.astimezone(TZ)
+    lines = []
+    later = second.at.astimezone(TZ).replace(year=day.year, month=day.month, day=day.day)
+    for at, what in ((day, one), (later, other)):
+        line = f"Erinnere mich am {at:%d.%m.%Y} um {at:%H:%M} Uhr an {what}"
+        read = brain.by_code(line, now)
+        if not isinstance(read, brain.Offer) or (read.proposal.at, read.proposal.text) != (at, what):
+            return TWO_REMINDERS_TEXT
+        lines.append(line)
+    return "\n".join([TWO_REMINDERS_TEXT, *lines])
+
+
+def _taken_up(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    reason: str,
+    found: chat_match.Unfound | None,
+    *,
+    keeps: bool = True,
+) -> chat_over.Taken | None:
+    """What `chat_over` makes of something new, with its question put."""
+
+    def take() -> chat_over.Taken | None:
+        taken = chat_over.take_up(conn, member_id, text, now, reason, found, keeps=keeps)
+        if taken is None or taken.proposal is None:
+            return taken
+        asked = _offered(conn, member_id, taken.proposal, now)
+        return chat_over.Taken("\n".join(filter(None, (asked, taken.said))))
+
+    return _safely(conn, member_id, take, None)
+
+
+def _not_found(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    understood: brain.Understanding,
+    found: chat_match.Unfound,
+    turn: _Turn,
+) -> tuple[str, str | None]:
+    """Claude has understood what is wanted, and that it is about nothing stored."""
+    keeps = found.about != "report" and understood.intent != "streichen"
+    taken = _taken_up(conn, member_id, text, now, understood.reason, found, keeps=keeps) if found.left else None
+    if taken is not None and not taken.is_kept:
+        return taken.said, None
+    if found.about == "report":
+        with confirm.undone_on_error(conn, member_id):
+            said = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
+            return "\n".join(filter(None, (said, chat_over.beside_a_report(conn, member_id, text, now, found)))), None
+    if taken is None:
+        return chat_match.NOT_HERE_TEXT if found.new else chat_match.NOT_SURE_TEXT, None
+    turn.is_unread = True  # so that nobody hears of this question when it lapses
+    return (taken.said, None) if taken.is_whole_answer else (chat_match.NOT_HERE_TEXT, taken.said)
 
 
 def _unclear(
@@ -403,20 +495,58 @@ def _unclear(
     now: int,
     engine: brain.Engine | None,
     understood: brain.Understanding,
-) -> str | None:
+) -> str | chat_match.Unfound | None:
     with confirm.undone_on_error(conn, member_id):
         return chat_match.unclear(conn, member_id, text, now, engine, understood)
 
 
-def _with_time(conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None) -> str:
-    """Only a time, right after "Wann soll ich dich erinnern?": the sentence from before with this time in it."""
+_BARE_HOUR: Final = re.compile(r"^(?:so )?(?:gegen |ab )?(\d{1,2}(?::\d\d)?)$", re.IGNORECASE)  # "9", "gegen 9"
+
+_PART_OF_A_DAY: Final = re.compile(r"(?:am )?(?:heute )?(?:früh|(?:vor|nach)?mittags?|morgens|abends?|nachts?)", re.I)
+# Noted beside the day, so that "abends" and then "7" is 19:00. The place is stored, so the first one means none.
+_PARTS_OF_A_DAY: Final = ("", "früh", "morgens", "vormittags", "mittags", "nachmittags", "abends", "nachts")
+
+
+def _part_in(text: str) -> int:
+    found = re.search(r"\b(?:früh|(?:vor|nach)?mittag|morgens|abend|nacht)s?\b", text, re.IGNORECASE)
+    if found is None:
+        return 0
+    word = found[0].lower()
+    return _PARTS_OF_A_DAY.index(word if word == "früh" or word.endswith("s") else f"{word}s")
+
+
+def _with_time(
+    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None
+) -> str | brain.Ask | receipt.LastText:
+    """Only a time, right after "Wann soll ich dich erinnern?": the sentence from before with this time in it. If moss
+    does not know what it is about, the question for that. If it is only a day or a part of
+    one: what to note beside the question for the hour, so that the next time finds the day too."""
     if not receipt.has_asked_for_a_time(member_id):
         return text
     now_ts = int(now.timestamp())
     last = receipt.last_text(conn, member_id, now_ts, knew)
     if last is None or last.kind != "time" or not 0 <= now_ts - last.at <= confirm.TTL_SECONDS:
         return text
-    return brain.with_time(text, last.about, last.thing, now) or text
+    bare = _BARE_HOUR.sub(r"um \1", text.strip(" .!,"))
+    day, part = divmod(last.number or 0, len(_PARTS_OF_A_DAY))
+    on = f"am {date.fromordinal(day):%d.%m.%Y} " if day else ""
+    if part and not _part_in(bare) and re.search(r"\d", bare) is not None:
+        named = (_PARTS_OF_A_DAY[part], *(("nachmittags",) if _PARTS_OF_A_DAY[part] == "mittags" else ()))
+        ways = [f"{front}{bare} {one}" for front in dict.fromkeys((on, "")) for one in named]
+        bare = next((way for way in ways if chat_over.reminder_at(way, now) is not None), bare)
+    part = _part_in(bare) or part
+    if on and chat_over.reminder_at(f"{on}{bare}", now) is not None:
+        bare = f"{on}{bare}"
+    if (whole := brain.with_time(bare, last.about, last.thing, now)) is not None:
+        return whole
+    if chat_over.reminder_at(bare, now) is not None:
+        return brain.Ask("text")
+    if _PART_OF_A_DAY.fullmatch(bare) is not None:
+        return replace(last, at=now_ts, number=day * len(_PARTS_OF_A_DAY) + part)
+    if isinstance(read := chat_plans.read_day(bare, now_ts), chat_plans.Day):
+        number = read.day.toordinal() * len(_PARTS_OF_A_DAY) + part
+        return receipt.LastText("time", now_ts, about=last.about, thing=last.thing, number=number)
+    return text
 
 
 def _done_while_asked(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:
@@ -467,7 +597,16 @@ def _new_text(
     now_ts = int(now.timestamp())
     text = one_form(typed)
     if answered.outcome == "none":
-        text = _with_time(conn, member_id, text, now, turn.knew)
+        timed = _with_time(conn, member_id, text, now, turn.knew)
+        if isinstance(timed, brain.Ask):
+            turn.asks = True
+            return question_text(timed), None, False
+        if isinstance(timed, receipt.LastText):
+            turn.asks, turn.said = True, timed
+            return WHAT_HOUR_TEXT, None, False
+        text = timed
+        if (belongs := _where_it_belongs(conn, member_id, text, now_ts, turn)) is not None:
+            return *belongs, True
     command, later = state.command(text), snooze(text, now)
     dropped = answered.outcome == "dropped"
     thoughts = turn.was.thoughts if answered.lost == "thoughts" else ()
@@ -521,6 +660,25 @@ def _new_text(
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
     engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
+
+
+def _where_it_belongs(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn
+) -> tuple[str, str | None] | None:
+    """The yes or no to "Gehört das zu 32?", if that was the answer right before. After a no it may be a thought."""
+    asked, said = chat_plans.asked_where(member_id, now), confirm.read_answer(text)
+    if asked is None or said is None:
+        return None
+    number, message, at = asked
+    last = receipt.last_text(conn, member_id, now, turn.knew, unasked=True)
+    if said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
+        return None  # an "ok" right after a reminder is for that one
+    if said.yes:
+        with confirm.undone_on_error(conn, member_id):
+            return chat_plans.answer_to(conn, member_id, number, message, now), None
+    offered = _safely(conn, member_id, partial(chat_over.offer, conn, member_id, message, now, "asked"), None)
+    turn.is_unread = offered is not None
+    return "Gut, dann nicht.", offered
 
 
 def _chosen_text(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:
@@ -754,9 +912,11 @@ def respond(
             done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             done = _done_while_asked(conn, member_id, msg.text, now_ts, knew)
-        answered = (
-            confirm.Answer("none", None) if done is not None else confirm.answer(conn, member_id, msg.text, now_ts)
-        )
+        if done is None:
+            read = partial(chat_plans.before_yes, conn, member_id, msg.text, now_ts)
+            answered = confirm.answer(conn, member_id, _safely(conn, member_id, read, None) or msg.text, now_ts)
+        else:
+            answered = confirm.Answer("none", None)
         core, more, claimed = done or "", None, False
         if done is not None:
             pass  # nothing else reads it

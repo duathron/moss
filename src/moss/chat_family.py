@@ -18,7 +18,7 @@ questions. `chat.py` calls it through the functions of the same names at the end
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any, Final
@@ -34,6 +34,7 @@ from moss import (
     leakcheck,
     memory,
     privacy,
+    receipt,
     state,
     store,
 )
@@ -56,6 +57,7 @@ _BETWEEN: Final = 10  # added to `misses` in a round: the proposal is about some
 _WROTE: Final = ("self", "answered")
 # In `asked_topic`, about a change of an entry: its yes takes a name out. Nobody can tell once the old entry is gone.
 _TAKES_OUT: Final = ("partner", "answered")
+_NOT_COUNTED_TEXT: Final = "Gut, dann rechne ich {name} nicht mit."
 _PERSONAL: Final[frozenset[Topic]] = frozenset({"birthday", "shoe", "food"})  # about one person or animal
 _NOUN_TOPICS: Final[dict[str, Topic]] = {
     "animal": "animals",
@@ -564,8 +566,10 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
         return replace(new, lead_days=old.lead_days, buffer_days=old.buffer_days)
     if not isinstance(new, Rhythm) or not isinstance(old, Rhythm):
         raise TypeError("two kinds")
-    if new.unit == old.unit and _REPORTS.search(typed) is None:
-        new = replace(new, at=old.at, lead_days=old.lead_days)
+    is_said = _REPORTS.search(typed) is not None or (new.unit == "week" and new.lead_days != chat_facts.WEEKLY_LEAD)
+    if new.unit == old.unit and not is_said:
+        # told in the evening itself only as long as that evening is said: on the day it is fetched would be too late
+        new = replace(new, at=old.at, lead_days=old.lead_days or new.lead_days)
     if (new.unit, new.every) == (old.unit, old.every) and _STARTS.search(typed) is None:
         same_day = new.first_on.weekday() == old.first_on.weekday()
         if same_day if new.unit == "week" else new.first_on.day == old.first_on.day:
@@ -904,9 +908,16 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
     asking = _asking(conn, member_id, now)
     if not _holds_back(asking, now, text):
         asking = None
-    today = _today(now)
+    today, half = _today(now), _halves.pop(member_id, None) if _asks_on(conn, member_id, now) else None
     pending = None if asking is None else _still_open(conn, member_id, asking.proposal, now)
-    read = chat_facts.sentence(text, today)
+    read = _from_tonight(chat_facts.sentence(text, today), text, now)
+    if half is not None and not isinstance(read, chat_facts.Found):
+        if (made := chat_facts.completed(half.part, text, today)) is not None:
+            return _enter(conn, member_id, made, f"{half.part.thing}: {text}", now, None)
+        if chat_facts.does_not_know(text):
+            return _keep_as_thought(conn, member_id, half, now)
+    if isinstance(read, chat_facts.Hint) and read.part is not None and _is_somebody(conn, member_id, read.part.thing):
+        read = None  # "Ben ist alle"
     if read is not None:
         if asking is not None and asking.mode != "stopped" and pending is None:
             fits = chat_facts.answer_to(asking.topic, text, today)
@@ -915,6 +926,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
             ):
                 return _enter(conn, member_id, fits, text, now, asking)
         if isinstance(read, chat_facts.Hint):
+            if read.part is not None:
+                return _ask_on(conn, member_id, read, read.part, text, now)
             return _tell(conn, member_id, read, now)
         return _enter(conn, member_id, read, text, now, None)
     if asking is None or asking.mode == "stopped":
@@ -930,6 +943,75 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
     if asking.mode == "single" and asking.proposal is not None:
         return None
     return _answer(conn, member_id, asking, text, now)
+
+
+@dataclass(frozen=True, repr=False)
+class _Half:
+    """A supply for which moss has just asked what is missing. Only in memory: after a restart it is told again."""
+
+    part: chat_facts.Part
+    said: str
+    asked_at: int
+
+
+_halves: dict[int, _Half] = {}
+
+
+def _asks_on(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """Is the question about the rest of a supply still the last thing that moss has written?"""
+    half = _halves.get(member_id)
+    if half is None or not 0 <= now - half.asked_at <= confirm.TTL_SECONDS:
+        return False
+    last = receipt.last_text(conn, member_id, now)
+    return half.asked_at == now or (last is not None and last.at == half.asked_at)
+
+
+def _stock_of(conn: sqlite3.Connection, member_id: int, thing: str) -> Stock | None:
+    found = (e.content for e in _active(conn, member_id) if isinstance(e.content, Stock))
+    return next((stock for stock in found if _name_key(stock) == _key(thing)), None)
+
+
+def _is_somebody(conn: sqlite3.Connection, member_id: int, thing: str) -> bool:
+    facts = [e.content for e in _active(conn, member_id) if isinstance(e.content, Fact)]
+    named = {key for f in facts if f.kind in ("person", "animal") for key in (_name_key(f), *_second_keys(f))}
+    return _key(thing) in named
+
+
+def _ask_on(
+    conn: sqlite3.Connection, member_id: int, hint: chat_facts.Hint, part: chat_facts.Part, text: str, now: int
+) -> str:
+    """A supply of which something is missing: the use per day that is stored, or a question."""
+    stored = _stock_of(conn, member_id, part.thing)
+    if part.amount is None and part.use is None:
+        return _tell(conn, member_id, chat_facts.short_hint(part.thing, is_stored=stored is not None), now)
+    if part.use is None and stored is not None:
+        if (made := chat_facts.with_known_use(part, stored, _today(now))) is not None:
+            return _enter(conn, member_id, made, text, now, None)
+    _halves[member_id] = _Half(part, text, now)
+    return _tell(conn, member_id, hint, now)
+
+
+def _keep_as_thought(conn: sqlite3.Connection, member_id: int, half: _Half, now: int) -> str:
+    """Without the number moss cannot count, but the sentence must not be lost."""
+    from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
+
+    offer = chat_over.offer(conn, member_id, half.said, now, "asked")
+    return "\n".join(filter(None, (_NOT_COUNTED_TEXT.format(name=cli_text.quote(half.part.thing)), offer)))
+
+
+def _from_tonight(
+    read: chat_facts.Found | chat_facts.Hint | None, text: str, now: int
+) -> chat_facts.Found | chat_facts.Hint | None:
+    """What goes out every Wednesday evening, told on a Wednesday morning, goes out today for the first time."""
+    here = datetime.fromtimestamp(now, TZ)
+    if not isinstance(read, chat_facts.Found) or not isinstance(rhythm := read.contents[0], Rhythm):
+        return read
+    is_tonight = rhythm.lead_days == 0 and rhythm.at is not None and here.time() < rhythm.at
+    if not is_tonight or (rhythm.unit, rhythm.every) != ("week", 1) or _STARTS.search(text) is not None:
+        return read
+    if rhythm.first_on - here.date() != timedelta(days=7):
+        return read
+    return replace(read, contents=(replace(rhythm, first_on=here.date()), *read.contents[1:]))
 
 
 def _was_useful(conn: sqlite3.Connection, member_id: int, useful: bool) -> str:
@@ -1095,9 +1177,29 @@ def _replace(
     return _confirm(conn, member_id, changed, now, answers=True)
 
 
-def handle(conn: sqlite3.Connection, member_id: int, now: int, wish: brain.Wish) -> str:
+def runs_out(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_told: bool
+) -> tuple[str, tuple[str, ...]] | None:
+    """As `chat_facts.runs_out`. `is_told`: Claude says that there is something to remember. Without that it has to be a
+    thing that families use up, or one that moss counts already: "der Parkplatz wird knapp"."""
+    from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
+
+    short = chat_facts.runs_short(text)
+    if short is None or _is_somebody(conn, member_id, short.name):
+        return None
+    is_stored = _stock_of(conn, member_id, short.name) is not None
+    if not is_told and not (short.is_plain and (is_stored or chat_over.is_used_up(short.name))):
+        return None
+    return _tell(conn, member_id, chat_facts.short_hint(short.name, is_stored=is_stored), now), short.rest
+
+
+def handle(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str:
     """As `chat_facts.handle`."""
     if wish.intent == "wissen eintragen":
+        if (short := runs_out(conn, member_id, text, now, is_told=True)) is not None:
+            from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
+
+            return "\n".join(filter(None, (short[0], chat_over.once_more(short[1]))))
         return _tell(conn, member_id, chat_facts.how_to_tell(), now)
     if wish.intent == "wissen zeigen":
         return chat_known.show(conn, member_id, wish.text, now)
@@ -1256,10 +1358,11 @@ def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
 
 def asked_at(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, ...]:
     """As `chat_facts.asked_at`."""
+    half = (_halves[member_id].asked_at,) if _asks_on(conn, member_id, now) else ()
     asking = store.asking(conn, member_id)
     if asking is None or asking.mode == "stopped" or not 0 <= now - asking.asked_at <= confirm.TTL_SECONDS:
-        return ()
-    return (asking.asked_at,)
+        return half
+    return (asking.asked_at, *half)
 
 
 def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None) -> None:

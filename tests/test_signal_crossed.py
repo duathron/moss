@@ -171,12 +171,13 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
     assert not counts or second == "Ist „Laterne“ erledigt? ja oder nein"
 
 
-def test_a_plan_shown_by_a_briefing_counts_like_one_shown_by_an_answer(chat: Chat) -> None:
+def test_a_plan_that_a_briefing_only_names_is_shown_before_a_yes_counts(chat: Chat) -> None:
     number = proposed(chat, now=int(at("02-01 12:00").timestamp()))
     chat.go("02-07 18:00", "02-07 18:01")
-    assert "Vorschlag" in chat.to(MIKA)[-1]
-    assert chat.say("02-07 18:02", f"ja {number}", sent="02-07 18:00") == f"„ja {number}“ {UNREAD}"
-    assert "Eingeplant" in chat.say("02-07 18:03", f"ja {number}")
+    assert f"\n{number} „Fest“" in chat.to(MIKA)[-1]
+    assert "„Laterne basteln“" in chat.say("02-07 18:02", f"ja {number}")
+    assert chat.say("02-07 18:04", f"ja {number}", sent="02-07 18:01") == f"„ja {number}“ {UNREAD}"
+    assert "Eingeplant" in chat.say("02-07 18:05", f"ja {number}")
 
 
 # ---- answers to the questions of a plan --------------------------------------------------------------------------

@@ -29,7 +29,7 @@ ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "scripts" / "week_replay.py"
 SRC = ROOT / "src" / "moss"
 
-MORNING, WEEK, NEW = "Guten Morgen.", "Eure Woche,", "Vorschlag "
+MORNING, WEEK = "Guten Morgen.", "Eure Woche,"
 BIN, OPEN = "„Papiertonne rausstellen“, morgen", "Heute noch offen: "
 HELLO = "Hallo! Ich bin moss"
 BOTH_BEFORE = [
@@ -39,10 +39,7 @@ BOTH_BEFORE = [
     ("Jonas", "02-03 06:45", MORNING),  # what is still open after yesterday
     *[(who, f"02-0{day} 06:45", MORNING) for day in (4, 5, 6, 7) for who in ("Anna", "Jonas")],
 ]
-
-
-def week_of(who: str, proposals: int) -> list[tuple[str, str, str]]:
-    return [(who, "02-07 18:00", WEEK), *[(who, "02-07 18:00", NEW)] * proposals]
+WEEKS = [(who, "02-07 18:00", WEEK) for who in ("Anna", "Jonas")]  # one message, the proposals stand in it
 
 
 def played(tmp_path: Path, *, is_dead: bool) -> list[tuple[str, str, str]]:
@@ -55,16 +52,16 @@ def played(tmp_path: Path, *, is_dead: bool) -> list[tuple[str, str, str]]:
 # ---- Z1 --------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("is_dead", "anna", "jonas", "total"), [(False, 4, 2, 25), (True, 1, 0, 20)])
-def test_z1_the_week_message_by_message(tmp_path: Path, is_dead: bool, anna: int, jonas: int, total: int) -> None:
+@pytest.mark.parametrize("is_dead", [False, True])
+def test_z1_the_week_message_by_message(tmp_path: Path, is_dead: bool) -> None:
     sent = played(tmp_path, is_dead=is_dead)
-    expected = [*BOTH_BEFORE, *week_of("Anna", anna), *week_of("Jonas", jonas)]
-    assert len(expected) == total
+    expected = [*BOTH_BEFORE, *WEEKS]
+    assert len(expected) == 19
     assert [(who, when) for who, when, _ in sent] == [(who, when) for who, when, _ in expected]
     assert all(text.startswith(start) for (_, _, text), (_, _, start) in zip(sent, expected, strict=True))
     assert ("Claude war nicht erreichbar" in "".join(text for _, _, text in sent)) is is_dead
     assert not any("Geschenk für Jonas" in text or "Kette" in text for who, _, text in sent if who == "Jonas")
-    assert any("Geschenk für Jonas zum Hochzeitstag" in text for who, _, text in sent if who == "Anna")
+    assert is_dead or "Geschenk für Jonas zum" in sent[-2][2]
 
 
 # ---- Z2 --------------------------------------------------------------------------------------------------------------
@@ -92,7 +89,7 @@ def test_z2_the_script_takes_no_database_and_leaves_a_real_one_alone(tmp_path: P
     assert done.stdout.decode().startswith(
         "Eine erfundene Woche. Auch die Ideen von Claude sind erfunden, niemand wird "
     )
-    assert done.stdout.decode().endswith("\n20 Nachrichten: Anna 11, Jonas 9\n")
+    assert done.stdout.decode().endswith("\n19 Nachrichten: Anna 10, Jonas 9\n")
     assert real.read_bytes() == before
     assert [p.name for p in real.parent.iterdir()] == [real.name]
 
@@ -186,8 +183,8 @@ def test_z4_the_sunday_evening_comes_without_a_door_and_without_a_release(tmp_pa
     assert week.startswith("Eure Woche, Mo 08.02. bis So 14.02.")
     assert week.count("Eure Woche") == 1  # Jonas is not at this terminal: nothing for him is printed here
     assert "Claude ist nicht eingeschaltet" in week and "nicht alles durchdenken" not in week  # nothing ran at 17:00
-    assert week.endswith("War diese Woche etwas Nützliches dabei? Antworte: nützlich oder nichts dabei.\n")
     assert start(path, "2027-02-07 18:31") == ""
+    assert "War letzte Woche etwas Nützliches von mir dabei?" in start(path, "2027-02-08 06:45")
 
 
 def test_z4_the_checkups_are_looked_at_before_a_message_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:

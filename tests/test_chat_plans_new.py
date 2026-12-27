@@ -383,6 +383,18 @@ def test_t21_a_private_number_of_the_other_parent_is_like_none(w: World, command
         ("plane Geburtstag Mika zum 2.5.: Geschenk für Mika, Kuchen mit Jonas backen", False),
         ("plane Zahnarzt und Geschenk für Jonas zum 2.5.", True),
         ("plane Geschenke zum 2.5.", True),  # moss cannot say for whom
+        # without a word for it: a parent gets something on a day with presents
+        ("plane Laufschuhe für Jonas zum Geburtstag am 2.5.", True),
+        ("plane Laufschuhe zum Geburtstag von Jonas am 2.5.", True),
+        ("plane Jonas braucht Laufschuhe zu Weihnachten am 2.5.", True),
+        ("plane Weihnachten am 2.5.: Karten für Jonas", True),
+        ("plane Weihnachten am 2.5.: Jonas wünscht sich Karten", True),
+        ("plane Weihnachten am 2.5.: Jonas holt Saft", False),
+        ("plane Kerzen zum Geburtstag am 2.5.", False),
+        ("plane Laufschuhe für Jonas am 2.5.", False),
+        ("plane Laufschuhe für Mika zum Geburtstag am 2.5.", False),
+        ("plane Geburtstag von Jonas am 2.5.", False),
+        ("plane Geburtstag von Mika am 2.5.: Kuchen backen, Jonas holt Saft", False),
     ],
 )
 def test_t22_a_present_for_a_parent_is_private(w: World, text: str, private: bool) -> None:

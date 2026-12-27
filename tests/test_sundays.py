@@ -4,27 +4,29 @@ Anna is M1 and Jonas is M2. 2027: 1 February is a Monday, 7 and 14 February are 
 the first Sunday on day 7 and the second one on day 14; who begins on Friday the 5th has them on day 10 and day 17.
 """
 
+import re
 import runpy
 import sqlite3
-from collections.abc import Callable, Iterator
-from datetime import date, timedelta
+from collections.abc import Callable, Iterator, Sequence
+from datetime import date, time, timedelta
 from pathlib import Path
 
 import pytest
 from confirm_world import M1, M2
 from memory_world import active, person, plan, rhythm, step, stock
 from test_agenda import MINE, at, d, todo
-from test_notify import DAY, FOLLOWUP, PROPOSAL, WEEK
+from test_notify import DAY, FOLLOWUP, WEEK
 from test_settling import Claude, Home, fresh, home, late_knew
 from thinking_store import DOOR, Fake, family_store, put_in_place
 from thinking_store import answer as claude_says
 from thinking_store import plan as old_plan
 from thinking_world import step as told_step
 
-from moss import audit, cli_text, keep, late, memory, pilot, settling, sundays, thinking
+from moss import audit, briefing, cli_text, keep, late, memory, notify, pilot, settling, store, sundays, thinking
 from moss.agenda import Item
 from moss.channel import NotSent
 from moss.memory import Fact, Plan
+from moss.thinking import Connection, Leftover
 
 FIRST = "Bis zu drei kurze Fragen"
 OVERVIEW = "So habe ich euch verstanden"
@@ -82,7 +84,7 @@ def test_the_first_sunday_is_from_the_fourth_day_on(home: Home, begun: str, sund
         home.go("02-14 18:00", "02-14 18:15")
     assert home.to(M1, FIRST) == [f"{sunday} 18:00"] and home.to(M2, FIRST) == []
     assert texts(home)[-1].startswith(FIRST)  # below the briefing and what it has announced
-    assert home.to(M1, PROPOSAL)
+    assert "„Idee 0“" in texts(home)[-2]
 
 
 def test_the_next_question_comes_only_after_the_answer(home: Home) -> None:
@@ -92,7 +94,7 @@ def test_the_next_question_comes_only_after_the_answer(home: Home) -> None:
     assert home.say("nützlich", "02-07 20:01") != cli_text.UNKNOWN_TEXT  # it is for the weekly briefing
     assert home.conn.execute("SELECT count(*) FROM app_meta WHERE key LIKE 'success-%'").fetchone() == (1,)
     said = home.say("Das waren zu viele", "02-07 20:02")
-    assert "nur einen meiner Vorschläge" in said and said.endswith(settling.SUNDAY_TEXTS["lead"])
+    assert "nur einen Vorschlag" in said and said.endswith(settling.SUNDAY_TEXTS["lead"])
     said = home.say("Überspringen")
     assert said == f"{settling.SKIPPED_TEXT}\n{settling.SUNDAY_TEXTS['missing']}"
     assert "nichts dabei" not in home.say("nichts dabei")  # for the briefing too, not what was missing
@@ -136,7 +138,9 @@ def test_a_week_caught_up_on_monday_brings_the_one_question_of_that_day(home: Ho
     assert DAY in morning and "Kita und Schule" not in morning
     home.go("02-08 18:00")
     assert home.to(M1, FIRST) == ["02-08 18:00"]
-    assert "Kita und Schule" in home.morning("02-09")
+    morning = home.morning("02-09")  # one question a day
+    assert "etwas Nützliches" in morning and "Kita und Schule" not in morning
+    assert "Kita und Schule" in home.morning("02-10")
 
 
 def test_twice_without_an_answer_and_later(fresh: Callable[[], Home]) -> None:
@@ -147,11 +151,11 @@ def test_twice_without_an_answer_and_later(fresh: Callable[[], Home]) -> None:
         if said:
             assert home.say(said, "02-07 19:00") == reply
         assert home.say("zu viel", "02-08 19:00") == cli_text.UNKNOWN_TEXT  # over with the morning
-        home.go("02-14 18:00")
+        home.go("02-14 18:00", "02-15 18:00")
         last = texts(home)[-1]
         assert last.startswith(OVERVIEW) and last.endswith(settling.SUNDAY_TEXTS["amount"])
         assert settling.SUNDAY_TEXTS["lead"] not in last
-        said = home.say("zu wenig", "02-14 19:00")
+        said = home.say("zu wenig", "02-15 19:00")
         assert "bis zu fünf" in said and settling.SUNDAY_TEXTS["lead"] not in said  # nothing new on the second one
         home.go("02-21 18:00", "02-28 18:00")
         assert len(home.to(M1, FIRST, OVERVIEW)) == 2
@@ -309,7 +313,7 @@ def test_how_much_and_how_early_are_read_from_short_answers(home: Home) -> None:
     assert setting(home) == (3, 1)
 
 
-def test_less_means_one_in_full_and_no_deadline_is_missing(home: Home) -> None:
+def test_less_means_one_by_name_and_no_deadline_is_missing(home: Home) -> None:
     begin(home, "02-01", M1, M2)
     ideas(home, 4)
     todo(home.w, "Reisepass abholen", "02-10", **MINE, due_fixed=True)
@@ -317,13 +321,13 @@ def test_less_means_one_in_full_and_no_deadline_is_missing(home: Home) -> None:
     home.say("ja")
     assert "Ab dem nächsten Wochenbriefing" in home.say("Vorschläge: weniger")
     home.go("02-07 18:00", "02-07 18:15", "02-08 09:00")
-    assert len(home.to(M1, PROPOSAL)) == 1 and len(home.to(M2, PROPOSAL)) == 3
-    week = next(text for text in texts(home) if text.startswith(WEEK))
-    assert all(f"Idee {n}" in week for n in range(4)) and "Reisepass abholen" in week
+    week, other = (next(text for text in texts(home, one) if text.startswith(WEEK)) for one in (M1, M2))
+    assert (week.count("„Idee "), other.count("„Idee ")) == (1, 3) and "Reisepass abholen" in week
+    assert "und 3 weitere, alle zeigt: zeig" in week and "und 1 weitere, alle zeigt: zeig" in other
     assert any("Zahnarzt" in text for text in texts(home)[-2:])
 
 
-def test_a_proposal_for_this_week_is_always_there_in_full(home: Home) -> None:
+def test_a_proposal_for_this_week_is_always_named(home: Home) -> None:
     begin(home, "02-01", M1, M2)
     ideas(home, 3)
     for title, fixed, target in (("Anmeldung", "02-14", "02-28"), ("Elternabend", "02-20", "02-09")):
@@ -333,8 +337,9 @@ def test_a_proposal_for_this_week_is_always_there_in_full(home: Home) -> None:
         assert memory.propose(home.conn, content, created_by=None, private=False, health=False, now=now)
     home.say("Vorschläge: weniger", "02-06 12:00")
     home.go("02-07 18:00", "02-07 18:15")
-    shown = [text for text in texts(home) if text.startswith(PROPOSAL)]
-    assert [sum(name in text for text in shown) for name in ("Anmeldung", "Elternabend", "Idee")] == [1, 1, 1]
+    [week] = [text for text in texts(home) if text.startswith(WEEK)]
+    assert [week.count(f"„{name}") for name in ("Anmeldung", "Elternabend", "Idee")] == [1, 1, 0]
+    assert "und 3 weitere, alle zeigt: zeig" in week
 
 
 def test_a_setting_ends_what_back_can_reach(home: Home) -> None:
@@ -380,7 +385,7 @@ def test_the_lead_moves_only_new_steps_without_a_day(conn: sqlite3.Connection, f
     assert days(-1, None, *far) == ["02-01", "02-17", "01-25", "02-19"]
     close = ("2027-02-20", "2027-02-01", "2027-01-28", "2027-02-19", "2027-02-20", "2027-01-31")
     assert days(-1, None, *close) == ["02-01", "01-31", "02-19", "02-20", "01-31"]
-    assert days(1, 1, *far) == ["02-01", "02-03", "01-15", "02-10"]  # earlier, never before today
+    assert days(1, 1, *far) == ["02-01", "02-03", "01-16", "02-10"]  # earlier, never before tomorrow
     assert days(1, -1, *far) == days(1, 0, *far) == ["02-01", "02-10", "01-18", "02-17"]
     assert days(None, 1, "2027-02-05", "2027-01-25") == ["01-22"]  # soon: three days
     assert days(None, -1, "2027-02-05", "2027-01-25") == ["01-28"]
@@ -488,7 +493,11 @@ def test_the_table_of_the_answers(fresh: Callable[[], Home]) -> None:
             assert "Einkauf und Vorräte: meistens du." in shown and "Einkauf und Vorräte: " not in other
 
 
-def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(home: Home) -> None:
+def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for goal in ("GOAL", "WEEK_GOAL"):  # every line is looked at
+        monkeypatch.setattr(briefing, goal, 10_000)
     name_both(home)
     begin(home, "02-01", M1, M2)
     mine = dict.fromkeys(AREAS, "other")
@@ -563,14 +572,17 @@ def test_the_overview_of_the_second_sunday(home: Home) -> None:
     home.say("Gefehlt: Hinweis auf die Ferien", member=M2)
     home.go("02-07 18:00")
     assert home.to(M1, OVERVIEW) == []
-    home.go("02-14 18:00", "02-14 18:15", "02-21 18:00")
-    assert home.to(M1, OVERVIEW) == home.to(M2, OVERVIEW) == ["02-14 18:00"]
+    home.go("02-14 18:00", "02-14 18:15", "02-15 18:00", "02-16 18:00", "02-21 18:00", "02-22 18:00")
+    assert home.to(M1, OVERVIEW) == home.to(M2, OVERVIEW) == ["02-15 18:00"]
     anna, jonas = (next(t for t in texts(home, one) if t.startswith(OVERVIEW)) for one in (M1, M2))
     for text in (anna, jonas):
         assert "Bei Geburtstagen seht ihr das verschieden, klärt es kurz." in text
         assert "Haushalt und Tonnen: ihr beide." in text and "Am Sonntag kocht Papa" in text
     assert "Einkauf und Vorräte: meistens du." in anna and "Einkauf und Vorräte: meistens Anna." in jonas
-    assert "ausführlich: einer." in anna and "ausführlich: bis zu drei." in jonas
+    assert (
+        "Vorschläge am Sonntag: einer und dazu, was dringend ist." in anna
+        and "Vorschläge am Sonntag: bis zu drei." in jonas
+    )
     assert "um 06:45 Uhr" in anna and "09:00" not in anna and "um 09:00 Uhr" in jonas
     assert "später." in jonas and "wie am Anfang." in anna
     assert "Ferien" in jonas and "Ferien" not in anna
@@ -581,7 +593,7 @@ def test_the_overview_of_the_second_sunday(home: Home) -> None:
 
 def test_an_answer_waits_a_week_for_the_other_parent(fresh: Callable[[], Home]) -> None:
     """Row 8 too: with only one parent everything comes."""
-    for begins, seen in (("", "02-14"), ("02-12", "02-21"), ("02-01", "02-14")):
+    for begins, seen in (("", "02-15"), ("02-12", "02-22"), ("02-01", "02-15")):
         home = fresh()
         name_both(home)
         begin(home, "02-01", M1)
@@ -591,11 +603,12 @@ def test_an_answer_waits_a_week_for_the_other_parent(fresh: Callable[[], Home]) 
         number = todo(home.w, "Einkauf erledigen", "03-10")
         home.through("02-07 18:00", "02-07 19:00")
         home.through("02-14 18:00", "02-14 19:00")
+        home.through("02-15 18:00", "02-15 19:00")
         assert len(home.to(M1, FIRST)) == len(home.to(M1, OVERVIEW)) == 1
         assert "Einkauf und Vorräte: meistens du." in texts(home)[-1]
         assert bool(home.to(M2, FIRST, OVERVIEW)) == (begins == "02-01")
         found = Item("week", "step", number, "Einkauf erledigen", d("02-14"), False, owner="open", title="Woche")
-        days = [d("02-14") + timedelta(days=n) for n in range(12)]
+        days = [d("02-15") + timedelta(days=n) for n in range(12)]
         word = {day: sundays.usually(home.conn, M2, found, day) for day in days}
         assert word == {day: ", meist Anna" if day >= d(seen) else "" for day in days}
         # her own answer stands beside it from her own overview on, whatever the other one does
@@ -621,8 +634,8 @@ def test_begin_again_is_for_one_parent_alone(home: Home, caplog: pytest.LogCaptu
     assert setting(home) == (1, None) and "shopping" not in home.states()
     assert home.conn.execute("SELECT count(*) FROM settling WHERE agreed_at IS NOT NULL").fetchone() == (2,)
     assert "Wann soll dein Morgenbriefing" in home.morning("03-02")
-    home.go("03-07 18:00", "03-14 18:00")
-    assert home.to(M1, FIRST) == ["03-07 18:00"] and home.to(M1, OVERVIEW) == ["03-14 18:00"]
+    home.go("03-07 18:00", "03-14 18:00", "03-15 18:00")
+    assert home.to(M1, FIRST) == ["03-07 18:00"] and home.to(M1, OVERVIEW) == ["03-15 18:00"]
     assert home.states()["counts"][1] == "skipped"
     # what was missing is there until there is a new answer, and moss asks for it again
     assert "Ferien" in home.say("Einspielen") and "missing" not in settling._asked(home.conn, M1)
@@ -636,8 +649,8 @@ def test_the_first_sunday_was_missed(home: Home) -> None:
     assert home.to(M1, FIRST) == ["02-14 18:00"] and home.to(M1, OVERVIEW) == []
     assert settling.SUNDAY_TEXTS["lead"] in home.say("passt", "02-14 18:05")
     assert home.say("später") == settling.NEXT_SUNDAY_TEXT + settling.LATER_IS_NO_LEAD_TEXT
-    home.go("02-21 18:00", "02-28 18:00")
-    assert home.to(M1, OVERVIEW) == ["02-21 18:00"] and texts(home)[-2].endswith(settling.SUNDAY_TEXTS["lead"])
+    home.go("02-21 18:00", "02-22 18:00", "02-28 18:00")
+    assert home.to(M1, OVERVIEW) == ["02-22 18:00"] and texts(home)[-2].endswith(settling.SUNDAY_TEXTS["lead"])
 
 
 def test_an_error_costs_no_briefing_and_no_peace(fresh: Callable[[], Home], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -652,7 +665,8 @@ def test_an_error_costs_no_briefing_and_no_peace(fresh: Callable[[], Home], monk
         with monkeypatch.context() as m:
             m.setattr(module, name, broken)
             home.go("02-07 18:00", "02-07 18:15")
-        assert len(home.to(M1, *WEEK)) == 1 and len(home.to(M1, PROPOSAL)) == 3, name
+        [week] = [text for text in texts(home) if text.startswith(WEEK)]
+        assert week.count("„Idee ") == 3, name
     home = fresh()
     begin(home, "02-01")
     monkeypatch.setattr(settling, "_put", broken)  # the note after it is out
@@ -682,9 +696,9 @@ def test_the_sums_of_the_week(home: Home) -> None:
         pilot.add(home.conn, home.now, "tokens_out", round(more / pilot.USD_OUT * 1_000_000))
         assert f"diese Woche {said}" in summary(), more
     assert summary("02-08 18:00") == summary()  # caught up on Monday it is still that week
-    home.go("02-07 18:00", "02-07 19:00")
-    weeks = [text for _, _, text in home.sent if text.startswith(WEEK)]
-    assert len(weeks) == 2 and all(text.count(shares) == 1 for text in weeks)
+    home.go("02-07 18:00", "02-08 06:45", "02-09 06:45")
+    said = [when for _, when, text in home.sent if shares.replace("diese", "letzte") in text]
+    assert said == ["02-08 06:45"] * 2
     home.say("Mitzählen nein", "02-08 10:00", member=M2)
     assert summary() == ""
     price = runpy.run_path(str(Path(__file__).parents[1] / "scripts" / "claude_call.py"))["cost"]
@@ -703,13 +717,246 @@ def test_who_has_written_when_is_forgotten_after_two_weeks(home: Home) -> None:
 def test_the_seconds_are_forgotten_after_the_second_sunday_too(home: Home) -> None:
     begin(home, "02-05")
     settling._put(home.conn, M1, "amount", int(at("02-14 18:00").timestamp()))
-    home.go("02-21 18:00")  # day 17
+    home.go("02-21 18:00", "02-22 18:00")  # day 18
     assert home.states()["amount"] == [2, "open", None]
-    before = late_knew(int(at("02-21 18:00").timestamp()))
-    home.go("02-21 18:01")
-    assert home.say("zu wenig", "02-21 20:50", knew=before) == cli_text.UNKNOWN_TEXT  # written before the question
-    assert "bis zu fünf" in home.say("zu wenig", "02-21 21:00")
-    home.go("02-22 07:00")
+    before = late_knew(int(at("02-22 18:00").timestamp()))
+    home.go("02-22 18:01")
+    assert home.say("zu wenig", "02-22 20:50", knew=before) == cli_text.UNKNOWN_TEXT  # written before the question
+    assert "bis zu fünf" in home.say("zu wenig", "02-22 21:00")
+    home.go("02-23 07:00")
     rows = home.conn.execute("SELECT asked_at FROM settling_question WHERE member_id = ?", (M1,)).fetchall()
     assert all(at_ == settling._day_start(at_) for (at_,) in rows)
     assert keep.most_new(home.conn, M1) == 5
+
+
+# ---- one message on Sunday, and at most one question in a morning (corrections of wave 9) ------------------------
+
+
+def test_a_full_week_is_one_message_and_leaves_nothing_out_in_silence(home: Home) -> None:
+    home.past_the_first_day(M1, M2)
+    ideas(home, 5)
+    fixed = [todo(home.w, f"Formular Nummer {n} abgeben", f"02-{8 + n % 7:02}", due_fixed=True) for n in range(8)]
+    late = [todo(home.w, f"Rechnung {n} zahlen", "02-05", due_fixed=True, **MINE) for n in range(6)]
+    for n in range(20):
+        todo(home.w, f"Eine Kleinigkeit {n} erledigen", f"02-{8 + n % 7:02}", **MINE)
+    for n in range(9):
+        now = int(at("02-06 12:00").timestamp())
+        keep.carry_out(home.conn, M1, memory.Gathered("thoughts", (f"Gedanke {n}",)), now)
+    home.go("02-07 18:00", "02-07 18:15", "02-07 19:00")
+    [week, *others] = [text for text in texts(home) if not text.startswith(DAY)]
+    assert week.startswith(WEEK) and [text[: len(FIRST)] for text in others] == [FIRST]
+    assert len(week) <= briefing.WEEK_GOAL * 1.25  # so many deadlines are more than the goal
+    assert all(f"{number} „" in week for number in (*fixed, *late))  # no deadline is missing
+    small = week.count(" „Eine Kleinigkeit") + int(re.findall(r"und (\d+) weitere, alle zeigt: Was steht", week)[0])
+    assert small == 20 and week.count("„Idee ") == 3 and "und 2 weitere, alle zeigt: zeig" in week
+    assert "9 Gedanken warten, ansehen: zeig Gedanken" in week and "„Gedanke" not in week
+
+
+def test_what_left_the_sunday_comes_one_question_a_morning(home: Home) -> None:
+    home.past_the_first_day(M1)
+    for topic in AREAS:
+        settling._settle(home.conn, M1, topic, 0)
+    home.now = int(at("02-06 12:00").timestamp())
+    home.agree()
+    for word in ("Dattelpalme", "Herbstbasteln"):
+        memory.propose(home.conn, memory.Word(word), created_by=M1, private=True, health=False, now=home.now)
+    asks = {"useful": "etwas Nützliches", "words": "Kenne ich noch nicht: ", "sums": "gekostet"}
+    seen: dict[str, list[str]] = {name: [] for name in asks}
+    for week in (7, 14):
+        home.go(f"02-{week:02} 18:00")
+        assert not any(words in texts(home)[-1] for words in asks.values())
+        if week == 14:  # null control: with a request there is the line about its cost
+            pilot.add(home.conn, home.now, "tokens_out", 100)
+        for day in range(week + 1, week + 7):
+            said = home.morning(f"02-{day:02}")
+            found = [name for name, words in asks.items() if words in said]
+            assert not {"useful", "words"} <= {*found}, said
+            for name in found:
+                seen[name].append(f"02-{day:02}")
+    assert seen == {"useful": ["02-08", "02-15"], "words": ["02-10"], "sums": ["02-15"]}
+
+
+def test_only_a_day_that_somebody_has_set_can_be_overdue(home: Home) -> None:
+    for text, is_fixed in (("Anmeldung abgeben", True), ("Farbe aussuchen", False)):
+        todo(home.w, text, "02-03", due_fixed=is_fixed, **MINE)
+    morning = home.morning("02-04")
+    home.go("02-07 18:00")
+    week = texts(home)[-1]
+    for text, word, other in (
+        ("Anmeldung abgeben", "Überfällig", "Noch offen"),
+        ("Farbe aussuchen", "Noch offen", "Überfällig"),
+    ):
+        assert re.search(rf"{word}: \d+ „{text}“", morning) and not re.search(rf"{other}: \d+ „{text}“", morning)
+        assert re.search(rf"{word}:\n\d+ „{text}“", week), week
+
+
+FITS = ("passt", "Passt so", "zu viel", "eher zu wenig", "Das war zu viel", "ja, passt")
+FITS_NOT = (
+    "passt mir morgen um 5",
+    "passt Donnerstag?",
+    "zu viel Milch gekauft",
+    "Der Schrank passt nicht",
+    "das ist mir zu spät für Mika",
+    "gut",
+)
+
+
+def test_an_exact_answer_still_counts_after_another_message(fresh: Callable[[], Home]) -> None:
+    for text, counts in (*((one, True) for one in FITS), *((one, False) for one in FITS_NOT)):
+        home = fresh()
+        begin(home, "02-01")
+        home.go("02-07 18:00")
+        todo(home.w, "Tasche packen", "02-07", yes=at("02-07 18:05"), yes_by=M2, due_fixed=True, **MINE)
+        home.go("02-07 18:07")
+        assert texts(home)[-1].startswith(FOLLOWUP)  # moss has written since, as in the real week
+        assert home.states()["amount"][1] == "open"
+        home.say(text, "02-07 20:00")
+        assert (home.states()["amount"][1] == "answered") is counts, text
+    home = fresh()  # the evening is the end of it
+    begin(home, "02-01")
+    active(home.conn, rhythm("Papiermüll rausstellen", first_on=d("02-08"), lead_days=1, at=time(19)))
+    home.go("02-07 18:00", "02-07 19:00")
+    home.say("passt", "02-08 08:00")
+    assert home.states()["amount"][1] == "open"
+
+
+def test_too_much_is_for_the_question_of_the_sunday_whatever_came_since(fresh: Callable[[], Home]) -> None:
+    def reads(home: Home, number: int) -> None:
+        assert "„Idee 0“" in home.say(f"zeig {number}")
+
+    def agrees(home: Home, number: int) -> None:
+        assert "„Idee 0“" in home.say(f"ja {number}")
+
+    def is_reminded(home: Home, number: int) -> None:
+        home.say("Erinnere mich um 18:30 an den Kuchen")
+        home.say("ja")
+        home.go("02-07 18:30")
+        assert "Kuchen" in texts(home)[-1]
+
+    def has_planned(home: Home, number: int) -> None:
+        home.say(f"ja {number}")
+        assert "Wer macht das?" in home.say(f"ja {number}")
+
+    def is_offered(home: Home, number: int) -> None:
+        home.say("Kopf leeren: Ring, Reise")
+
+    for since in (reads, agrees, is_reminded, has_planned, is_offered):
+        for text, most in (("zu viel", 1), ("Zu wenig", 5), ("das war eher zu viel, danke", 1), ("passt", None)):
+            home = fresh()
+            begin(home, "02-01")
+            ideas(home, 1)
+            home.go("02-07 18:00")
+            number = max(one.id for one in memory.entries(home.conn, M1, "plan", "proposed"))
+            home.now += 60
+            since(home, number)
+            home.now += 60
+            home.say(text)
+            assert setting(home)[0] == most, (since.__name__, text)
+    # the next question is about something else: it comes once more, and nothing is noted for a plan
+    home.say(f"zeig {number}")
+    ask(home, "lead")
+    home.say(f"zeig {number}")
+    assert "zu früh oder zu spät" in home.say("zu viel") and setting(home) == (None, None)
+    assert "zu früh oder zu spät" not in home.say("zu früh") and setting(home) == (None, -1)
+
+
+def test_what_belongs_together_comes_on_sunday_and_the_rest_is_never_lost(
+    fresh: Callable[[], Home], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def outlook(*found: object) -> Callable[..., object]:
+        return lambda self, today, now: found
+
+    rest = (
+        Leftover("Klassenfest", d("04-01"), "limit", None),
+        Leftover("Nestersuche", d("03-27"), "limit", None, "Ostern ist früh."),
+        Leftover("Kette abholen", d("03-20"), "limit", (M1,)),
+    )
+    together = Connection("Zwei Dinge liegen auf einem Tag.", "Wer geht wohin?")
+    line = "Für später habe ich nichts vorbereitet"
+    for restarts in (False, True):
+        home = fresh()
+        home.past_the_first_day(M1, M2)
+        for member in (M1, M2):
+            for topic in AREAS:
+                settling._settle(home.conn, member, topic, 0)
+        with monkeypatch.context() as m:
+            m.setattr(notify.Round, "_outlook", outlook(rest, None, (together,)))
+            home.go("02-07 18:00")
+        for member in (M1, M2):
+            week = next(text for text in texts(home, member) if text.startswith(WEEK))
+            assert "\nZwei Dinge liegen auf einem Tag. Wer geht wohin?" in week and line not in week
+        if restarts:
+            home.restart()
+        monkeypatch.setattr(notify.Round, "_outlook", outlook((), None, ()))  # as after a change in the calendar
+        anna, after = (home.morning(f"02-{day:02}") for day in (8, 9))
+        assert "„Klassenfest“" in anna and "„Nestersuche“, Sa 27.03. (Ostern ist früh)" in anna and "„Kette" in anna
+        assert line not in after and anna.count("?") == 1
+        jonas = "\n".join(texts(home, M2)[-2:])
+        assert "„Klassenfest“" in jonas and "Kette" not in "\n".join(texts(home, M2))
+        assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
+
+
+def test_the_line_for_later_ends_with_its_week_or_its_calendar(home: Home) -> None:
+    keep.set_later(home.conn, M1, d("02-07"), "Etwas")
+    home.go("02-13 05:00")
+    assert keep.later(home.conn, M1, d("02-07")) == "Etwas" and keep.later(home.conn, M2, d("02-07")) == ""
+    home.go("02-14 05:00")
+    assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
+    keep.set_later(home.conn, M1, d("02-14"), "Etwas")
+    store.allow_calendar(home.conn, 1, "c", None)
+    assert keep.later(home.conn, M1, d("02-14")) == "Etwas"  # nobody reads it who did not before
+    store.allow_calendar(home.conn, 1, "c", M2)
+    assert keep.later(home.conn, M1, d("02-14")) == ""
+    keep.set_later(home.conn, M1, d("02-14"), "Etwas")
+    assert store.forget_calendar(home.conn, 1) and keep.later(home.conn, M1, d("02-14")) == ""
+
+
+def test_a_proposal_that_was_only_counted_was_not_announced(
+    fresh: Callable[[], Home], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    links = tuple(Connection(f"Zusammenhang {n}.", "Wer?") for n in range(3))
+    monkeypatch.setattr(notify.Round, "_outlook", lambda self, today, now: ((), None, links))
+    for events, is_named in ((0, True), (120, False)):
+        home = fresh()
+        home.past_the_first_day(M1)
+        ideas(home, 1)
+        dates = tuple(briefing.Appointment(d("02-10"), f"Termin {n} im Kalender") for n in range(events))
+        with monkeypatch.context() as m:
+            m.setattr(briefing, "appointments", lambda *a, dates=dates: dates)
+            home.go("02-07 18:00")
+        [week] = [text for text in texts(home) if text.startswith(WEEK)]
+        assert ("„Idee 0“" in week) is is_named and bool(memory.marks(home.conn, M1, "announced")) is is_named
+        assert ("Zusammenhang 2. Wer?" in week) is is_named
+        assert ("Zusammenhang 1. Zusammenhang 2." in keep.later(home.conn, M1, d("02-07"))) is not is_named
+
+
+def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable[[], Home]) -> None:
+    def numbers(text: str) -> set[int]:
+        return {int(one) for one in re.findall(r"(?:^|\s)(\d+) „", text)}
+
+    def days(fixed: bool, *some: str) -> Sequence[memory.Step]:
+        return [step(f"Etwas {day}", due_on=d(day), due_fixed=fixed) for day in some]
+
+    seen = set()
+    for size in (4, 6, 10):
+        home = fresh()
+        home.past_the_first_day(M1)
+        for n in range(size):
+            fixed = days(True, "02-04", "02-06", "02-07", "02-09", "02-12")
+            active(
+                home.conn,
+                plan(f"Plan {n}", target_on=d("02-25"), steps=(*fixed, *days(False, "02-05", "02-10", "02-18"))),
+            )
+        home.go("02-07 18:00")
+        [week] = [text for text in texts(home) if text.startswith(WEEK)]
+        everything = {one.id for e in memory.entries(home.conn, M1, "plan", "active") for one in e.content.steps}  # type: ignore[union-attr]
+        found = set()
+        for block in week.split("\n\n"):
+            left = re.search(r"und (\d+) weitere, alle zeigt: (.*)", block)
+            if left is not None:
+                more = numbers(home.say(left[2])) - numbers(week)
+                assert len(more) >= int(left[1]), left[2]
+                found |= more
+                seen.add(left[2])
+        assert found | numbers(week) >= everything
+    assert seen == {"Was ist offen?", "Was ist überfällig?", "Was steht nächste Woche an?"}

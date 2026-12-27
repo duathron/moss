@@ -13,7 +13,7 @@ ORDER = {"first": more.first, "plans": chat_plans.claim, "facts": chat_facts.cla
 CLAUDE = "parser or Claude"
 TAKEN_BY = {
     # looks like something for `more.first`
-    "Land unter in der Küche": CLAUDE,
+    "In der Küche ist Land unter": CLAUDE,
     "Ich bin Anna": "facts",
     "Ich bin dann mal weg": CLAUDE,
     "Ich bin am Freitag nicht da, erinnere mich am Donnerstag an den Müll": CLAUDE,

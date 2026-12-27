@@ -36,7 +36,8 @@ _ENTRY_MARKERS: Final = {
     "shown-*-{}": False,
     "announced-*-{}": False,
     # "1": moss itself has made this proposal private, its writer may share it. "0": not any more. `WAITS` and
-    # `WAITS_ALONE`: at a word of an order that moss has asked about, and at the plan of the order
+    # `WAITS_ALONE`: at a word of an order that moss has asked about, and at the plan of the order. `BY_YES` and
+    # `STAYS`: a proposal made from a need, see there
     "guessed-{}": True,
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
     "rule-{}": True,  # this circumstance is a rule of the family
@@ -51,6 +52,8 @@ _ENTRY_MARKERS: Final = {
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
 WAITS_ALONE: Final = "3"  # the parent has said "privat"
+BY_YES: Final = "4"  # both parents see it after the yes of its writer
+STAYS: Final = "5"  # only its writer, after the yes too
 _OTHER_MARKERS: Final = (
     *("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*"),
     *("visits-*", "told-*-*", "last-*", "owed-*", LAST_REMINDER),

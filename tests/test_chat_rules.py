@@ -411,7 +411,7 @@ def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live, caplog: 
     for member in (M1, M2):
         texts = [text for who, _, text in live.sent if who == member]
         assert sum(text.count("Buch besorgen") for text in texts) == 1
-        assert any(f"{other} „Oma kommt mittwochs“" in text for text in texts)  # as before
+        assert any(f"{other} „Ich merke mir: Oma kommt mittwochs." in text for text in texts)  # as before
     assert "Buch" not in caplog.text and "Geburtstag" not in caplog.text
 
 

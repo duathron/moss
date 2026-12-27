@@ -86,9 +86,14 @@ OMITTED_TEXT: Final = (
     "Nummer {n} habe ich ausgelassen, da steht kein Text. Etwas anderes melden: Schreib Protokoll, dann melden und die "
     "Nummer."
 )
+NO_TEXT_LEFT_TEXT: Final = (
+    "Nummer {n} habe ich nicht verstanden, den Text aber gelöscht, weil er jetzt zu deinen privaten Sachen gehört. Zum "
+    "Melden ist nichts mehr da."
+)
 ALREADY_TEXT: Final = "Nummer {n} ist schon gemeldet."
 QUESTION_TEXT: Final = (
-    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet:\n{entry}\nSoll ich "
+    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du den Satz später als "
+    "Gedanken aufhebst:\n{entry}\nSoll ich "
     "Nummer {n} melden? Antworte ja oder nein."
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
@@ -136,6 +141,8 @@ _SPOKEN: Final = (
     cli_text.FAILED_TEXT,
     cli_text.DROPPED_PREFIX,
     cli_text.NO_TIME_TEXT,
+    cli_text.WHAT_HOUR_TEXT,
+    cli_text.TWO_REMINDERS_TEXT,
     cli_text.NO_TEXT_TEXT,
     cli_text.FORGOTTEN_TEXT,
     cli_text.NOT_OPEN_TEXT,
@@ -178,12 +185,21 @@ _SPOKEN: Final = (
     chat_match.ONLY_YES_TEXT,
     chat_match.TOO_MANY_TEXT,
     chat_match.NOT_READ_TEXT,
+    chat_match.NOTHING_TEXT,
+    chat_match.NOT_SURE_TEXT,
+    chat_match.ONCE_MORE_TEXT,
+    chat_match.THEN_ONCE_MORE_TEXT,
+    chat_match.GONE_TEXT,
+    chat_match.CROSSED_BARE_TEXT,
     chat_moved.HOW_TEXT,
     chat_next.WHICH_TEXT,
     chat_over.KEEP_TEXT,
     chat_over.OCCASION_TEXT,
     chat_over.OCCASION_ALONE_TEXT,
     chat_over.AGAIN_TEXT,
+    chat_over.PART_IS_NEW_TEXT,
+    chat_over.TOO_LATE_TEXT,
+    chat_over.TWO_TIMES_TEXT,
     chat_plans.NOTHING_CHANGED,
     chat_plans.SHOW_ALL,
     chat_plans.NO_MATCH_TEXT,
@@ -191,6 +207,7 @@ _SPOKEN: Final = (
     chat_plans.UNSURE_TEXT,
     chat_plans.WAITING,
     chat_plans.CANNOT_THINK,
+    chat_plans.UNREAD_DAY_TEXT,
     chat_wait.HOW_TEXT,
     chat_wait.UNREAD_DAY_TEXT,
     settling.FAMILY_TEXT,
@@ -204,7 +221,7 @@ _SPOKEN: Final = (
     settling.LATER_IS_NO_LEAD_TEXT,
     settling.AREA_TEXT,
     settling.SUNDAY_TEXTS,
-    *(sundays.AMOUNT_TEXT.format(amount=one, back=b) for one in sundays._IN_FULL.values() for b in ("mehr", "weniger")),
+    *(sundays.AMOUNT_TEXT.format(amount=one, back=b) for one in sundays._NAMED.values() for b in ("mehr", "weniger")),
     sundays.AMOUNT_ENDS,
     *(sundays.LEAD_TEXT.format(lead=one, back=b) for one in sundays._LEAD.values() for b in ("früher", "später")),
     sundays.ONE_BY_ONE_TEXT,
@@ -244,6 +261,48 @@ def _parted(reply: str) -> list[tuple[str, bool]]:
             pieces += [(reply[at : found.start()], False), (found[0], True)]
             at = found.end()
     return [(text, is_fixed) for text, is_fixed in (*pieces, (reply[at:], False)) if text]
+
+
+# How moss begins a sentence, and its own things: for the answers that are no constant.
+_OWN_WORDS: Final = """
+    Ab Aber Alle Alles Am An Ansehen Antworte Antworten Antwortet Auf Aus Bei Beide Bis Da Dabei Dafür Damit Dann Darf
+    Das Davon Dazu Dein Deine Deinen Dem Den Denkt Der Des Die Diese Dieser Du Ein Eine Einen Einer Eingeplant
+    Einplanen Einzelheiten Entwurf Er Erinnerung Erinnerungen Erledigt Erst Es Euch Eure Falls Festgehalten Frage Fragen
+    Für Geändert Gedanke Gedanken Gemerkt Geplant Gestern Gestrichen Gilt Gut Hast Habe Habt Heute Ich Ihr Im In Ist Ja
+    Jetzt Kein Keine Keinen Kommt Lies Liste Mehr Mein Meine Meinst Meint Mit Morgen Morgenbriefing Nach Nein Neu Nicht
+    Nichts Niemand Noch Notiert Nummer Nummern Nur Oder Offen Ohne Planen Rückgängig Sag Schon Schreib Schritt Schritte
+    Seit Sie Sind So Soll Sonst Stand Steht Stimmt Tag Teilen Termin Termine Über Überfällig Übergeben Übernimmst Um Und
+    Unter Vergessen Verschoben Vom Von Vor Vorhaben Vorschlag Vorschläge Wann War Was Weiter Welche Welchen Welcher
+    Wenn Wer Wie Willst Wir Wo Wochenbriefing Wofür Womit Zu Zum Zur Zuerst"""
+_CAPITAL: Final = re.compile(r"(?<![\w-])[A-ZÄÖÜ][^\W\d_]*(?![\w-])")
+_IN_QUOTES: Final = re.compile(r"„[^“]*(?:“|$)|‚[^‘]*(?:‘|$)")
+_NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has more digits or begins with 0
+    r"(?<![\w.,:-])[1-9]\d{0,3}(?:(?:, [1-9]\d{0,3})+(?: und [1-9]\d{0,3})?| und [1-9]\d{0,3})(?!\w|[.,:-]\d|, \d| Uhr)"
+)
+
+
+@cache
+def _vocabulary() -> frozenset[str]:
+    """The words with a capital that moss itself uses: from its fixed sentences, but nothing that they have in quotes or
+    as an example, there a name can stand."""
+    texts = [_IN_QUOTES.sub(" ", one) for text in _texts_in(_SPOKEN) for one in _SENTENCES.split(text)]
+    spoken = " ".join(text.partition("eispiel")[0].partition(": ")[0] for text in texts)
+    return frozenset(_CAPITAL.findall(f"{spoken} {_OWN_WORDS}"))
+
+
+def _own_and_others(text: str, people: frozenset[str]) -> Iterator[tuple[str, bool]]:
+    """A part of the answer in pieces: is this one a word of moss itself? What stands in quotes never is, and no word in
+    a name of the family. Whatever moss does not know as its own goes through the filter."""
+    at = 0
+    quoted = [found.span() for found in _IN_QUOTES.finditer(text)]
+    words = [found for found in _CAPITAL.finditer(text) if found[0] in _vocabulary()]
+    for found in sorted((*words, *_NUMBERS.finditer(text)), key=lambda one: one.start()):
+        is_quoted = any(start <= found.start() < end for start, end in quoted)
+        if not is_quoted and people.isdisjoint(chat_plans._words(found[0])):
+            yield text[at : found.start()], False
+            yield found[0], True
+            at = found.end()
+    yield text[at:], False
 
 
 def _own_words(reply: str) -> str:
@@ -436,6 +495,9 @@ def _filtered(
     if is_for_one[1]:
         return None
     people = after.people
+    # a word that a parent has called a name may be one of moss's own as well: in the file it is a name
+    called = {key for word in memory.called_names(conn) for key in chat_plans._words(word)}
+    not_own = people | called | {f"{key}s" for key in called}
     if _tells(both, _recent(member_id, now), people):
         return None
     if not heard.is_unread and _THOUGHTS.search(folded[1]):
@@ -446,23 +508,40 @@ def _filtered(
         return None
     if was.kept and (reply.count("\n") >= _LIST_LINES or _COUNTS.search(folded[1])):
         return None
-    sent = privacy.outgoing(
-        "verstehen",
-        [
-            privacy.Piece(text=text, private=False, health=False, creator=0)
-            for text in (heard.text, rest, *(text for text, is_fixed in pieces if not is_fixed))
-        ],
-        names=names,
-        plain_words=plain_words,
-        asked_by=None,
-        today=datetime.fromtimestamp(now, TZ).date(),
-        birthday=None,
+    today = datetime.fromtimestamp(now, TZ).date()
+    said = frozenset(chat_plans._words(heard.text))
+
+    parts = [
+        part
+        for text, is_fixed in pieces
+        for part in (
+            ((text, True),)
+            if is_fixed and (text in _SHOWN or not_own.isdisjoint(chat_plans._words(text)))
+            else _own_and_others(text, not_own | said)  # an address in it is not cut at a word of moss
+        )
+        if part[0]
+    ]
+    whole = [heard.text, rest, *(text for text, is_fixed in pieces if not is_fixed)]
+    others = [heard.text, *(text for text, is_own in parts if not is_own and text.strip())]
+    filtered: tuple[str, ...] = ()
+    # First as a whole: a sentence cut into pieces could hide what it is about. Then the pieces, for the file.
+    for texts in (whole, others):
+        found = privacy.outgoing(
+            "verstehen",
+            [privacy.Piece(text=text, private=False, health=False, creator=0) for text in texts],
+            names=names,
+            plain_words=plain_words,
+            asked_by=None,
+            today=today,
+            birthday=None,
+        )
+        if isinstance(found, privacy.NotSent):
+            return None
+        filtered = found.texts
+    message, rests = filtered[0], iter(filtered[1:])
+    answer = "".join(
+        _SHOWN.get(text, text) if is_own or not text.strip() else _in_place(text, next(rests)) for text, is_own in parts
     )
-    if isinstance(sent, privacy.NotSent):
-        return None
-    message, _, *filtered = sent.texts
-    parts = iter(filtered)
-    answer = "".join(_SHOWN.get(text, text) if is_fixed else _in_place(text, next(parts)) for text, is_fixed in pieces)
     return protocol_file.cut(message, MAX_TEXT), protocol_file.cut(answer, MAX_REPLY)
 
 
@@ -519,7 +598,8 @@ _compared: dict[tuple[str, int], Private] = {}
 
 def _take_out(file: sqlite3.Connection, key: tuple[str, int], after: Private) -> None:
     """Something has become private later, out of a message that nobody had understood or in the calendar: the entries
-    that tell of it go. Not a reported one: the parent has read exactly that text and has said yes."""
+    that tell of it go. Not a reported one: the parent has read exactly that text and has said yes. That moss had not
+    understood a message stays, without a word of it: these are the ones the protocol is there for."""
     before, member_id = _compared.get(key), key[1]
     new = after.kept if before is None or before.people != after.people else after.kept - before.kept
     topics = _Topics(new, after.people)
@@ -528,8 +608,8 @@ def _take_out(file: sqlite3.Connection, key: tuple[str, int], after: Private) ->
             continue
         if topics.are_in(f"{entry.text}\n{_own_words(entry.reply or '')}"):
             file.execute(
-                "UPDATE note SET by = '', asked = 0, text = NULL, reply = NULL WHERE member_id = ? AND number = ?",
-                (member_id, entry.number),
+                "UPDATE note SET by = ?, asked = 0, text = NULL, reply = NULL WHERE member_id = ? AND number = ?",
+                (entry.by if entry.by in protocol_file.NOT_UNDERSTOOD else "", member_id, entry.number),
             )
 
 
@@ -605,7 +685,8 @@ def _shown(conn: sqlite3.Connection, member_id: int, report: re.Match[str] | Non
     if entry.reported_at is not None:
         return Reply(ALREADY_TEXT.format(n=number), info)
     if entry.is_left_out:
-        return Reply(OMITTED_TEXT.format(n=number), info)
+        is_misread = entry.by in protocol_file.NOT_UNDERSTOOD
+        return Reply((NO_TEXT_LEFT_TEXT if is_misread else OMITTED_TEXT).format(n=number), info)
     asked = receipt.LastText("info", now, number=number, about="report")
     return Reply(QUESTION_TEXT.format(entry=entry.lines(), n=number), asked)
 

@@ -380,7 +380,7 @@ def test_the_lead_moves_only_new_steps_without_a_day(conn: sqlite3.Connection, f
     assert days(-1, None, *far) == ["02-01", "02-17", "01-25", "02-19"]
     close = ("2027-02-20", "2027-02-01", "2027-01-28", "2027-02-19", "2027-02-20", "2027-01-31")
     assert days(-1, None, *close) == ["02-01", "01-31", "02-19", "02-20", "01-31"]
-    assert days(1, 1, *far) == ["02-01", "02-03", "01-15", "02-10"]  # earlier, never before today
+    assert days(1, 1, *far) == ["02-01", "02-03", "01-16", "02-10"]  # earlier, never before tomorrow
     assert days(1, -1, *far) == days(1, 0, *far) == ["02-01", "02-10", "01-18", "02-17"]
     assert days(None, 1, "2027-02-05", "2027-01-25") == ["01-22"]  # soon: three days
     assert days(None, -1, "2027-02-05", "2027-01-25") == ["01-28"]

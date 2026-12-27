@@ -17,7 +17,7 @@ from confirm_world import M1, M2, NOW, NOW_DT, World
 from llm_world import ScriptedClaude, make_engine
 from memory_world import DAY, active, add, dump, plan, seen, set_status
 
-from moss import chat, chat_facts, chat_family, chat_plans, cli_text, family, memory, privacy, store
+from moss import agenda, chat, chat_facts, chat_family, chat_plans, cli_text, family, memory, privacy, store
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -25,6 +25,7 @@ from moss.memory import Fact, Rhythm, Word
 
 UNCLEAR = Reading("unklar", None, None)
 RIGHT = "\nRichtig? Antworte ja oder nein."
+DAY_LONG = timedelta(days=1)
 Q = cli_text.QUESTION_TEXTS
 FREE = "Wo ist eigentlich der Elternabend in der Schule?"
 
@@ -1702,3 +1703,69 @@ def test_a_private_word_of_the_other_parent_is_never_asked_or_named(t: Talk) -> 
 
 def test_every_question_has_its_texts() -> None:
     assert set(cli_text.EXAMPLE_SENTENCES) == set(Q) == set(cli_text.ANSWER_HINTS)
+
+
+# ---- sentences from the trial week (part W9-5) -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("katzenfutter wird knapp, noch 6 dosen. krümel frisst 2 am tag", "„Katzenfutter (Dosen)“: heute 6, 2 am Tag."),
+        ("die windeln werden langsam knapp, nur noch 20, wir brauchen sechs am tag", "„Windeln“: heute 20, 6 am Tag."),
+        ("nur noch 3 rollen klopapier und am tag geht 1 weg", "„Klopapier (Rollen)“: heute 3, 1 am Tag."),
+        ("katzenfutter wird knapp, noch 6 dosen", "Wie viel davon braucht ihr am Tag?"),
+        ("nur noch 3 rollen klopapier", "Wie viel davon braucht ihr am Tag?"),
+        ("katzenfutter ist fast alle, krümel frisst 2 am tag", "Wie viel ist noch da?"),
+    ],
+)
+def test_a_supply_in_everyday_words_never_leaves_the_house(t: Talk, text: str, said: str) -> None:
+    assert t.say(text).startswith(said)
+    assert (len(t.stored()), t.stored("active")) == ("heute" in said, [])
+    if "heute" in said:
+        t.say("ja")
+        assert len(t.stored("active")) == 1
+
+
+def test_what_is_not_wholly_a_supply_goes_on_as_before(t: Talk) -> None:
+    for text in (
+        "katzenfutter wird knapp, noch 6 dosen. schwimmen war gut",
+        "die zeit wird knapp, noch 6 tage",
+        "nur noch 3 tage schule",
+        "katzenfutter wird knapp, noch 6 dosen, braucht krümel 2 am tag?",
+        "wir haben noch 2 kisten bier",
+    ):
+        t.say(text, UNCLEAR)
+    assert t.stored() == []
+    # Claude has understood that there is something to remember: about the thing, not about pets and children
+    reading = Reading("wissen eintragen", None, None)
+    assert t.say("das klopapier ist fast alle", reading).startswith("„Klopapier“ habe ich noch nicht als Vorrat.")
+    assert "Klopapier: 6 Stück, 2 am Tag" in t.say("klopapier wird knapp, oh je", reading)
+    assert t.say("Übrigens geht Mia jetzt zur Schule", reading) == cli_text.HOW_TO_TELL_TEXT
+
+
+def test_a_rhythm_of_the_evening_is_told_in_that_evening(t: Talk) -> None:
+    wednesday = date(2027, 1, 20)
+    for text, title, evening in (
+        ("restmüll muss immer mittwoch abend raus, sag mir da bescheid", "Restmüll", True),
+        ("wir müssen jeden mittwochabend den gelben sack rausstellen", "Gelben sack", True),
+        ("Altglas jeden Mittwoch", "Altglas", False),
+        ("biotonne wird jeden mittwoch abend geleert", "Biotonne", False),  # it must stand outside before
+    ):
+        day = "Mittwoch" if evening else "Dienstag"
+        asked = t.say(text)
+        assert asked.startswith(
+            f"„{title}“, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am {day} um 19:00 Uhr."
+        )
+        t.say("ja")
+        found = {on: [i.text for i in agenda.singles(t.conn, M1, on)] for on in (wednesday - DAY_LONG, wednesday)}
+        assert [title in found[on] for on in found] == [not evening, evening]
+    # the same thing told again: its evening changes only if it is said
+    assert "am Mittwoch um 19:00" in t.say("altglas muss immer mittwoch abend raus")
+    for text in (
+        "muss der restmüll immer mittwoch abend raus",
+        "restmüll muss mittwoch abend raus",
+        "wir müssen immer mittwoch abend raus",
+        "restmüll muss nicht mehr immer mittwoch abend raus",
+    ):
+        assert "Ich melde mich" not in t.say(text, UNCLEAR)

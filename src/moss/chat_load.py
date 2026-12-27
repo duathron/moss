@@ -6,6 +6,7 @@ Only steps of this parent, of both and of nobody: one of the other parent stands
 moss never asks why.
 """
 
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -30,6 +31,15 @@ NOTHING_TEXT: Final = (
 STAYS_TEXT: Final = "Das geht nicht weg:"
 APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet:"
 CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
+REST_TEXT: Final = (
+    "Den Rest deiner Nachricht habe ich nicht ausgewertet. Soll ich an etwas denken, schreib es bitte einzeln."
+)
+FEW_WORDS: Final = 3  # "Land unter hier", "Land unter bei uns heute"
+# not "Land unter was heißt das"
+_LAND_UNTER: Final = re.compile(
+    r"land\s*unter\b(?!\W+(?:was|wie|wer|wann|wo|warum|wieso|welche[rs]?|kannst|hei(?:ß|ss)t|bedeutet)\b)(?P<rest>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def claim(
@@ -40,8 +50,10 @@ def claim(
     engine: Engine | None,
     send_now: Callable[[str], object] | None,
 ) -> str | None:
-    """The answer to a whole message this file knows by itself. None: not ours."""
-    if chat_plans._words(text) != ["land", "unter"]:
+    """The answer to a message that begins with "Land unter" and asks nothing. None: not ours. What stands behind it
+    never goes to Claude, and the reply says that it was not read."""
+    m = _LAND_UNTER.match(text.strip())
+    if m is None or chat_plans._is_question(text):
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
@@ -77,6 +89,8 @@ def claim(
     if unread := briefing.calendar_text(conn, member_id, here):
         lines.append(unread)
     lines += overdue(late)
+    if len(chat_plans._words(m["rest"])) > FEW_WORDS:
+        lines.append(REST_TEXT)
     if moves:
         if not confirm.gather(conn, member_id, Gathered("later", tuple(moves)), now):
             raise RuntimeError("nothing to ask about")

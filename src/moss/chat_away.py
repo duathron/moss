@@ -87,6 +87,7 @@ _PLACE: Final = (
     r"|(?:auf|in|nach) (?!der |den |dem |die |das |einer |reha\b|behandlung|quarant|elternzeit|schule|arbeit"
     r"|hause|therapie|haft|ordnung|montage)[^\W\d]{4,})"
 )
+_TO: Final = r"(?: bis | ?[-–—])"
 _VERB: Final = r"(?:ist|sind|bin|f(?:ä|ae)hrt|fahren|fahre|fliegt|fliegen|fliege)"
 _WHO: Final = r"(?P<who>[^\W\d]+(?: und [^\W\d]+)?)"
 _SENTENCES: Final = tuple(
@@ -95,8 +96,8 @@ _SENTENCES: Final = tuple(
         rf"{_WHO} {_VERB} (?P<when>.+?) {_AWAY_WORDS}",
         rf"{_WHO} {_VERB} {_AWAY_WORDS},? (?P<when>.+?)",
         rf"(?P<when>.+?) {_VERB} {_WHO} {_AWAY_WORDS}",
-        rf"{_WHO} {_VERB} (?P<when>.+? bis .+?) {_PLACE}",
-        rf"{_WHO} {_VERB} {_PLACE} (?P<when>.+? bis .+?)",
+        rf"{_WHO} {_VERB} (?P<when>.+?{_TO} ?.+?) {_PLACE}",
+        rf"{_WHO} {_VERB} {_PLACE} (?P<when>.+?{_TO} ?.+?)",
     )
 )
 _NO_SUBJECT: Final = re.compile(r"(?:bin|fahre|fliege)\s(?!ich\b)", re.IGNORECASE)  # "bin bis Mittwoch auf Dienstreise"
@@ -106,6 +107,11 @@ _WEEK: Final = re.compile(
     re.IGNORECASE,
 )
 _WEEKEND: Final = re.compile(r"(?:am |dieses |das )*wochenende", re.IGNORECASE)
+_OF_A_WEEK: Final = re.compile(  # what stands beside "nächste Woche"; the short names are written out before
+    rf"(?:(?:von|vom|am) )?(?P<first>{'|'.join(parse._WEEKDAYS)})"
+    rf"(?:(?:{_TO}(?:zum )?| ?(?P<both>und|,) ?) ?(?P<last>{'|'.join(parse._WEEKDAYS)}))?",
+    re.IGNORECASE,
+)
 _MOST_INSIDE: Final = 6
 _NOTE: Final = re.compile(r"notiz\s+#?(\d{1,9})\b", re.IGNORECASE)
 
@@ -275,6 +281,8 @@ def _inside(
 def _days(when: str, now: int) -> tuple[date, date] | str | None:
     """First and last day, a question or the reason why not, or None: these words name no days."""
     today = _today(now)
+    if (of_a_week := _days_of_a_week(when, today)) is not None:
+        return _checked(*of_a_week, when, now)
     if (open_end := _OPEN_END.fullmatch(when)) is not None and _UNTIL.search(when) is None:
         day = _day(open_end[1], now)
         return f"Bis wann? Schreib: Ich bin {open_end[1]} bis {GAP} weg" if day else None
@@ -300,6 +308,30 @@ def _days(when: str, now: int) -> tuple[date, date] | str | None:
     if isinstance(last, DayAsk) and first.day == today:  # "bis Freitag" on a Friday
         return _which(*(_as_message(today, until, now) for until in last.options))
     return _checked(first.day, ends[0], when, now)
+
+
+def _days_of_a_week(when: str, today: date) -> tuple[date, date] | None:
+    """ "nächste Woche Di bis Do", or the week behind the days. The weeks begin on Monday.
+
+    Of a time that runs already only what is ahead. "Diese Woche Di bis Do", written on a Sunday, is the week that
+    begins tomorrow: nobody tells of a journey that is over.
+    """
+    week = _WEEK.search(when)
+    if week is None or (week.start() and week.end() < len(when)):
+        return None
+    beside = _SHORT_DAY.sub(_in_full, (when[: week.start()] or when[week.end() :]).strip(" ,"))
+    m = _OF_A_WEEK.fullmatch(beside)
+    if m is None:
+        return None
+    begin, end = (parse._WEEKDAYS.index((day or m["first"]).lower()) for day in (m["first"], m["last"]))
+    if m["both"] and end != begin + 1:
+        return None
+    monday = today + timedelta(weeks=0 if week["this"] else 2 if week["after"] else 1, days=-today.weekday())
+    first = monday + timedelta(days=begin)
+    last = first + timedelta(days=(end - begin) % 7)
+    if last < today and today.weekday() == 6:
+        first, last = first + timedelta(weeks=1), last + timedelta(weeks=1)
+    return (max(first, today) if last >= today else first), last
 
 
 def _one_day(when: str, now: int) -> tuple[date, date] | str | None:

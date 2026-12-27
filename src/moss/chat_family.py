@@ -564,7 +564,8 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
         return replace(new, lead_days=old.lead_days, buffer_days=old.buffer_days)
     if not isinstance(new, Rhythm) or not isinstance(old, Rhythm):
         raise TypeError("two kinds")
-    if new.unit == old.unit and _REPORTS.search(typed) is None:
+    is_said = _REPORTS.search(typed) is not None or (new.unit == "week" and new.lead_days != chat_facts.WEEKLY_LEAD)
+    if new.unit == old.unit and not is_said:
         new = replace(new, at=old.at, lead_days=old.lead_days)
     if (new.unit, new.every) == (old.unit, old.every) and _STARTS.search(typed) is None:
         same_day = new.first_on.weekday() == old.first_on.weekday()
@@ -1095,9 +1096,14 @@ def _replace(
     return _confirm(conn, member_id, changed, now, answers=True)
 
 
-def handle(conn: sqlite3.Connection, member_id: int, now: int, wish: brain.Wish) -> str:
+def handle(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str:
     """As `chat_facts.handle`."""
     if wish.intent == "wissen eintragen":
+        if (short := chat_facts.runs_short(text)) is not None:
+            is_stored = any(
+                isinstance(e.content, Stock) and _name_key(e.content) == _key(short) for e in _active(conn, member_id)
+            )
+            return _tell(conn, member_id, chat_facts.short_hint(short, is_stored=is_stored), now)
         return _tell(conn, member_id, chat_facts.how_to_tell(), now)
     if wish.intent == "wissen zeigen":
         return chat_known.show(conn, member_id, wish.text, now)

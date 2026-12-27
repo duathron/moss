@@ -206,9 +206,8 @@ def sunday_of(today: date) -> date:
 def sunday_number(conn: sqlite3.Connection, member_id: int, today: date) -> int | None:
     """1 for the first Sunday from the fourth day of this parent on, 2 for the one after it, and so on. None before."""
     first = first_day(conn, member_id)
-    if first is None or (sunday := sunday_of(today)) < first + timedelta(days=3):
-        return None
-    return (sunday - first - timedelta(days=3)).days // 7 + 1
+    number = 0 if first is None else (sunday_of(today) - first - timedelta(days=3)).days // 7 + 1
+    return number if number > 0 else None
 
 
 def _day(at: int) -> date:

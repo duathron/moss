@@ -15,7 +15,7 @@ from confirm_world import M1, M2
 from memory_world import active, person, plan, rhythm, step, stock
 from test_agenda import MINE, at, d, todo
 from test_notify import DAY, FOLLOWUP, PROPOSAL, WEEK
-from test_settling import Claude, Home, fresh, home
+from test_settling import Claude, Home, fresh, home, late_knew
 from thinking_store import DOOR, Fake, family_store, put_in_place
 from thinking_store import answer as claude_says
 from thinking_store import plan as old_plan
@@ -157,13 +157,19 @@ def test_twice_without_an_answer_and_later(fresh: Callable[[], Home]) -> None:
         assert len(home.to(M1, FIRST, OVERVIEW)) == 2
 
 
-def test_what_was_missing_stays_here_and_other_things_go_out(home: Home) -> None:
+def test_what_was_missing_stays_here_and_other_things_go_out(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
     claude = Claude()
     begin(home, "02-01", M1, M2)
     settling._put(home.conn, M1, "missing", int(at("02-07 18:00").timestamp()))
     long = "Mir hat gefehlt, dass der Trockner kaputt ist und wir vor dem Urlaub dringend einen neuen Trockner brauchen"
     assert long in home.say(long, "02-07 18:05", claude=claude)
     assert claude.calls == []
+    with monkeypatch.context() as broken:  # not even if it cannot be stored
+        broken.setattr(sundays, "_take_missing", lambda *_: 1 / 0)
+        ask(home, "missing")
+        home.say(long, claude=claude)
+    assert claude.calls == []
+    settling._settle(home.conn, M1, "missing", home.now, answer=long)
     assert long in home.say("Einspielen") and long not in home.say("Einspielen", member=M2)
     assert home.say("Gefehlt: " + "x" * 501) == sundays.MISSING_LONG_TEXT
     settling._put(home.conn, M1, "amount", home.now)
@@ -355,6 +361,7 @@ def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(h
         "Schulbuch bestellen": MINE,  # it has an owner
         "Hausaufgaben ansehen": {"private": True},
         "Geschenk für Jonas kaufen": {},
+        "Geschenk besorgen": {},  # nobody knows for whom
         "Geburtstag von Anna planen": {},
     }
     for text in with_word:
@@ -502,6 +509,9 @@ def test_the_seconds_are_forgotten_after_the_second_sunday_too(home: Home) -> No
     settling._put(home.conn, M1, "amount", int(at("02-14 18:00").timestamp()))
     home.go("02-21 18:00")  # day 17
     assert home.states()["amount"] == [2, "open", None]
+    before = late_knew(int(at("02-21 18:00").timestamp()))
+    home.go("02-21 18:01")
+    assert home.say("zu wenig", "02-21 20:50", knew=before) == cli_text.UNKNOWN_TEXT  # written before the question
     assert "bis zu fünf" in home.say("zu wenig", "02-21 21:00")
     home.go("02-22 07:00")
     rows = home.conn.execute("SELECT asked_at FROM settling_question WHERE member_id = ?", (M1,)).fetchall()

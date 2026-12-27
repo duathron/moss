@@ -81,7 +81,7 @@ def summary(conn: sqlite3.Connection, now: int, sunday: date) -> str:
 
     return (
         f"Eure Nachrichten diese Woche, grob: {share(n['code'] + n['claude'])} verstanden, bei {share(n['asked'])} "
-        f"nachgefragt, bei {share(n['asked_needless'])} ohne Not, bei {share(n['taken_back'])} habt ihr etwas "
+        f"nachgefragt, bei {share(n['asked_needless'])} unnötig nachgefragt, {share(n['taken_back'])} "
         f"zurückgenommen.\n{cost}"
     )
 

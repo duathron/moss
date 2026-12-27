@@ -204,14 +204,18 @@ def _is_worth_it(text: str, occasion: str | None, people: Sequence[tuple[str, ..
 
 def _is_asked(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
     """Does something else wait for an answer of this parent?"""
-    visits = chat_plans.visits_asked(member_id)
     return bool(
         confirm.asked_at(conn, member_id, now)
         or chat_facts.asked_at(conn, member_id, now)
         or chat_plans.in_talk(member_id, now)
         or chat_plans.takes_ok(member_id, now, lambda at: True)
-        or (visits is not None and _day(visits.at) == _day(now))
+        or _asks_about_visits(member_id, now)
     )
+
+
+def _asks_about_visits(member_id: int, now: int) -> bool:
+    visits = chat_plans.visits_asked(member_id)
+    return visits is not None and _day(visits.at) == _day(now)
 
 
 def offer(conn: sqlite3.Connection, member_id: int, text: str, now: int, reason: str) -> str | None:
@@ -360,6 +364,86 @@ def is_need(text: str, people: Sequence[tuple[str, ...]], parents: Sequence[str]
     return is_thing or any(_is_noun(word) for word in things)
 
 
+# What a family has to do for a wish, at the end of its clause: "karten besorgen", "da müsst ich mal was suchen".
+_ERRANDS: Final = _GETTING | _set(
+    """suchen raussuchen heraussuchen aussuchen finden rausfinden herausfinden organisieren planen recherchieren
+    vormerken erkundigen informieren einpacken verpacken vorbestellen"""
+)
+_ERRAND_GROUPS: Final = frozenset(
+    "get book arrange ask call enrol cancel return craft mend bake print fill sign swap lend invite prepare".split()
+)
+_AFTER_THE_VERB: Final = _set("noch mal bitte auch dann halt")
+_WE_COULD: Final = re.compile(
+    r"\b(?:muss|muesst|muesste|muessen|muessten|soll|sollt|sollte|sollen|sollten|will|wollen|wollt|wollte|wollten"
+    r"|moecht|moechte|moechten|koennt|koennte|koennten)\b"
+)
+_I_OR_WE: Final = _set("ich wir")
+_IS_SAID: Final = _set(  # a clause with its own verb tells something, and asks for nothing
+    """ist sind war waren hat habe hab haben hatte hatten wird werden wurde geht gehe geh gehen kommt komme kommen macht
+    mache mach fährt fahre fahr fahren bin bist kann können konnte konnten darf dürfen lässt hilft weiß weiss sagt
+    meint findet glaubt braucht bleibt bleibe bleiben nimmt nehme nehm bringt bringe bring holt hole hol
+    vergessen versucht versuche gerade"""
+)
+_POINTS_BACK: Final = _set("was etwas das da dafür dazu die den es")
+_CLAUSES: Final = re.compile(r"\s*(?:[,;]|(?<=[^\W\d])[.!])\s*")
+
+
+@dataclass(frozen=True, repr=False)
+class _Wished:
+    """`text`: what to get or to do, in the parent's own words. `occasion`: the part with its day, if that stands
+    apart. `rest`: what else the message says."""
+
+    text: str
+    occasion: str
+    rest: list[str]
+
+
+def _is_errand(clause: str, people: Sequence[tuple[str, ...]]) -> bool:
+    """ "karten fürs planetarium besorgen", "da müsst ich mal was suchen": a verb of getting, booking, finding or doing
+    at the end, and nobody else who does it. "jonas muss ben nehmen" and "wir gehen brot holen" are told."""
+    written = chat_plans._WORD.findall(clause)
+    while written and key(written[-1]) in _AFTER_THE_VERB:
+        written.pop()
+    typed = [key(w) for w in written]
+    if len(typed) < 2 or {*typed} & (_NO_NEED | _IS_SAID):
+        return False
+    doing = matching.doing_of(written[-1])
+    in_table = doing is not None and doing.kind == "infinitive" and bool(doing.groups & _ERRAND_GROUPS)
+    if typed[-1] not in _ERRANDS and not in_table:
+        return False
+    if _WE_COULD.search(" ".join(typed)) and not {*typed} & _I_OR_WE:
+        return False
+    said = matching.read(clause, people)
+    return not said.done and not any(one.kind in ("participle", "state") for one in said.doings)
+
+
+def _wish(parts: Sequence[str], new: Sequence[str], people: Sequence[tuple[str, ...]], now: int) -> _Wished | None:
+    """What to get or to do in the parts that Claude takes for new, without a word of need."""
+    for n, part in enumerate(parts):
+        if not any(part in one or one in part for one in new) or _is_question(chat_plans._words(part), part):
+            continue
+        clauses = [one for one in _CLAUSES.split(chat_plans._for_me(part)[0]) if chat_plans._words(one)]
+        at = next((i for i, one in enumerate(clauses) if _is_errand(one, people)), None)
+        if at is None:
+            continue
+        before, others = clauses[:at], [*parts[:n], *parts[n + 1 :]]
+        is_named = any(map(_is_thing, matching.read(clauses[at], people).things))
+        if not is_named and not (before and {*map(key, clauses[at].split())} & _POINTS_BACK):
+            return None
+        has_day = chat_plans.names_day(clauses[at], now)
+        apart = [one for one in (*clauses[:at], *clauses[at + 1 :], *others) if chat_plans.names_day(one, now)]
+        occasion = apart[0] if is_named and not has_day and len(apart) == 1 else ""
+        text = ", ".join(one for one in clauses if one != occasion)
+        return _Wished(text, occasion, [one for one in others if one != occasion])
+    return None
+
+
+def _is_thing(word: str) -> bool:
+    """Beside a verb of getting "ring" and "reifen" are things, though they are forms of a verb too."""
+    is_noun = word.capitalize() in words.load().known and len(word) > 2
+    return key(word) not in _FOR_MYSELF and (_is_ware(word) or is_noun or _is_noun(word) or word[0].isupper())
+
+
 def reminder_at(when: str, now: datetime, thing: str = "Paket") -> Proposal | None:
     """The reminder of `thing` if `when` is nothing but a time. Only `brain` reads it, as in a sentence of a parent."""
     whole = brain.with_time(when, "", thing, now)
@@ -437,7 +521,7 @@ def take_up(
 ) -> Taken | None:
     """What nobody has taken: a need becomes a small plan or a reminder, an answer to the questions of today is asked
     about, and the rest may be kept as a thought. `found`: what Claude has said to it, None without an answer of Claude.
-    `keeps`: it may become a thought. About health all stays as it was: only that."""
+    `keeps`: it may become a thought. About health it is only that, or a plan of the code alone ("in 6 Monaten")."""
     people, typed = _people(conn, member_id), " ".join(chat_plans._one_form(text).split())
     is_letter = chat_plans._is_long(text) or len(typed) > MOST_CHARS
     parts = matters(text, found)
@@ -455,10 +539,30 @@ def take_up(
             return Taken(f"{TWO_TIMES_TEXT}\n{_once_more([*halves, *rest], is_asked=False)}")
         if proposal is not None:
             return Taken(_once_more(rest), proposal)
-        if (planned := chat_plans.small_plan(conn, member_id, need, now, message=typed)) is not None:
+        planned = chat_plans.step_for_a_plan(conn, member_id, need, typed, now)
+        if planned is None:
+            planned = chat_plans.small_plan(conn, member_id, need, now, message=typed)
+        if planned is not None:
             return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+    if may_plan and found is not None and (wish := _wish(parts, found.new, people, now)) is not None:
+        planned = None if wish.occasion else chat_plans.step_for_a_plan(conn, member_id, wish.text, typed, now)
+        if planned is None:
+            planned = chat_plans.small_plan(
+                conn, member_id, wish.text, now, message=typed, occasion=wish.occasion, is_wish=True
+            )
+        if planned is not None:
+            rest = [one for one in wish.rest if not _is_only_a_wish(one, people)]
+            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+    if reason == "health" and is_free and not is_letter and _is_ahead(typed, people):
+        if (planned := chat_plans.in_a_while(conn, member_id, typed, now)) is not None:
+            return Taken(planned)
     looked = found is not None and found.about == "other" and not found.is_small_talk
-    if looked and may_plan and not _is_asked(conn, member_id, now) and _may_be_an_answer(typed, people):
+    is_news = not _is_question(typed.split(), typed) and chat_plans.tells_news(conn, member_id, typed)
+    if is_news:  # also right after a proposal: that one waits for its number, and `may_plan` knows the other questions
+        may_belong = not _asks_about_visits(member_id, now)
+    else:
+        may_belong = not _is_asked(conn, member_id, now) and _may_be_an_answer(typed, people)
+    if looked and may_plan and may_belong:
         # beside a plan for both a present would not be one any more
         if not chat_plans.stays_private(conn, member_id, typed):
             if (asked := chat_plans.ask_where_it_belongs(conn, member_id, typed, now)) is not None:
@@ -473,6 +577,18 @@ def take_up(
             said = "\n".join(filter(None, (PART_IS_NEW_TEXT.format(part=quote(part)), offered, more)))
             return Taken(said, is_kept=True, is_whole_answer=True)
     return None
+
+
+def _is_ahead(text: str, people: Sequence[tuple[str, ...]]) -> bool:
+    """Is a distance in it one to plan for? Not in "ist in 3 wochen vorbei", "kein zahnarzt" or a question."""
+    typed = chat_plans._words(text)
+    if (
+        not typed
+        or _is_question(typed, text)
+        or {*typed} & (_NO_NEED - {"nicht"} | _set("vorbei fertig rum überstanden"))
+    ):
+        return False
+    return "nicht" not in typed or "nicht vergessen" in " ".join(typed)
 
 
 def _is_only_a_wish(text: str, people: Sequence[tuple[str, ...]]) -> bool:
@@ -554,8 +670,8 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date, now: int)
     told, moved = memory.marks(conn, member_id, "over"), keep.moved(conn, member_id, today)
     said = {(one.old_on, key(one.title)) for one in keep.said_dates(conn, member_id)}
     lines, named = [], set[int]()
-    for number, plan in sorted(entries, key=lambda one: (memory.last_day(one[1]), one[0])):
-        last = memory.last_day(plan)
+    for number, plan in sorted(entries, key=lambda one: (chat_plans.last_day(one[1]), one[0])):
+        last = chat_plans.last_day(plan)
         if plan.kind == "checkup" or not plan.target_fixed or not today - LATEST <= last < today:
             continue
         if number in told or number in moved or (plan.target_on, key(plan.title)) in said:

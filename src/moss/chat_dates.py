@@ -233,7 +233,7 @@ def _plans(conn: sqlite3.Connection, member_id: int, today: date) -> list[tuple[
     return [
         (number, plan)
         for number, plan in found
-        if isinstance(plan, Plan) and plan.kind != "checkup" and memory.last_day(plan) >= today
+        if isinstance(plan, Plan) and plan.kind != "checkup" and chat_plans.last_day(plan) >= today
         if memory.marker(conn, f"extends-{number}") is None
     ]
 

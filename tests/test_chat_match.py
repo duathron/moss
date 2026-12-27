@@ -386,7 +386,7 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
     ),
     "it is there, but is it done": (
         ("Mika hat neue Schuhe", [], ""),
-        ("Einladungen sind da", [], "erledigt? ja oder nein"),
+        ("Einladungen sind da", [], "bleibt offen"),
         ("Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
     ),
     "a story": (

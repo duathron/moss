@@ -419,13 +419,18 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     return "\n".join([*lines, cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen")])
 
 
+def _are_own(answers: Sequence[keep.Answer]) -> bool:
+    return all(one.is_own for one in answers)
+
+
 def _beside_lines(conn: sqlite3.Connection, member_id: int, now: int) -> list[str]:
     """How many plans have answers, and how many steps rest."""
-    plans = [memory.entry(conn, member_id, number) for number in sorted(keep.answers(conn, member_id))]
+    answers = keep.answers(conn, member_id)
+    plans = [memory.entry(conn, member_id, number) for number in sorted(answers)]
     shown = [e for e in plans if e is not None and chat_plans._has_text(e, now)]
     today, lines = datetime.fromtimestamp(now, TZ).date(), []
     if shown:
-        whose = "deine" if all(e.private for e in shown) else "eure"
+        whose = "deine" if all(e.private or _are_own(answers[e.id]) for e in shown) else "eure"
         lines.append(ANSWERS_TEXT.format(n=len(shown), whose=whose, number=shown[0].id))
     if waits := sum(one.until >= today for one in keep.waits(conn, member_id).values()):
         lines.append(WAITING_TEXT.format(n="1 Schritt" if waits == 1 else f"{waits} Schritte"))
@@ -620,8 +625,9 @@ def _question(conn: sqlite3.Connection, member_id: int, entry: Entry, now: int) 
         lines = [cli_text.FORGET_WORD_TEXT.format(name=name)]
     else:
         steps = " mit allen Schritten" if isinstance(content, Plan) and content.steps else ""
-        if entry.id in keep.answers(conn, member_id):
-            steps += f"{' und' if steps else ''} mit {'deinen' if entry.private else 'euren'} Antworten"
+        if answers := keep.answers(conn, member_id).get(entry.id):
+            whose = "deinen" if entry.private or _are_own(answers) else "euren"
+            steps += f"{' und' if steps else ''} mit {whose} Antworten"
         lines = [cli_text.FORGET_TEXT.format(name=name + steps)]
     link = memory.marker(conn, f"extends-{entry.id}")
     if link is not None and isinstance(content, Plan):

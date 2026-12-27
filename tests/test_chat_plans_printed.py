@@ -239,11 +239,14 @@ def check(f: Family, command: str) -> None:
         check_new(f, command, plans, before, why)
         return
     word, named, rest = parts(command)
-    if word in ("antwort", "denk", "vorbereiten"):  # noted in memory only, or there is no access to Claude here
+    if word in ("antwort", "denk", "vorbereiten"):  # only noted, or there is no access to Claude here
         [n] = named
         title = plans[n][1].title
         said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
-        assert reply.startswith(said) and dump(f.conn) == whole, why
+        noted = [line for line in dump(f.conn) if line not in whole]
+        assert reply.startswith(said) and len(noted) == (word == "antwort"), why
+        assert all(line.startswith(f'INSERT INTO "plan_note" VALUES(1,{n},{f.me},NULL,') for line in noted), why
+        assert [line for line in dump(f.conn) if line not in noted] == whole, why
         return
     if word in ("ja", "nein", "zeig", "notiz"):
         [n] = named

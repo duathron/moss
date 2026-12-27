@@ -577,6 +577,21 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
         "ALTER TABLE reminder ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))",
         "ALTER TABLE pending ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))",
     ),
+    (  # part W9-10: what a parent has noted for a plan and what waits for `fertig`. Only this parent may know of it.
+        # The order is the one of the numbers. `is_asked`: moss has asked in the evening whether it shall use it
+        """CREATE TABLE plan_note (
+  id INTEGER PRIMARY KEY,
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  question TEXT CHECK (question IS NULL OR length(question) BETWEEN 1 AND 3000),
+  answer TEXT NOT NULL CHECK (length(answer) BETWEEN 1 AND 5000),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  is_asked INTEGER NOT NULL DEFAULT 0 CHECK (is_asked IN (0, 1))
+) STRICT""",
+        "CREATE INDEX plan_note_entry ON plan_note (entry_id)",
+        # an answer to a plan of both that only this parent reads; NULL: everybody who reads the plan
+        "ALTER TABLE plan_answer ADD COLUMN only_member INTEGER REFERENCES member(id)",
+    ),
 )
 
 

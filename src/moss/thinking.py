@@ -1555,7 +1555,7 @@ class Result:
     `kept` has the deadlines that Claude wanted to replace by something else. They stay in the plan, and
     the parents should hear of it.
 
-    `not_kept`: the answers are not stored beside the plan, because both read it. Only for the one who wrote them.
+    `is_kept_alone`: the answers stand beside a plan of both, but only the one who wrote them reads them there.
     """
 
     cause: Cause | None = None
@@ -1572,7 +1572,7 @@ class Result:
     settled: int = 0
     moved: tuple[tuple[Step, date], ...] = ()
     kept: tuple[Step, ...] = ()
-    not_kept: bool = False
+    is_kept_alone: bool = False
 
 
 def _today(now: int) -> date:
@@ -2864,6 +2864,8 @@ def refine(
     asked_by: int,
     now: int,
     announce: Announce = None,
+    is_harmless: bool = False,
+    used: Collection[int] = (),
 ) -> Result:
     """Think a plan through again, with the answers of a parent or without any. One call.
 
@@ -2874,6 +2876,11 @@ def refine(
 
     A proposal that is private only until Claude has judged it is thought through like a shared one. It becomes one,
     unless it is about a present.
+
+    `is_harmless`: neither a new word nor a day in the answers is a reason to keep them from the other parent. It counts
+    only if Claude has nothing new and says too that it is about no present for a parent.
+
+    `used`: the numbers of the notes that the answers come from. They go when the answers are stored.
 
     If it worked, the answers are stored beside the plan (`_keep_answers`). Of all requests only a draft has them again.
     """
@@ -2985,10 +2992,12 @@ def refine(
     thought: Thought | None
     words = sheet.new_words(sent)
     is_silent = not raw["schritte"] and not raw["fragen"]
-    if is_silent:  # nobody has said whether a day or a word is about a present, so only the writer hears of them
+    if is_silent:  # Claude has not said whether a day or a word is about a present, so only the writer hears of them
         planned = {day for one in whole for day in (one.target_on, one.end_on, *(step.due_on for step in one.steps))}
         missing = tuple(sorted(day for day in named if day > today and day not in planned))
-        thought = _unchanged(plan, settled, missing, bool(missing or words))
+        claims = {raw[_GIFT_FIELD], raw["warum_jetzt"][_GIFT_FIELD]}
+        is_clear = is_harmless and claims <= {_NO_PRESENT, _SOMEBODY_ELSE}
+        thought = _unchanged(plan, settled, missing, bool(missing or words) and not is_clear)
     else:
         may_move = running is None and is_shown
         days = _with_known_days(raw, plan.target_on, may_move, old_days, lambda n: sheet.means(sent, n), named, today)
@@ -3034,7 +3043,7 @@ def refine(
         counts = replace(counts, missing=thought.missing)
         if not settled:
             is_shared = not entry.private and _may_both_know(conn, asked_by, thought, answers, sheet.names)
-            return _keep_answers(conn, asked_by, entry, running, said, counts, entry.private, is_shared, now)
+            return _keep_answers(conn, asked_by, entry, running, said, used, counts, entry.private, is_shared, now)
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
     if unjudged:  # the parent may have written a present into it meanwhile
@@ -3049,7 +3058,7 @@ def refine(
         old = None
         thought = _only_new(thought, replaced, public)
         if not thought.plan.steps and not thought.plan.questions:
-            return _keep_answers(conn, asked_by, entry, running, said, counts, private, for_both, now)
+            return _keep_answers(conn, asked_by, entry, running, said, used, counts, private, for_both, now)
         thought = replace(thought, plan=replace(thought.plan, title=_gift_title(plan, [thought.gift])))
     elif running is not None:
         old = running.extension
@@ -3066,7 +3075,7 @@ def refine(
                     # its questions are answered, and there was nothing else in it
                     memory._supersede(conn, old.id, running.original.id)
                 _settle(conn, asked_by, running, settled, is_told_to_both)
-                return _keep_answers(conn, asked_by, entry, running, said, counts, private, for_both, now)
+                return _keep_answers(conn, asked_by, entry, running, said, used, counts, private, for_both, now)
     else:
         thought, kept = _with_old_steps(thought, plan, replaced, named, today, private)
         marked = zip(thought.plan.steps, thought.step_gifts, strict=True)
@@ -3102,7 +3111,7 @@ def refine(
         if running is not None and result.cause in (None, "nothing"):
             _settle(conn, asked_by, running, settled, is_told_to_both)
         if result.cause in (None, "nothing"):
-            result = _keep_answers(conn, asked_by, entry, running, said, result, private, for_both, now)
+            result = _keep_answers(conn, asked_by, entry, running, said, used, result, private, for_both, now)
     if result.cause in (None, "nothing"):
         result = replace(result, settled=counts.settled, moved=counts.moved, kept=kept)
     if result.cause is None and result.number is None and not entry.private and running is None:
@@ -3207,27 +3216,30 @@ def _keep_answers(
     asked: Entry,
     running: _Running | None,
     said: Sequence[tuple[str | None, str]],
+    used: Collection[int],
     result: Result,
     is_private: bool,
     is_for_both: bool,
     now: int,
 ) -> Result:
-    """Store what this parent has answered: beside the running plan, or the new version of a proposal.
+    """Store what this parent has answered: beside the running plan, or the new version of a proposal. The notes it
+    comes from go with it.
 
     In what both read only if both may know it. Else beside a private plan of the writer: the running one, one that
     this run has made, or the one that was asked. Never beside a private plan of the other parent. If there is none,
-    the result says so.
+    they stand beside the plan of both for the writer alone, and the result says so.
     """
     own = [number for member, number in result.private if member == writer]
+    shared = running.original.id if running else result.number or asked.id
     if is_private:
         places = [running.original.id] if running and running.original.private else [asked.id, *own]
-    elif is_for_both:
-        places = [running.original.id if running else result.number or asked.id]
     else:
-        places = own
-    if not said or any(memory.keep_answers(conn, writer, place, said, now) for place in places):
-        return result
-    return replace(result, not_kept=True)
+        places = [shared] if is_for_both else own
+    with memory._transaction(conn):
+        memory.drop_notes(conn, writer, used)
+        if not said or any(memory.keep_answers(conn, writer, place, said, now) for place in places):
+            return result
+        return replace(result, is_kept_alone=memory.keep_answers(conn, writer, shared, said, now, alone=True))
 
 
 def open_questions(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, today: date) -> tuple[tuple[str, str], ...]:

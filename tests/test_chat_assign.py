@@ -1346,7 +1346,7 @@ def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: An
     before = seen(h)
     Talk(h, UNCLEAR, quoted("neu")).say("Mika braucht neue Stifte")
     Talk(h).say(f"antwort {proposed(h)[0].id}: ein Etui dazu")
-    assert keep.answers(h.conn, ANNA) or chat_plans._answers(ANNA)
+    assert keep.answers(h.conn, ANNA) or chat_plans._answers(h.conn, ANNA)
     Talk(h).say(f"ja {proposed(h)[0].id}")
     assert seen(h) == before
     h = home()

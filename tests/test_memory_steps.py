@@ -427,6 +427,10 @@ WRITES: dict[str, Write] = {
     "settle_questions": lambda c: memory.settle_questions(c, M1, [1], ["Wer kommt?", "Wann?"]),
     "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
     "keep_answers": lambda c: memory.keep_answers(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
+    "add_notes": lambda c: memory.add_notes(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
+    "strike_note": lambda c: memory.strike_note(c, M2),
+    "drop_notes": lambda c: memory.drop_notes(c, M2, [1, 2]),
+    "notes_asked": lambda c: memory.notes_asked(c, M2, 1),
     "move_plan": lambda c: memory.move_plan(c, M1, 1, 7, NOW),
     "note_undo": lambda c: memory.note_undo(c, M1, memory.Undo("receipt", reminder_id=1), NOW),
     "end_undo": lambda c: said_something_else(c),
@@ -449,6 +453,7 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     confirm.ask(w.conn, M1, "done", NOW, step_id=2)
     confirm.gather(w.conn, M2, memory.Gathered("thoughts", ("Turnbeutel",)), NOW)
     memory.note_undo(w.conn, M1, memory.Undo("receipt", reminder_id=1), NOW)
+    memory.add_notes(w.conn, M2, fest, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW)
     n = 1
     while True:
         if joined:

@@ -216,7 +216,7 @@ def test_the_limits_of_the_new_tables(w: World) -> None:
     number = active(w.conn, plan())
     one = steps_of(w.conn, number)[0].id
     wait = "INSERT OR REPLACE INTO step_wait VALUES (?, '2027-02-12', ?, NULL)"
-    said = "INSERT INTO plan_answer VALUES (NULL, ?, NULL, ?, '2027-01-15')"
+    said = "INSERT INTO plan_answer VALUES (NULL, ?, NULL, ?, '2027-01-15', NULL)"
     moves = "INSERT OR REPLACE INTO plan_moved VALUES (?, 1, '2027-02-11', ?, ?)"
     word = "INSERT INTO thought VALUES (NULL, 'x', 7351, 0, '2027-01-15', NULL, 'parent', 'kept', ?, ?)"
     for sql, good, bad in (
@@ -858,7 +858,8 @@ def test_16b_an_answer_about_a_present_leaves_no_sign(
     fake.answers = [settle(ASKED[1])]
     assert refine(conn, number, said, by=M2).settled == 1  # the writer reads the same as always
     assert left(conn, number) == left(conn, number, M2) == ("ac" if is_told else "abc")
-    assert ([chat_plans._show(conn, m, number, NOW) for m in (M1, M2)] == shown) is not is_told
+    assert (chat_plans._show(conn, M1, number, NOW) == shown[0]) is not is_told
+    assert (f"{said} (nur für dich)" in chat_plans._show(conn, M2, number, NOW)) is not is_told
 
 
 @pytest.mark.parametrize("said", ["Beim Griechen. Überraschung für Erika.", "Beim Griechen."])
@@ -881,10 +882,12 @@ def test_16b_nor_while_it_is_a_proposal(conn: sqlite3.Connection, fake: Fake, ex
     number = add(conn, show(questions=ASKED))
     if extends:
         memory.set_marker(conn, f"extends-{number}", str(active(conn, show())))
-    before = [chat_plans.plan_text(conn, m, number, NOW) for m in (M1, M2)]
+    before = chat_plans.plan_text(conn, M1, number, NOW)
     fake.answers = [settle(ASKED[1]), settle(ASKED[1])]
     refine(conn, number, "Beim Griechen, da bekommt Erika ihr Geschenk.", by=M2)
-    assert [chat_plans.plan_text(conn, m, number, NOW) for m in (M1, M2)] == before != [None, None]
+    assert chat_plans.plan_text(conn, M1, number, NOW) == before is not None
+    [[mine]] = keep.answers(conn, M2).values()  # only who has written it reads it
+    assert (mine.is_own, keep.answers(conn, M1)) == (True, {})
     refine(conn, number, "Beim Griechen.", by=M2)
     assert chat_plans.plan_text(conn, M1, number, NOW) is None  # a new number, without the question
 

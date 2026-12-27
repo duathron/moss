@@ -36,7 +36,7 @@ from moss.privacy import Filtered, Name, NotSent
 from moss.prompts import durchdenken, wochenausblick
 from moss.thinking import CalendarEntry, Order, Result
 
-NOT_KEPT = Result("nothing", is_secret=True, not_kept=True)
+KEPT_ALONE = Result("nothing", is_secret=True, is_kept_alone=True)
 SCRUB_MARK = "INSERT INTO \"app_meta\" VALUES('scrub_due'"  # an answer took the place of an older one
 
 
@@ -2186,7 +2186,7 @@ def test_f1_a_word_only_one_parent_has_cleared_leaves_only_in_the_private_run_of
 
 def test_f22_a_new_word_alone_makes_a_silent_answer_secret(conn: sqlite3.Connection, fake: Fake) -> None:
     fake.answers = [answer(schritte=[], fragen=[])]
-    assert refine(conn, active(conn, plan()), "Eine Swarovskikette.", by=M2) == NOT_KEPT
+    assert refine(conn, active(conn, plan()), "Eine Swarovskikette.", by=M2) == KEPT_ALONE
     assert asked_words(conn, M2) == {"Swarovskikette"} and asked_words(conn, SHARED) == set()
 
 
@@ -2312,7 +2312,7 @@ def test_f22_an_answered_question_counts_also_if_the_present_is_there(conn: sqli
     fake.answers = [reply] * 3
     first = refine(conn, number, SAID, by=M2)
     assert (first.settled, first.number, len(first.private)) == (1, number, 1)
-    assert refine(conn, number, SAID, by=M2) == replace(NOT_KEPT, settled=1)
+    assert refine(conn, number, SAID, by=M2) == replace(KEPT_ALONE, settled=1)
     with pytest.MonkeyPatch.context() as patch:  # nothing was stored, so nothing is told
         patch.setattr(memory, "propose", lambda *_, **__: None)
         patch.setattr(thinking, "_holds", lambda *_: False)
@@ -2401,13 +2401,15 @@ def test_f35_a_day_in_an_answer_is_told_also_if_claude_says_nothing(conn: sqlite
     said += f" Geschrieben am {TODAY:%d.%m.%Y}, besprochen am {TODAY - timedelta(1):%d.%m.%Y}."
     fake.answers = [answer(**nothing)] * 2
     before = dump(conn)
-    assert refine(conn, number, said) == replace(NOT_KEPT, missing=(date(2027, 2, 10),))
+    assert refine(conn, number, said) == replace(KEPT_ALONE, missing=(date(2027, 2, 10),))
     assert refine(conn, number, "Ja.") == Result("nothing") and dump(conn) == before
     fake.answers = [answer(**nothing)]
     assert refine(conn, add(conn, plan(), private=True), "Ja.") == Result("nothing", is_secret=True)
     fake.answers = [lambda sent: answer(**nothing, geklaert=[sent.texts.index("Wer fährt?") + 1])]
     result = refine(conn, number, said)
-    assert result == Result(None, result.number, missing=(date(2027, 2, 10),), is_secret=True, settled=1, not_kept=True)
+    assert result == Result(
+        None, result.number, missing=(date(2027, 2, 10),), is_secret=True, settled=1, is_kept_alone=True
+    )
     assert content(conn, result.number).questions == asked[1:]
 
 
@@ -2434,7 +2436,7 @@ def test_f22_a_present_with_nothing_new_in_it_adds_nothing(conn: sqlite3.Connect
     before = dump(conn)
     fake.answers = [lambda sent: answer(schritte=[], titel="Weihnachten", geschenk_fuer=tag(sent, "Erika Muster"))]
     result = refine(conn, number, "Überraschung für Erika.", by=M2)
-    assert result == NOT_KEPT and dump(conn) == before
+    assert result == KEPT_ALONE and dump(conn) == before
 
 
 def test_f26_old_deadlines_push_out_the_last_free_steps(conn: sqlite3.Connection, fake: Fake) -> None:

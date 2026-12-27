@@ -871,13 +871,11 @@ def _answered(reader: _Reader, query: _Query) -> list[str]:
         entry = memory.entry(reader.conn, reader.me, number)
         if entry is None or not isinstance(entry.content, Plan) or not chat_plans._has_text(entry, reader.now):
             continue
-        title, who = entry.content.title, "hast du" if entry.private else "habt ihr"
-        said = [
-            chat_plans.answer_text(one)
-            for one in answers
-            if _is_about(query, f"{one.question or ''} {one.text}", title, itself=True)
-        ]
-        lines += [f"Zu {number} {quote(title)} {who} gesagt: {one}" for one in said]
+        title = entry.content.title
+        said = [one for one in answers if _is_about(query, f"{one.question or ''} {one.text}", title, itself=True)]
+        for one in said:
+            who = "hast du" if entry.private or one.is_own else "habt ihr"
+            lines.append(f"Zu {number} {quote(title)} {who} gesagt: {chat_plans.answer_text(one)}")
     return lines
 
 

@@ -1568,10 +1568,34 @@ def _as_digits(m: re.Match[str]) -> str:
     return str(parse._NUMBER_OF.get(m[0].lower(), 1))
 
 
-def runs_short(text: str) -> str | None:
-    """What a parent says is running out, whatever else stands in the message. None: nothing, or a question."""
-    found = (_LOW.fullmatch(clause.strip()) for clause in ([] if "?" in text else _CLAUSES.split(_trim(text))))
-    return next((name for m in found if m is not None and (name := _thing(m["thing"]))), None)
+@dataclass(frozen=True, repr=False)
+class Short:
+    """What a parent says is running out. `is_plain`: nothing stands behind it that can turn the sense, as in "Die Äpfel
+    sind alle faul". `rest`: what else the message says, in its own words."""
+
+    name: str
+    is_plain: bool
+    rest: tuple[str, ...]
+
+
+def runs_short(text: str) -> Short | None:
+    """The first thing that is running out, whatever else stands in the message. None: nothing, or a question."""
+    text = _trim(text)
+    ends = [(m.start(), m.end()) for m in _CLAUSES.finditer(text)]
+    spans = list(zip((0, *(end for _, end in ends)), (*(start for start, _ in ends), len(text)), strict=True))
+    found, rest = None, list[tuple[int, int]]()
+    for start, end in [] if "?" in text else spans:
+        clause = text[start:end].strip()
+        low = _LOW.fullmatch(clause)
+        if found is None and low is not None and (name := _thing(low["thing"])) is not None:
+            found = name, low["rest"] is None or low["how"].casefold() == "knapp"
+        elif found is not None and (_LEFT.fullmatch(clause) or _use_per_day(_COUNT_WORD.sub(_as_digits, clause))):
+            pass  # how much of it is left
+        elif clause and rest and rest[-1][1] == spans[spans.index((start, end)) - 1][1]:
+            rest[-1] = rest[-1][0], end  # they stood side by side
+        elif clause:
+            rest.append((start, end))
+    return None if found is None else Short(*found, tuple(text[start:end].strip() for start, end in rest))
 
 
 def does_not_know(answer: str) -> bool:
@@ -2071,6 +2095,12 @@ def _describe_rhythm(rhythm: Rhythm) -> str:
 
 # What Claude may understand that this file answers. `chat.py` takes the owner of every intent from here.
 INTENTS: Final = ("wissen eintragen", "wissen zeigen", "vergessen")
+
+
+def runs_out(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> tuple[str, tuple[str, ...]] | None:
+    """The reply to a supply that is running out, in a message that nobody else has understood, and what else that
+    message says. None: it is about something that is no supply."""
+    return chat_family.runs_out(conn, member_id, text, now, is_told=False)
 
 
 def claim(

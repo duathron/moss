@@ -496,7 +496,8 @@ def test_the_table_of_the_answers(fresh: Callable[[], Home]) -> None:
 def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(briefing, "GOAL", 10_000)  # every line is looked at
+    for goal in ("GOAL", "WEEK_GOAL"):  # every line is looked at
+        monkeypatch.setattr(briefing, goal, 10_000)
     name_both(home)
     begin(home, "02-01", M1, M2)
     mine = dict.fromkeys(AREAS, "other")
@@ -744,7 +745,7 @@ def test_a_full_week_is_one_message_and_leaves_nothing_out_in_silence(home: Home
     home.go("02-07 18:00", "02-07 18:15", "02-07 19:00")
     [week, *others] = [text for text in texts(home) if not text.startswith(DAY)]
     assert week.startswith(WEEK) and [text[: len(FIRST)] for text in others] == [FIRST]
-    assert len(week) <= briefing.GOAL * 1.25  # so many deadlines are more than the goal
+    assert len(week) <= briefing.WEEK_GOAL * 1.25  # so many deadlines are more than the goal
     assert all(f"{number} „" in week for number in (*fixed, *late))  # no deadline is missing
     small = week.count(" „Eine Kleinigkeit") + int(re.findall(r"und (\d+) weitere, alle zeigt: Was steht", week)[0])
     assert small == 20 and week.count("„Idee ") == 3 and "und 2 weitere, alle zeigt: zeig" in week

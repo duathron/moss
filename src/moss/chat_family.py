@@ -1177,14 +1177,29 @@ def _replace(
     return _confirm(conn, member_id, changed, now, answers=True)
 
 
+def runs_out(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_told: bool
+) -> tuple[str, tuple[str, ...]] | None:
+    """As `chat_facts.runs_out`. `is_told`: Claude says that there is something to remember. Without that it has to be a
+    thing that families use up, or one that moss counts already: "der Parkplatz wird knapp"."""
+    from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
+
+    short = chat_facts.runs_short(text)
+    if short is None or _is_somebody(conn, member_id, short.name):
+        return None
+    is_stored = _stock_of(conn, member_id, short.name) is not None
+    if not is_told and not (short.is_plain and (is_stored or chat_over.is_used_up(short.name))):
+        return None
+    return _tell(conn, member_id, chat_facts.short_hint(short.name, is_stored=is_stored), now), short.rest
+
+
 def handle(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str:
     """As `chat_facts.handle`."""
     if wish.intent == "wissen eintragen":
-        if (short := chat_facts.runs_short(text)) is not None:
-            if _is_somebody(conn, member_id, short):
-                return _tell(conn, member_id, chat_facts.how_to_tell(), now)
-            is_stored = _stock_of(conn, member_id, short) is not None
-            return _tell(conn, member_id, chat_facts.short_hint(short, is_stored=is_stored), now)
+        if (short := runs_out(conn, member_id, text, now, is_told=True)) is not None:
+            from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
+
+            return "\n".join(filter(None, (short[0], chat_over.once_more(short[1]))))
         return _tell(conn, member_id, chat_facts.how_to_tell(), now)
     if wish.intent == "wissen zeigen":
         return chat_known.show(conn, member_id, wish.text, now)

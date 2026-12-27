@@ -683,6 +683,12 @@ class _Text:
         lists = _RECEIVERS.finditer(self.kinds)
         return [self.who[i] for m in lists for i in range(*m.span()) if self.kinds[i] in "PU"]
 
+    def is_getting(self) -> bool:
+        """ "Jonas braucht", "bekommt Papa", but not "Jonas backt und wir brauchen"."""
+        words = list(map(self._word, self.starts, [*self.starts[1:], len(self.folded) + 1], strict=True))
+        beside = (words[max(0, i - 1) : i + 2] for i, kind in enumerate(self.kinds) if kind in "PU")
+        return any(_GETS.match(word) for near in beside for word in near)
+
     def is_for_somebody_else(self) -> bool:
         """One present, and behind its receiver no parent and no unknown word: "Jonas holt das Geschenk für Mika"."""
         return re.fullmatch(r"[^GU]*Gw{0,2}FN[^GPU]*", self.kinds) is not None and not self.receivers()
@@ -818,6 +824,33 @@ def gift_beside(text: str, beside: Sequence[str], names: Sequence[Name], others:
     return None
 
 
+PRESENT_DAYS: Final = re.compile(  # days with presents, whoever gets them
+    r"geburtstag|weihnacht|heiligabend|bescherung|nikolaus|christkind|advent|hochzeitstag|jahrestag|kennenlerntag"
+    r"|valentin|muttertag|vatertag|namenstag|jubilaeum"
+)
+_GETS: Final = re.compile(r"brauch|bekomm|krieg|wuensch")
+_TO_THE_DAY: Final = re.compile(rf"\bzu[mr]? (?:\S+ ){{0,3}}?\S*(?:{PRESENT_DAYS.pattern})")
+
+
+def gift_for_the_day(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
+    """`gift_for` for an order that has no word for a present: "Laufschuhe für Jonas zum Geburtstag". The party that
+    both parents plan is none: "Geburtstag von Jonas", "Geburtstag von Mika"."""
+    reader = Reader(names)
+    text = reader.read(*texts)
+    return _named(text, _NOT_CLEAR, reader.parents) if _is_for_the_day(text) else None
+
+
+def _is_for_the_day(text: _Text) -> bool:
+    """Does a parent get something on a day with presents? Not on the day of somebody else."""
+    if not text.parents() or not PRESENT_DAYS.search(text.folded):
+        return False
+    if _DAY_OF_ONE.search(text.folded) and text.is_feast_of_somebody_else():
+        return False
+    if text.receivers() or text.is_getting():
+        return True
+    return "N" not in text.kinds and _TO_THE_DAY.search(text.folded) is not None
+
+
 def is_about_a_present(text: _Text) -> bool:
     return "G" in text.kinds or _SECRET.search(text.folded) is not None
 
@@ -901,8 +934,8 @@ def _whole_gift(
 ) -> tuple[Receivers, Why | None]:
     """Is the whole plan a present, and what says so? If not, its parts are judged one by one.
 
-    Wide on purpose: a private plan stays with the one who wrote, who can share it. `order` has the answers and the
-    title from the calendar too.
+    Wide on purpose: a private plan stays with the one who wrote, who can share it. `order` has the answers too, and at
+    its end the occasion and the title, which can be from the calendar.
     """
     said = (*order, letter)
     with_parent = [text for text in said if text.parents()]
@@ -914,6 +947,10 @@ def _whole_gift(
         receivers, why = _named(with_parent[0], claim, reader.parents), "secret"
     elif about := [text for text in said if text.is_for_a_parent()]:
         receivers, why = _named(about[0], claim, reader.parents), "letter" if about[0] is letter else "order"
+    elif about := [text for text in order[:-2] if _TO_THE_DAY.search(text.folded) and _is_for_the_day(text)]:
+        # "zum Geburtstag": the thing is the plan. In "Weihnachten planen, Erika bekommt …" it is a part, judged alone.
+        # Not a title from the calendar, both know it
+        receivers, why = _named(about[0], claim, reader.parents), "order"
     else:
         return None, None
     # what was written names the receiver, or nobody is named: a wrong number would tell the one who gets the present

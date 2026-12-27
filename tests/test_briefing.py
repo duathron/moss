@@ -290,9 +290,16 @@ def test_w2_the_day_is_never_cut(world: World) -> None:
     assert f"\nund {12 - len(shown)} weitere noch offen, alle zeigt: Was ist offen?\n" in text
 
 
+def test_the_week_has_more_room_than_a_morning(world: World) -> None:
+    for n in range(40):
+        todo(world, f"Eine Kleinigkeit {n} erledigen", "02-24", owner="both")
+    assert 1500 < len(weekly(world, M1, "02-21")) <= 1750
+    assert 1300 < len(daily(world, M1, "02-25")) <= 1500
+
+
 def test_w2_suggestions_go_before_deadlines(world: World) -> None:
     fixed = [todo(world, f"Frist {n}", "02-24", owner="both", due_fixed=True) for n in range(12)]
-    for n in range(20):
+    for n in range(30):
         todo(world, f"Idee {n}", "02-23", owner="both")
     text = weekly(world, M1, "02-21")
     assert "weitere, alle zeigt: Was steht nächste Woche an?" in text and all(f" {n} „" in text for n in fixed)
@@ -333,6 +340,49 @@ def test_the_week_stands_in_the_order_of_its_days(world: World) -> None:
     text = weekly(world, M1, "02-21", rest=ill, appointments=(Appointment(d("02-25"), "Turnen"),))
     assert re.findall(r"^\w\w (\d\d)\.02\.", text, re.M) == ["23", "25", "27"]
     assert "daran denkt bitte selbst: „Zahnarzt Mika“, Do 25.02. 08:15 und 09:00\n" in f"{text}\n"
+
+
+def test_health_of_the_week_stands_once_with_its_note(world: World) -> None:
+    """The line below is for the week after, and for what the calendar of this parent does not list."""
+    dates = (Appointment(d("02-25"), "Zahnarzt Mika", time(8, 15)), Appointment(d("02-25"), "Turnen"))
+    rest = (
+        leftover("Zahnarzt Mika", "02-25", "health"),
+        leftover("Impfung Ben", "02-26", "health"),
+        leftover("Kinderarzt Ben", "03-04", "health"),
+        leftover("Turnen", "02-25", "health", (M2,)),
+    )
+    text = weekly(world, M1, "02-21", rest=rest, appointments=dates)
+    assert text.count("Zahnarzt Mika") == 1
+    assert "Do 25.02. 08:15 „Zahnarzt Mika“ (Gesundheit, nichts vorbereitet)\n" in text
+    assert "Do 25.02. „Turnen“\n" in text  # nobody else learns what only the other one may read
+    assert "Gesundheit, daran denkt bitte selbst: „Impfung Ben“, Fr 26.02., „Kinderarzt Ben“, Do 04.03." in text
+    for n in range(40):
+        todo(world, f"Frist {n}", "02-22", owner="both", due_fixed=True)
+    full = weekly(world, M1, "02-21", rest=rest, appointments=dates)
+    assert "„Zahnarzt Mika“ (Gesundheit" in full and "„Turnen“" not in full  # only the other one is counted
+
+
+def test_what_belongs_to_a_running_plan_is_not_called_unprepared(world: World) -> None:
+    kinds = [("Flohmarkt", "03-04", "running"), ("Straßenfest", "03-04", "unjudged"), ("Ausflug", "04-01", "running")]
+    rest = tuple(leftover(*one) for one in kinds)
+    text = weekly(world, M1, "02-21", rest=rest)
+    assert "Bald, gehört wohl zu einem Vorhaben, das schon läuft: „Flohmarkt“, Do 04.03.\n" in f"{text}\n"
+    assert "Bald, und ich habe nichts vorbereitet: „Straßenfest“, Do 04.03.\n" in text and "Ausflug" not in text
+    assert briefing.later_text(world.conn, M1, rest, d("02-21")) == ""
+    many = tuple(leftover(f"T{n}", "03-04", "running") for n in range(6))
+    assert "„T4“, Do 04.03. und 1 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in weekly(
+        world, M1, "02-21", rest=many
+    )
+    assert "Bald" not in weekly(world, M1, "02-21", rest=(leftover("Kette", "03-04", "running", (M2,)),))
+
+
+def test_the_week_names_a_plan_once(world: World) -> None:
+    steps = tuple(step(f"Schritt {n}", due_on=d(f"02-2{n}"), owner="both") for n in (3, 5))
+    add(world, plan("Fest", steps=steps))
+    fest(world, "Basar", "Kuchen backen", "02-24", owner="both")
+    lines = weekly(world, M1, "02-21").splitlines()
+    found = [line.partition(" „")[2] for line in lines if re.match(r"(?:Di|Mi|Do) ", line)]
+    assert found == ["Schritt 3“ („Fest“), beide", "Kuchen backen“ („Basar“), beide", "Schritt 5“, beide"]
 
 
 def test_the_morning_names_a_plan_once(world: World) -> None:

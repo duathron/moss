@@ -43,7 +43,7 @@ MOST_CHARS: Final = 200  # of a thought
 LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
 
 KEEP_TEXT: Final = (
-    "Soll ich es mir als Gedanken merken? Dann spreche ich es am Sonntag wieder an. Antworte ja oder nein."
+    "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten. Antworte ja oder nein."
 )
 OCCASION_TEXT: Final = "Mit Tag denke ich es durch. Schreib: plane {what} am …"
 OCCASION_ALONE_TEXT: Final = "Mit Tag mache ich ein Vorhaben daraus. Schreib: plane {what} am …"  # without Claude
@@ -313,6 +313,11 @@ def _is_ware(word: str) -> bool:
     return any(typed.endswith(ware) and len(typed) - len(ware) not in (1, 2) for ware in _WARES)
 
 
+def is_used_up(name: str) -> bool:
+    """Is it something that families use up, with a word that moss knows for it?"""
+    return _is_ware(name.split()[-1])
+
+
 def _is_gone(text: str, plain: str, things: Sequence[str]) -> bool:
     """ "ben hat keine windeln mehr", "windeln sind alle", "mikas jacke ist zu klein", "der Drucker ist kaputt". Not
     "die kinder sind alle" and "der raum ist zu klein": only what a family gets anew."""
@@ -377,6 +382,11 @@ def _with_a_time(text: str, now: int) -> Proposal | None:
     return None
 
 
+def once_more(rest: Sequence[str]) -> str:
+    """What else a message says, below a reply that asks nothing."""
+    return _once_more([one for one in rest if not _is_empty(one)], is_asked=False)
+
+
 def _once_more(rest: Sequence[str], *, is_asked: bool = True) -> str:
     text = chat_match.THEN_ONCE_MORE_TEXT if is_asked else chat_match.ONCE_MORE_TEXT
     return text.format(pieces=", ".join(map(quote, rest))) if rest else ""
@@ -434,6 +444,9 @@ def take_up(
     is_free = not confirm.asked_at(conn, member_id, now) and not chat_facts.asked_at(conn, member_id, now)
     may_plan = reason not in ("health", "marker", "empty") and not is_letter and is_free
     names = list(chat_plans._names(conn, member_id).values())
+    # what moss counts, or can count, is no project
+    if may_plan and (short := chat_facts.runs_out(conn, member_id, text, now)) is not None:
+        return Taken("\n".join(filter(None, (short[0], once_more(short[1])))))
     if may_plan and (need := next((one for one in parts if is_need(one, people, names)), None)) is not None:
         rest = [one for one in parts if one != need and not _is_only_a_wish(one, people)]
         proposal = None if chat_plans._REGULAR.search(need) else _with_a_time(need, now)

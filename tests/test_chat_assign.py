@@ -1256,6 +1256,44 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
         assert proposed(h) == [] and "Richtig?" not in said, text
 
 
+def test_a_supply_comes_before_a_project(home: Any) -> None:
+    """Whoever has read the message. What else it says is named."""
+    new, more = "habe ich noch nicht als Vorrat", "Das schreib mir bitte noch einmal allein: „{}“"
+    readers = {
+        "unclear": (UNCLEAR, quoted("neu")),
+        "to remember": (Reading("wissen eintragen", None, None),),
+        "down": (Failed("net"),),
+    }
+    for text, name, rest in (
+        ("windeln sind alle", "Windeln", ""),  # read by the code
+        ("klopapier wird knapp, der Wasserhahn tropft", "Klopapier", "der Wasserhahn tropft"),
+        ("Klopapier wird knapp, ok danke", "Klopapier", ""),
+        ("Klopapier wird knapp und Mika braucht neue Hausschuhe", "Klopapier", "Mika braucht neue Hausschuhe"),
+        ("Mika braucht neue Stifte. Windeln sind alle, noch 2 Stück", "Windeln", "Mika braucht neue Stifte"),
+    ):
+        for reader, script in readers.items():
+            h = home()
+            said = Talk(h, *script).say(text)
+            assert said.startswith(f"„{name}“ {new}") and proposed(h) == [], (reader, text)
+            assert said.endswith(more.format(rest)) if rest else "noch einmal allein" not in said, (reader, text)
+    for text in (
+        *("die Kinder sind alle, ok danke", "Mikas Jacke ist zu klein", "die Kartoffeln sind alle faul"),
+        "der Parkplatz wird knapp",
+    ):
+        assert "Vorrat" not in Talk(home(), UNCLEAR, quoted("neu")).say(text), text
+    for reader, script in readers.items():  # what moss counts already is a supply, whatever it is
+        for is_counted in (True, False):
+            h = home()
+            if is_counted:
+                stock = memory.Stock("Murmeln", 4000, h.now.date(), 200, 5, 3)
+                number = memory.propose(
+                    h.conn, stock, created_by=ANNA, private=False, health=False, now=int(h.now.timestamp())
+                )
+                memory.activate(h.conn, ANNA, number, int(h.now.timestamp()))
+            said = Talk(h, *script).say("Murmeln werden knapp, ok danke")
+            assert ("Wie viel Murmeln ist noch da" in said) is is_counted, reader
+
+
 def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: Any) -> None:
     def seen(h: Any) -> set[str]:
         return {

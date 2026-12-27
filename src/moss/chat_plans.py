@@ -218,14 +218,9 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     return "\n".join([*lines, answers, *_guessed(conn, member_id, found)])
 
 
-# Of a proposal made from a need: both parents see it after the yes of its writer, or it stays private after that too.
-BY_YES: Final = "4"
-STAYS: Final = "5"
-
-
 def _is_guessed(conn: sqlite3.Connection, number: int) -> bool:
     """Has moss itself made this proposal private, and nobody has asked for it since ("0")?"""
-    return memory.marker(conn, f"guessed-{number}") in ("1", BY_YES, STAYS)
+    return memory.marker(conn, f"guessed-{number}") in ("1", memory.BY_YES, memory.STAYS)
 
 
 def _is_unjudged(conn: sqlite3.Connection, number: int) -> bool:
@@ -241,7 +236,7 @@ def _guessed(conn: sqlite3.Connection, member_id: int, found: memory.Entry) -> l
     if _goes_to_both(conn, member_id, found):
         return ["Noch siehst nur du das. Nach deinem Ja seht ihr es beide."]
     why = "Nur für dich, " + ("bis ich nachgedacht habe." if unjudged else "weil es nach einem Geschenk klingt.")
-    if memory.marker(conn, f"guessed-{found.id}") in (BY_YES, STAYS):
+    if memory.marker(conn, f"guessed-{found.id}") in (memory.BY_YES, memory.STAYS):
         why = "Nur für dich, auch nach deinem Ja."
     if found.health:
         return [why]
@@ -2652,6 +2647,7 @@ def _made(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> _
             thinking.gift_for([title], names),
             # each pair once: `gift_beside` looks in both directions
             *(thinking.gift_beside(text, [title], names, own[:i]) for i, text in enumerate(own)),
+            thinking.gift_for_the_day([title, *own], names),
         ],
     )
     health = _is_health(conn, member_id, got.text, target)
@@ -2721,7 +2717,8 @@ def small_plan(conn: sqlite3.Connection, member_id: int, text: str, now: int, *,
             raise _No(f"{quote(title)} gibt es schon genau so. {NOTHING_CHANGED} Ansehen: {_cmd('zeig', there)}")
         number = _keep(conn, member_id, plan, now, private=True, health=False, gift=False)
         if not is_mine:
-            memory.set_marker(conn, f"guessed-{number}", STAYS if stays_private(conn, member_id, message) else BY_YES)
+            then = memory.STAYS if stays_private(conn, member_id, message) else memory.BY_YES
+            memory.set_marker(conn, f"guessed-{number}", then)
         shown = _show_proposal(conn, member_id, number, now)
         if shown is None:
             raise _No(ENTRY_FAILED_TEXT)
@@ -2729,13 +2726,6 @@ def small_plan(conn: sqlite3.Connection, member_id: int, text: str, now: int, *,
     except _No as no:
         said = no.reply
     return _said(member_id, now, said)
-
-
-# Days with presents, whoever gets them.
-_PRESENT_DAYS: Final = re.compile(
-    r"geburtstag|weihnacht|heiligabend|bescherung|nikolaus|christkind|advent|hochzeitstag|jahrestag|kennenlerntag"
-    r"|valentin|muttertag|vatertag|namenstag|jubilaeum"
-)
 
 
 def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str) -> bool:
@@ -2748,7 +2738,11 @@ def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str) -> bool
     except ValueError:  # nobody can say how the parents are called
         return True
     read = thinking.Reader(names).read(*texts)
-    if thinking.is_about_a_present(read) or _PRESENT_DAYS.search(read.folded) or any(map(thinking.is_birthday, texts)):
+    if (
+        thinking.is_about_a_present(read)
+        or thinking.PRESENT_DAYS.search(read.folded)
+        or any(map(thinking.is_birthday, texts))
+    ):
         return True
     mine = _first_name(conn, member_id, member_id)
     return any(not who or any(one.name.split()[0] != mine for one in who) for who in read.parents())
@@ -2758,7 +2752,7 @@ def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry)
     """Do both parents see this proposal after the yes of its writer? What was added since counts too, and an answer to
     a question was only for the writer."""
     plan = found.content
-    if memory.marker(conn, f"guessed-{found.id}") != BY_YES or found.health or not isinstance(plan, Plan):
+    if memory.marker(conn, f"guessed-{found.id}") != memory.BY_YES or found.health or not isinstance(plan, Plan):
         return False
     if found.id in _answers(member_id) or found.id in keep.answers(conn, member_id):
         return False
@@ -2769,7 +2763,7 @@ def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry)
 def _to_both(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> int:
     """The new number of a proposal that both may read from now on."""
     with memory._transaction(conn):
-        if memory.marker(conn, f"guessed-{number}") in (BY_YES, STAYS):
+        if memory.marker(conn, f"guessed-{number}") in (memory.BY_YES, memory.STAYS):
             memory.set_marker(conn, f"guessed-{number}", "1")  # what `memory.share` knows
         return memory.share(conn, member_id, number, now)
 

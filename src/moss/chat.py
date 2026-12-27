@@ -112,12 +112,14 @@ from moss.cli_text import (
     STEP_PAST_TEXT,
     STEP_TEXTS,
     STILL_ASKED_TEXT,
+    TWO_REMINDERS_TEXT,
     UNCLEAR_ALARM_TEXT,
     UNDONE_TEXTS,
     UNKNOWN_TEXT,
     UNSURE_ALARM_TEXT,
     UNSURE_FORGET_TEXT,
     WELCOME_TEXT,
+    WHAT_HOUR_TEXT,
     quote,
 )
 from moss.parse import Proposal, Unclear, snooze
@@ -144,11 +146,6 @@ ALARM_TEXTS: Final = {
     "failed": FAILED_TEXT,
 }
 _BY_MATCH: Final = frozenset({"erledigt", "streichen", "übergeben", "verschieben"})  # intents that name a thing
-WHAT_HOUR_TEXT: Final = "Um wie viel Uhr? Schreib zum Beispiel: um 9"
-TWO_TIMES_TEXT: Final = (
-    "Das sind zwei Erinnerungen, und ich merke mir immer nur eine auf einmal. Schick sie mir bitte einzeln, "
-    "gespeichert habe ich noch nichts."
-)
 NAMED: Final = 60  # so many characters of a message stand in a reply that names it
 _WEEKDAYS: Final = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
@@ -432,7 +429,7 @@ def _two_reminders(text: str, first: Proposal, now: datetime) -> str | None:
     one = _AND_AT.split(first.text)[0].strip(" ,.")
     other = re.sub(r"^(?:an|daran,?)\s+", "", text[found.end() :].strip(" ,.!"), flags=re.IGNORECASE)
     if second is None or not one or not other:
-        return TWO_TIMES_TEXT
+        return TWO_REMINDERS_TEXT
     day = first.at.astimezone(TZ)
     lines = []
     later = second.at.astimezone(TZ).replace(year=day.year, month=day.month, day=day.day)
@@ -440,9 +437,9 @@ def _two_reminders(text: str, first: Proposal, now: datetime) -> str | None:
         line = f"Erinnere mich am {at:%d.%m.%Y} um {at:%H:%M} Uhr an {what}"
         read = brain.by_code(line, now)
         if not isinstance(read, brain.Offer) or (read.proposal.at, read.proposal.text) != (at, what):
-            return TWO_TIMES_TEXT
+            return TWO_REMINDERS_TEXT
         lines.append(line)
-    return "\n".join([TWO_TIMES_TEXT, *lines])
+    return "\n".join([TWO_REMINDERS_TEXT, *lines])
 
 
 def _taken_up(

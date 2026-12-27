@@ -589,6 +589,7 @@ def test_is_command_does_not_depend_on_the_day() -> None:
 
 
 PLACES = {
+    "runs_out",
     "claim",
     "tell_rule",
     "handle",

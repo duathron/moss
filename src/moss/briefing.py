@@ -4,13 +4,13 @@
 - Every text is written for one person, from the list of this person: also a number, a heading or an "und 3 weitere"
   must not tell the other parent that something private exists.
 - What is stored, or comes from a calendar, stands in „…“ and nowhere else.
-- A morning and a week are one message of about `GOAL` characters each, and `daily_text` and `weekly_text` alone decide
-  what stands in them and in which order. What they leave out is counted, with the command that shows it: nothing is cut
-  silently.
+- A morning and a week are one message each, of about `GOAL` and `WEEK_GOAL` characters, and `daily_text` and
+  `weekly_text` alone decide what stands in them and in which order. What they leave out is counted, with the command
+  that shows it: nothing is cut silently.
 """
 
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final, Literal
@@ -23,7 +23,8 @@ from moss.memory import Fact, Rhythm, Stock
 from moss.scheduler import LATE_AFTER_SECONDS, TZ
 from moss.thinking import Connection, Leftover
 
-GOAL: Final = 1500  # characters of a briefing. A deadline goes beyond it, a suggestion does not
+GOAL: Final = 1500  # characters of a morning. A deadline goes beyond it, a suggestion does not
+WEEK_GOAL: Final = 1750  # the same for the week
 LEAST: Final = 1  # suggestions of moss that a block keeps, however long the week is
 LEAST_FIXED: Final = 8  # the same for deadlines and appointments
 MOST_NAMED: Final = 3  # proposals that cannot wait for a week are named up to here, whatever a parent has set
@@ -438,6 +439,7 @@ class _Row:
     plan: int | None = None
     title: str = ""
     is_fixed: bool = True
+    is_kept: bool = False  # never left out: about health, and nothing else names it
 
 
 @dataclass(frozen=True, repr=False)
@@ -448,11 +450,12 @@ class _Block:
     rows: tuple[_Row, ...]
     rest: str = ""
     left: int = 0
-    is_by_day: bool = False  # in the order of its days, also if a plan has several steps
+    # in the order of its days, also if a plan has several steps: then only the first of them names it
+    is_by_day: bool = False
 
     def without_last(self, *, fixed: bool) -> _Block | None:
         """One row less, or None if it has to keep what it has."""
-        places = [n for n, row in enumerate(self.rows) if row.is_fixed == fixed]
+        places = [n for n, row in enumerate(self.rows) if row.is_fixed == fixed and not row.is_kept]
         if not self.rest or len(places) <= (LEAST_FIXED if fixed else LEAST):
             return None
         rows = (*self.rows[: places[-1]], *self.rows[places[-1] + 1 :])
@@ -461,11 +464,12 @@ class _Block:
     def __str__(self) -> str:
         several = {row.plan for row in self.rows if sum(row.plan == one.plan for one in self.rows) > 1} - {None}
         several = set() if self.is_by_day else several
-        lines = [
-            f"{row.day}{row.text}{f' ({row.title})' if row.title else ''}{row.after}"
-            for row in self.rows
-            if row.plan not in several
-        ]
+        lines, told = [], set[int | None]()
+        for row in self.rows:
+            if row.plan not in several:
+                title = "" if not row.title or self.is_by_day and row.plan in told else f" ({row.title})"
+                lines.append(f"{row.day}{row.text}{title}{row.after}")
+                told |= {row.plan} - {None}
         for plan in dict.fromkeys(row.plan for row in self.rows if row.plan in several):
             rows = [row for row in self.rows if row.plan == plan]
             lines += [f"{rows[0].title}:", *(f"{row.day}{row.text}{row.after}" for row in rows)]
@@ -585,6 +589,18 @@ def _proposal_blocks(conn: sqlite3.Connection, member_id: int, items: Sequence[I
     return blocks
 
 
+HEALTH_NOTE: Final = " (Gesundheit, nichts vorbereitet)"
+
+
+def _place(one: Appointment | Leftover) -> tuple[str, date]:
+    """By this an appointment is the same one in the calendar and among what got no plan."""
+    return one.title.casefold(), one.day
+
+
+def _for(member_id: int, rest: Sequence[Leftover]) -> list[Leftover]:
+    return [one for one in rest if one.only_for is None or member_id in one.only_for]
+
+
 def _week_rows(
     conn: sqlite3.Connection,
     member_id: int,
@@ -594,6 +610,7 @@ def _week_rows(
     beside: Beside,
     usually: Usually,
     plans: Plans,
+    ill: Collection[tuple[str, date]],
 ) -> tuple[_Row, ...]:
     rows: list[tuple[date, time, _Row]] = []
     for item in items:
@@ -605,9 +622,9 @@ def _week_rows(
         elif item.block == "week":
             rows.append((on, time.min, _Row(quote(item.text) + usually(item), day)))
     for entry in found:
-        rows.append(
-            (*_by_time(entry), _Row(_clock(entry, today, beside), f"{chat_plans.day_words(entry.day, today)} "))
-        )
+        is_ill = _place(entry) in ill
+        text = _clock(entry, today, beside) + (HEALTH_NOTE if is_ill else "")
+        rows.append((*_by_time(entry), _Row(text, f"{chat_plans.day_words(entry.day, today)} ", is_kept=is_ill)))
     return tuple(row for _, _, row in sorted(rows, key=lambda one: one[:2]))
 
 
@@ -632,8 +649,9 @@ def _monday_lines(
 
 @dataclass(frozen=True, repr=False)
 class _NoPlan:
-    """What got no plan and this person may read, without health. `near` stands in the week, `later` waits for another
-    morning: together they are all of it. `more`: how many of those within `SOON_DAYS` wait too."""
+    """What got no plan and this person may read, without health and what a plan runs for. `near` stands in the week,
+    `later` waits for another morning: together they are all of it. `more`: how many of those
+    within `SOON_DAYS` wait too."""
 
     near: tuple[Leftover, ...]
     later: tuple[Leftover, ...]
@@ -652,7 +670,7 @@ def _first_ones(conn: sqlite3.Connection, member_id: int, found: Sequence[Leftov
 
 
 def _without_plan(conn: sqlite3.Connection, member_id: int, rest: Sequence[Leftover], sunday: date) -> _NoPlan:
-    mine = [one for one in rest if one.reason != "health" and (one.only_for is None or member_id in one.only_for)]
+    mine = [one for one in _for(member_id, rest) if one.reason not in ("health", "running")]
     mine.sort(key=lambda one: one.day)
     this_week = [one for one in mine if one.day.toordinal() <= agenda.week_end(sunday)]
     after = [one for one in mine if one.day.toordinal() > agenda.week_end(sunday)]
@@ -684,6 +702,10 @@ def later_text(conn: sqlite3.Connection, member_id: int, rest: Sequence[Leftover
     return line
 
 
+# Not which one: a plan has its own lines, and nobody has said that the two belong together.
+RUNNING_TEXT: Final = "Bald, gehört wohl zu einem Vorhaben, das schon läuft"
+
+
 def _rest_lines(
     conn: sqlite3.Connection,
     member_id: int,
@@ -694,16 +716,19 @@ def _rest_lines(
 ) -> list[str]:
     """Appointments about health, and what is near and got no plan. What the week lists already is not named again.
     Nobody learns that a title was left out here."""
-    listed = {(one.title.casefold(), one.day) for one in shown}
+    listed = {_place(one) for one in shown}
     found = _without_plan(conn, member_id, rest, sunday)
-    near = [one for one in found.near if (one.title.casefold(), one.day) not in listed]
+    near = [one for one in found.near if _place(one) not in listed]
     until = today + timedelta(days=HEALTH_DAYS)
     ill = [
         one
-        for one in rest
-        if one.reason == "health" and (one.only_for is None or member_id in one.only_for)
+        for one in _for(member_id, rest)
+        if one.reason == "health" and _place(one) not in listed  # there it has its note
         if today <= one.day <= until  # each of them comes again in time
     ]
+    runs = sorted((one for one in _for(member_id, rest) if one.reason == "running"), key=lambda one: one.day)
+    # those after these days come again on a later Sunday, and what the plan needs stands there anyway
+    runs = [one for one in runs if (one.day - sunday).days <= SOON_DAYS and _place(one) not in listed]
     clocks: dict[tuple[str, date], list[str]] = {}
     for entry in appointments(conn, member_id, today, until) if ill else ():
         if entry.at is not None:
@@ -719,6 +744,12 @@ def _rest_lines(
         line = f"Bald, und ich habe nichts vorbereitet: {', '.join(_dated(near, today))}"
         more = f" und {found.more} weitere, alle zeigt: {_IN_WEEKS.format(n=SOON_DAYS // 7)}" if found.more else ""
         lines.append(line + more)
+    if runs:
+        line = f"{RUNNING_TEXT}: {', '.join(_dated(runs[:MAX_TITLES], today))}"
+        more = len(runs) - MAX_TITLES
+        if more > 0:
+            line += f" und {more} weitere, alle zeigt: {_IN_WEEKS.format(n=SOON_DAYS // 7)}"
+        lines.append(line)
     return lines
 
 
@@ -775,7 +806,8 @@ def weekly_text(
         row(i, f"bis {chat_plans.day_words(i.on or today, today)}", chat_plans.wait_text(i.wait, today))
         for i in of("unowned")
     ]
-    week = _week_rows(conn, member_id, items, appointments, today, beside, usually, plans)
+    ill = {_place(one) for one in _for(member_id, rest) if one.reason == "health"}
+    week = _week_rows(conn, member_id, items, appointments, today, beside, usually, plans, ill)
     due = [
         _Block("Überfällig:", tuple(late), "Was ist überfällig?"),
         _Block("Noch offen:", tuple(still), "Was ist offen?"),
@@ -796,7 +828,7 @@ def weekly_text(
     said = _commands(conn, member_id, items)
     answers = f"Antworte mit der Nummer, zum Beispiel: {', '.join(said)}" if said else ""
     around = [head, *filter(None, (unread, *others, answers))]
-    fitted = _fitted(due, GOAL - sum(len(one) + 2 for one in around) - _HINT_ROOM)
+    fitted = _fitted(due, WEEK_GOAL - sum(len(one) + 2 for one in around) - _HINT_ROOM)
     if not fitted and not unread and others == ([GAP_TEXTS[gap]] if gap is not None else []):
         head += ": Es steht nichts an."
     if cut := next(

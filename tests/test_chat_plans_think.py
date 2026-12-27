@@ -183,6 +183,24 @@ def test_a_present_for_the_other_parent_becomes_private(say: Chat, claude: Fake)
     assert "Ring holen" not in texts and any(stored(say.conn, n, M1).private for n in mine)
 
 
+@pytest.mark.parametrize(
+    ("text", "is_private"),
+    [
+        ("plane Laufschuhe für Papa zum Geburtstag am 20.2.", True),
+        ("plane Laufschuhe für Mika zum Geburtstag am 20.2.", False),
+        ("plane Geburtstag von Papa am 20.2.", False),
+    ],
+)
+def test_something_for_the_day_of_a_parent_is_a_present_whatever_claude_says(
+    say: Chat, claude: Fake, text: str, is_private: bool
+) -> None:
+    claude.answers.append(answer(titel="Laufschuhe", anlass="Geburtstag", fragen=[]))
+    reply = say(text)
+    [number] = open_plans(say.conn)
+    assert (open_plans(say.conn, M2) == []) is is_private
+    assert (f"gemeinsam {number}" in reply) is is_private
+
+
 PRESENTS = ("Ich schenke Papa ein Fahrrad", "Das Geschenk für Papa ist ein Fahrrad", "Wir schenken ihm ein Fahrrad")
 
 

@@ -401,6 +401,7 @@ SAID: list[Row] = [
     ("Geschenke besorgen! Ein Zettel für Erika liegt da.", HERS, HERS, HERS),
     ("Konzertkarten für Erika", FREE, FREE, FREE),  # wrong: residual S5
     ("Weihnachten mit Konzertkarten für Erika", FREE, FREE, FREE),  # wrong: residual S5
+    ("Konzertkarten für Erika zu Weihnachten", HERS, HERS, HERS),
     ("Erika darf davon nichts mitkriegen: Konzertkarten", HERS, HERS, HERS),
     ("Erikas Geschenk besorgen", FREE, FREE, FREE),  # wrong: no "für"; the step itself stays private
     ("Geschenke besorgen\n\nEine Kette für Erika", HERS, HERS, HERS),

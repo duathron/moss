@@ -451,7 +451,7 @@ def nothing(live: Live) -> None:
 def test_s1_what_is_not_shared_any_more_goes_nowhere(
     live: Live, dates: Callable[..., None], change: Callable[[Live], None], before: str
 ) -> None:
-    dates(*FOUR[1:], ("Kinderarzt", "02-12"))
+    dates(*FOUR[1:], ("Kinderarzt", "02-16"))
     live.w.conn.execute("INSERT INTO calendar (id, source_id, read_at) VALUES (2, 'calendar-2', ?)", (JUST_READ,))
     live.w.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (2, '2027-03-01', 'Straßenfest')")
     claude = Claude(live, None, "answer")  # the first plan fails, so its title waits for the briefing

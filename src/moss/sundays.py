@@ -342,6 +342,25 @@ def _begin_again(conn: sqlite3.Connection, member_id: int, now: int) -> Reply:
     return Reply(AGAIN_TEXT)
 
 
+def what_was_missing(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    """As long as it is kept, the newest answer first. Only for its writer."""
+    rows = conn.execute(
+        "SELECT answer FROM settling_question WHERE member_id = ? AND topic = 'missing' AND answer IS NOT NULL "
+        "ORDER BY sunday",
+        (member_id,),
+    )
+    return [answer for (answer,) in rows]
+
+
+def is_only_for_the_writer(typed: str, reply: str, was: Before, *, by_code: bool) -> bool:
+    """Is this message or its answer about what was missing, or is it the overview? Then the protocol leaves it out.
+    While moss asks what was missing every message may be the answer; later one that no code has understood."""
+    if was.topic == "missing" or missed(typed) is not None or NOT_SENT_TEXT in reply:
+        return True
+    is_clear = by_code and settling.AGAIN_TEXT.format(question="") not in reply
+    return (was.stays_here and not is_clear) or _OVERVIEW.fullmatch(" ".join(chat_plans._words(typed))) is not None
+
+
 def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int, was: Before) -> str | None:
     """`settling.not_understood`, but whatever no code knows is the answer to "Was hat dir gefehlt?"."""
     if was.topic is None and not was.stays_here:
@@ -525,12 +544,7 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         f"Neue Vorschläge ausführlich: {full}. Ändern: Vorschläge: {'mehr' if amount == 1 else 'weniger'}",
         f"{_LEAD_IS[lead]}. Ändern: Vorlauf: {'früher' if lead < 0 else 'später'}",
     ]
-    missing = conn.execute(
-        "SELECT answer FROM settling_question WHERE member_id = ? AND topic = 'missing' AND answer IS NOT NULL "
-        "ORDER BY sunday",
-        (member_id,),
-    ).fetchone()
-    if missing is not None:
+    if missing := what_was_missing(conn, member_id):
         lines.append(f"Gefehlt hat dir: {quote(missing[0])}. Ändern: Gefehlt: …")
     return "\n".join([*lines, "", "Alle Fragen noch einmal: Einspielen neu"])
 

@@ -174,6 +174,8 @@ _NO_OPINION: Final = _set("egal weiss nicht ich keine ahnung mir ist es das")
 _LATER: Final = _set("spaeter nachher morgen")
 _AROUND_LATER: Final = chat_plans._PARTICLES | _set("frag frage fragen kannst du mich noch einmal wieder erst dann")
 _NOTHING: Final = frozenset({"nichts", "gerade nichts", "nix", "nein", "keine", "nichts besonderes"})
+# A "ja" or "nein" is an answer to one of these: not while moss asks for another yes
+ASK_YES_OR_NO: Final[frozenset[Topic]] = frozenset(("family", "head", "counts"))
 _ASKING: Final = frozenset(("question", "choice", "time", "plan", "facts"))
 
 
@@ -669,6 +671,11 @@ def _take_counts(conn: sqlite3.Connection, member_id: int, is_yes: bool, now: in
 
 def _again(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> str:
     return AGAIN_TEXT.format(question=_text(conn, member_id, topic, now))
+
+
+def comes_back(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> str | None:
+    """The question once more, below something that has come in between and is over."""
+    return still_open(conn, member_id, now, before(conn, member_id, now, knew))
 
 
 def still_open(conn: sqlite3.Connection, member_id: int, now: int, was: Before) -> str | None:

@@ -424,6 +424,7 @@ COMMANDS = {
     "Was weißt du?": "Noch nicht bestätigt: 1 „Sommerfest“",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
+    "Protokoll an": "Dein Protokoll ist an.",
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
     "Beim nächsten Schwimmen: Badekappe einpacken": "Gemerkt, nur für dich: ",
     "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
@@ -463,7 +464,7 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Erinnern: \n"
         "Danach: , oder  (nach 30 Minuten noch einmal)\n"
         "Merken: . Für immer: \n"
-        "Wissen: , , \n"
+        "Wissen: , , . Missverstanden: \n"
         "Alles loswerden: \n"
         "Nächstes Mal: \n"
         "Voller Tag: . Verreist: \n"

@@ -57,6 +57,7 @@ LATE_MORNING: Final = time(8)  # after it moss says what a late briefing means
 Topic = Literal[
     *("family", "head", "time", "counts"),
     *("school", "birthdays", "shopping", "household", "animals", "dates"),
+    *("amount", "lead", "missing"),
 ]
 Who = Literal["me", "other", "both", "turns"]
 _FIRST_DAY: Final[tuple[Topic, ...]] = ("family", "head", "time", "counts")
@@ -113,9 +114,20 @@ _NOTED: Final[dict[Who, str]] = {
     "both": "ihr beide",
     "turns": "mal so, mal so",
 }
+# The questions of the first Sunday, see `sundays`
+SUNDAY_TEXTS: Final[dict[Topic, str]] = {
+    "amount": f"Waren dir meine Vorschläge zu viel oder zu wenig? Antworte: zu viel, zu wenig oder passt. {_SKIP}",
+    "lead": f"Kommen meine Schritte zu früh oder zu spät? Antworte: zu früh, zu spät oder passt. {_SKIP}",
+    # the promise is about the command, so it holds whenever it is read (`sundays.missed`)
+    "missing": "Was hat dir gefehlt? Schreib es so: Gefehlt: … Was nach „Gefehlt:“ steht, liest nur du, auch Claude "
+    f"nicht. Von selbst ändere ich daran nichts. {_SKIP}",
+}
 AGAIN_TEXT: Final = "Meine Frage ist noch offen: {question}"
 SKIPPED_TEXT: Final = "Gut, das lasse ich aus."
 LATER_TEXT: Final = "Gut, ich frage morgens noch einmal."
+NEXT_SUNDAY_TEXT: Final = "Gut, ich frage nächsten Sonntag noch einmal."
+NOT_AGAIN_TEXT: Final = "Gut, dann frage ich nicht noch einmal."
+LATER_IS_NO_LEAD_TEXT: Final = " Wolltest du sagen, dass ich mich später melden soll? Dann schreib: Vorlauf: später"
 NOTHING_DUE_TEXT: Final = "Guten Morgen. Bei mir steht heute nichts an."
 
 _MARKS: Final = ("settling-passed", "settling-later", "settling-head")
@@ -160,8 +172,10 @@ _WHO: Final[dict[str, Who]] = {
 }
 _NO_OPINION: Final = _set("egal weiss nicht ich keine ahnung mir ist es das")
 _LATER: Final = _set("spaeter nachher morgen")
-_AROUND_LATER: Final = chat_plans._PARTICLES | _set("frag frage mich noch einmal wieder erst dann")
+_AROUND_LATER: Final = chat_plans._PARTICLES | _set("frag frage fragen kannst du mich noch einmal wieder erst dann")
 _NOTHING: Final = frozenset({"nichts", "gerade nichts", "nix", "nein", "keine", "nichts besonderes"})
+# A "ja" or "nein" is an answer to one of these: not while moss asks for another yes
+ASK_YES_OR_NO: Final[frozenset[Topic]] = frozenset(("family", "head", "counts"))
 _ASKING: Final = frozenset(("question", "choice", "time", "plan", "facts"))
 
 
@@ -187,6 +201,23 @@ def day_of(conn: sqlite3.Connection, member_id: int, today: date) -> int | None:
     return number if 1 <= number <= DAYS else None
 
 
+def sunday_of(today: date) -> date:
+    """The Sunday a weekly briefing of this day is about, also if it is caught up later."""
+    return today - timedelta(days=today.isoweekday() % 7)
+
+
+def sunday_number(conn: sqlite3.Connection, member_id: int, today: date) -> int | None:
+    """1 for the first Sunday from the fourth day of this parent on, 2 for the one after it, and so on. None before."""
+    first = first_day(conn, member_id)
+    number = 0 if first is None else (sunday_of(today) - first - timedelta(days=3)).days // 7 + 1
+    return number if number > 0 else None
+
+
+def is_first_sunday(conn: sqlite3.Connection, member_id: int, today: date) -> bool:
+    """Is this the Sunday, or the morning after it, on which the first of the three questions went out?"""
+    return memory.marker(conn, f"settling-sunday-{member_id}") == sunday_of(today).isoformat()
+
+
 def _day(at: int) -> date:
     return datetime.fromtimestamp(at, TZ).date()
 
@@ -198,8 +229,10 @@ def _day_start(at: int) -> int:
 def forget_times(conn: sqlite3.Connection, now: int) -> None:
     """After the 14 days only the day is left of when a parent has written, agreed and was asked."""
     for (member_id,) in conn.execute("SELECT member_id FROM settling").fetchall():
-        first = first_day(conn, member_id)
-        if first is None or (_day(now) - first).days < DAYS:
+        first, key = first_day(conn, member_id), f"settling-missing-{member_id}"
+        if memory.marker(conn, key) is not None and not _guards(conn, member_id, now):
+            memory.clear_marker(conn, key)
+        if first is None or (_day(now) - first).days < DAYS or _current(conn, member_id, now) is not None:
             continue
         for table, column in (("settling", "begun_at"), ("settling", "agreed_at"), ("settling_question", "asked_at")):
             rows = conn.execute(
@@ -229,8 +262,8 @@ class _Asked:
 
 
 def _asked(conn: sqlite3.Connection, member_id: int) -> dict[Topic, _Asked]:
-    rows = conn.execute(
-        "SELECT topic, asked_at, tries, state FROM settling_question WHERE member_id = ? AND sunday = 0 "
+    rows = conn.execute(  # the second Sunday has only an answer of before `Einspielen neu`
+        "SELECT topic, asked_at, tries, state FROM settling_question WHERE member_id = ? AND sunday < 2 "
         "ORDER BY asked_at",
         (member_id,),
     )
@@ -247,11 +280,20 @@ def _current(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | No
     """The question that an answer of now can mean. The one rule for all of them: it is the last thing moss has asked or
     has sent by itself (`passed`), as far as the writer could know. The next morning briefing ends it too."""
     asked = _last_open(conn, member_id)
-    if asked is None or day_of(conn, member_id, _day(now)) is None or (knew is not None and not knew.text(asked.at)):
+    if asked is None or not _is_in_time(conn, member_id, asked, now) or (knew is not None and not knew.text(asked.at)):
         return None
     since = memory.marker(conn, f"settling-passed-{member_id}")
     is_passed = since is not None and (knew is None or knew.text(int(since)))
     return None if is_passed or memory.marker(conn, f"settling-later-{member_id}") is not None else asked
+
+
+def _is_in_time(conn: sqlite3.Connection, member_id: int, asked: _Asked, now: int) -> bool:
+    """The second Sunday can lie behind the 14 days, where no briefing has to come: so its question ends by the clock,
+    in the morning after it."""
+    if asked.topic not in SUNDAY_TEXTS:
+        return day_of(conn, member_id, _day(now)) is not None
+    after = _day(asked.at) + timedelta(days=1)
+    return datetime.fromtimestamp(now, TZ) < datetime.combine(after, scheduler.morning_on(conn, member_id, after), TZ)
 
 
 def passed(conn: sqlite3.Connection, member_id: int, now: int) -> None:
@@ -286,12 +328,28 @@ _ASKS_BACK: Final = re.compile(
 
 def _put(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> None:
     conn.execute(
-        "INSERT INTO settling_question (member_id, topic, asked_at, tries, state) VALUES (?, ?, ?, 1, 'open') "
+        "INSERT INTO settling_question (member_id, topic, sunday, asked_at, tries, state) "
+        "VALUES (?, ?, ?, ?, 1, 'open') "
         "ON CONFLICT (member_id, topic, sunday) DO UPDATE SET asked_at = excluded.asked_at, tries = tries + 1",
-        (member_id, topic, now),
+        (member_id, topic, topic in SUNDAY_TEXTS, now),
     )
     memory.clear_marker(conn, f"settling-passed-{member_id}")
     memory.clear_marker(conn, f"settling-later-{member_id}")
+    if topic in SUNDAY_TEXTS and memory.marker(conn, f"settling-sunday-{member_id}") is None:
+        memory.set_marker(conn, f"settling-sunday-{member_id}", sunday_of(_day(now)).isoformat())
+    if topic == "missing":  # who answers it on Monday, or after something else, means it too
+        after = datetime.combine(_day(now) + timedelta(days=2), time(), TZ)
+        guard(conn, member_id, int(after.timestamp()))
+
+
+def guard(conn: sqlite3.Connection, member_id: int, until: int) -> None:
+    """Until then no message goes to Claude that may be about what was missing, whatever came in between."""
+    memory.set_marker(conn, f"settling-missing-{member_id}", str(until))
+
+
+def _guards(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    until = memory.marker(conn, f"settling-missing-{member_id}")
+    return until is not None and now < int(until) <= now + 2 * 86400 + 3600  # not from a clock that ran ahead
 
 
 def _settle(
@@ -300,18 +358,24 @@ def _settle(
     topic: Topic,
     now: int,
     state: Literal["answered", "skipped"] = "answered",
-    answer: Who | None = None,
+    answer: str | None = None,
 ) -> None:
     """Also for what a parent did before moss has asked for it."""
     conn.execute(
-        "INSERT INTO settling_question (member_id, topic, asked_at, tries, state, answer) VALUES (?, ?, ?, 1, ?, ?) "
+        "INSERT INTO settling_question (member_id, topic, sunday, asked_at, tries, state, answer) "
+        "VALUES (?, ?, ?, ?, 1, ?, ?) "
         "ON CONFLICT (member_id, topic, sunday) DO UPDATE SET state = excluded.state, answer = excluded.answer",
-        (member_id, topic, now, state, answer),
+        (member_id, topic, topic in SUNDAY_TEXTS, now, state, answer),
     )
 
 
 def _postpone(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> str:
-    """The parent has asked for it, so it costs no try. It comes first on the next morning with a question."""
+    """The parent has asked for it, so it costs no try. It comes first on the next morning with a question. One of the
+    first Sunday comes on the second one, and never after that."""
+    if topic in SUNDAY_TEXTS:
+        memory.set_marker(conn, f"settling-later-{member_id}", str(now))
+        said = NEXT_SUNDAY_TEXT if is_first_sunday(conn, member_id, _day(now)) else NOT_AGAIN_TEXT
+        return said + (LATER_IS_NO_LEAD_TEXT if topic == "lead" else "")
     conn.execute(
         "UPDATE settling_question SET tries = 1 WHERE member_id = ? AND topic = ? AND sunday = 0", (member_id, topic)
     )
@@ -351,6 +415,8 @@ def _other_name(conn: sqlite3.Connection, member_id: int, unnamed: str = "der an
 def _text(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> str:
     if topic in _AREAS:
         return AREA_TEXT.format(area=_AREAS[topic], other=_other_name(conn, member_id))
+    if topic in SUNDAY_TEXTS:
+        return SUNDAY_TEXTS[topic]
     morning = scheduler.morning_on(conn, member_id, _day(now) + timedelta(days=1))
     texts = {"family": FAMILY_TEXT, "head": HEAD_TEXT, "time": TIME_TEXT.format(time=f"{morning:%H:%M}")}
     return texts.get(topic, COUNTS_TEXT)
@@ -374,13 +440,14 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int, *, is
     day = day_of(conn, member_id, today)
     if day is None or not 1 < day <= LAST_ASKING or today.isoweekday() == 7:
         return None
-    if is_asked or _is_something_open(conn, member_id, now):
+    if is_asked or _is_something_open(conn, member_id, now) or _is_sunday_owed(conn, member_id, today):
         return None
-    asked, last = _asked(conn, member_id), _last_open(conn, member_id)
+    asked = {topic: one for topic, one in _asked(conn, member_id).items() if topic not in SUNDAY_TEXTS}
+    last = _last_open(conn, member_id)
     once = [topic for topic, one in asked.items() if one.state == "open" and one.tries < MOST]
     is_later = last is not None and memory.marker(conn, f"settling-later-{member_id}") is not None
     order: list[Topic] = [
-        *([last.topic] if last is not None and is_later else []),
+        *([last.topic] if last is not None and last.topic in asked and is_later else []),
         *(topic for topic in _FIRST_DAY if topic not in asked),
         *(topic for topic in once if topic == "time"),  # until it is answered every briefing may come at a wrong time
         *(topic for topic in _AREAS if topic not in asked),
@@ -391,6 +458,15 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int, *, is
         return None
     line = Line(_text(conn, member_id, topic, now))
     return Part(None, (line,), sends=True, sent=lambda shown: _put(conn, member_id, topic, now))
+
+
+def _is_sunday_owed(conn: sqlite3.Connection, member_id: int, today: date) -> bool:
+    """Is the weekly briefing caught up this evening? Then its question is the one of the day."""
+    last = memory.marker(conn, f"weekly-{member_id}")
+    evening = datetime.combine(today, scheduler.EVENING, TZ)
+    return sunday_number(conn, member_id, today) in (1, 2) and scheduler.briefing_due(
+        "weekly", evening, None if last is None else date.fromisoformat(last)
+    )
 
 
 def _is_something_open(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
@@ -418,10 +494,16 @@ class Before:
     is_in_round: bool = False  # the questions about the family
     thoughts: tuple[str, ...] = ()  # "Soll ich das Neue festhalten?"
     empties_head: bool = False  # what nobody understands may be a thought: it must not go to Claude
+    has_missed: bool = False  # the same for what was missing, see `guard`
 
     @property
     def has_thoughts(self) -> bool:
         return bool(self.thoughts)
+
+    @property
+    def stays_here(self) -> bool:
+        """Whatever the message is: it does not go to Claude."""
+        return self.empties_head or self.has_missed or self.topic == "missing"
 
 
 @dataclass(frozen=True)
@@ -438,10 +520,10 @@ def before(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None
     head = memory.marker(conn, f"settling-head-{member_id}")
     has_just = head is not None and 0 <= now - int(head) <= confirm.TTL_SECONDS
     is_in_round = asking is not None and asking.mode == "round"
-    return Before(topic, is_in_round, thoughts, topic == "head" or has_just)
+    return Before(topic, is_in_round, thoughts, topic == "head" or has_just, _guards(conn, member_id, now))
 
 
-def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> Reply | None:
+def take(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Before) -> Reply | None:
     """The reply to a short answer to the open question, and to the commands that change a setting at any time. None:
     the message is something else, or it is for something else that moss has asked."""
     if was.topic is None and not _may_be_a_command(typed):
@@ -499,7 +581,8 @@ def _command(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> 
     if named is not None and (who := _who(conn, member_id, named["who"])) is not None:
         asked, area = _asked(conn, member_id), chat_plans.key(named["area"])
         for topic, words in _AREAS.items():
-            if topic in asked and area in chat_plans._words(words) and area not in _AROUND_WHO | {"eure"}:
+            may_be_said = topic in asked or _is_there(conn, member_id, topic)  # the overview names those not asked too
+            if may_be_said and area in chat_plans._words(words) and area not in _AROUND_WHO | {"eure"}:
                 return _take_who(conn, member_id, topic, who, now)
     return None
 
@@ -588,6 +671,11 @@ def _take_counts(conn: sqlite3.Connection, member_id: int, is_yes: bool, now: in
 
 def _again(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> str:
     return AGAIN_TEXT.format(question=_text(conn, member_id, topic, now))
+
+
+def comes_back(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> str | None:
+    """The question once more, below something that has come in between and is over."""
+    return still_open(conn, member_id, now, before(conn, member_id, now, knew))
 
 
 def still_open(conn: sqlite3.Connection, member_id: int, now: int, was: Before) -> str | None:

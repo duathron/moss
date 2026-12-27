@@ -18,9 +18,24 @@ from confirm_world import M1, M2, World, put_row
 from llm_world import ScriptedClaude
 from memory_world import person, plan, step
 from test_agenda import add, at, d
-from test_settling import Home
+from test_settling import Claude, Home
+from test_sundays import ask as ask_only
+from test_sundays import begin
 
-from moss import admin, backup, cli_text, confirm, keep, late, memory, protocol, protocol_file, receipt
+from moss import (
+    admin,
+    backup,
+    cli_text,
+    confirm,
+    keep,
+    late,
+    memory,
+    protocol,
+    protocol_file,
+    receipt,
+    settling,
+    sundays,
+)
 from moss.brain import Reading
 from moss.claude import Failed
 from moss.memory import Gathered
@@ -86,7 +101,7 @@ def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) 
         "Uhrzeit",
         "Antwort",
         "7 Tage",
-        "Gesundheit, Privates und Geschenke",
+        "Gesundheit, Privates, Geschenke für einen von euch und was dir gefehlt hat",
         "technisch lesen",
         "Umschriebene Gesundheit und Geschenke",
     ):
@@ -445,7 +460,7 @@ def test_an_answer_with_the_number_and_a_later_mean_the_report(on: Desk) -> None
     assert ask("später") == protocol.NO_YES_OR_NO_TEXT and on.conn.execute("SELECT * FROM receipt").fetchall() == []
     assert ask("nein {n}") == protocol.NOT_REPORTED_TEXT
     assert ask("ja {n}") == protocol.REPORTED_TEXT.format(n="N")
-    assert ask("ja {other}") == cli_text.NOT_OPEN_TEXT
+    assert ask("ja {other}") == f"{protocol.PASSED_TEXT}\n{cli_text.NOT_OPEN_TEXT}"
 
 
 def test_the_offer_to_keep_a_thought_comes_back(on: Desk) -> None:
@@ -516,7 +531,7 @@ def test_the_file_after_a_wrong_clock_a_wrong_value_and_a_wrong_hand(on: Desk) -
 def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
     def entry(text: str, reply: str, is_unread: bool = False) -> tuple[Any, ...]:
         was = protocol.before(on.conn, M1, on.now)
-        protocol.note(on.conn, M1, on.now, was, protocol.Heard(text, reply, "code", False, is_unread, False))
+        protocol.note(on.conn, M1, on.now, was, protocol.Heard(text, reply, "code", False, is_unread, False, False))
         return on.notes()[-1]
 
     listed, counted, asked = "Kuchen\nSalat\nLampions\nBecher", "Zu 3 Vorhaben steht etwas da.", "Wo ist der Schimmel?"
@@ -529,3 +544,95 @@ def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
     word = memory.Word("Neopren", source_entry=secret)
     assert memory.propose(on.conn, word, created_by=M1, private=True, health=False, now=on.now) is not None
     assert entry("Das Neopren", "Nichts.") == LEFT_OUT
+    # what was answered about a private plan, and what is stored as health
+    assert "Anfänger" in entry("Anfänger", "Nichts.")[2] and "Sandalen" in entry("Die Sandalen", "Nichts.")[2]
+    said = (("Welche Stufe?", "Anfänger"),)
+    assert memory.keep_answers(on.conn, M1, secret, said, on.now)
+    health = plan("Sandalen abholen")
+    assert memory.propose(on.conn, health, created_by=M1, private=False, health=True, now=on.now) is not None
+    assert entry("Anfänger", "Nichts.") == entry("Die Sandalen", "Nichts.") == LEFT_OUT
+    # a message about health: the next one can be about the same without a word for it
+    assert "Zwieback" in entry("Zwieback kaufen", "Nichts.")[2]
+    entry("Mika hat Fieber, Zwieback kaufen", "Nichts.")
+    assert entry("Zwieback kaufen", "Nichts.") == LEFT_OUT
+
+
+def test_the_report_and_a_question_of_the_first_weeks(on: Desk) -> None:
+    """Every answer belongs to its question, and what was open before stays open."""
+    begin(on, "02-01")
+    on.say("Was ist am Samstag?")
+
+    def still(topic: settling.Topic) -> str:
+        return settling.AGAIN_TEXT.format(question=settling._text(on.conn, M1, topic, on.now))
+
+    def shown(topic: settling.Topic, *said: str) -> list[str]:
+        on.now += 3600
+        ask_only(on, topic)
+        assert "Samstag" in on.say("Protokoll") and "Soll ich Nummer 1 melden?" in on.say("melden 1")
+        return [on.say(one) for one in said]
+
+    assert shown("amount", "nein", "zu viel")[0] == f"{protocol.NOT_REPORTED_TEXT}\n{still('amount')}"
+    assert on.states()["amount"][1:] == ["answered", "less"]
+    later, again = shown("lead", "später", "später")
+    assert later == f"{protocol.NO_YES_OR_NO_TEXT}\n{still('lead')}" and again.startswith(settling.NEXT_SUNDAY_TEXT)
+    passed, yes = shown("amount", "passt", "ja")
+    assert passed.startswith(f"{protocol.PASSED_TEXT}\nGut. Ab dem nächsten Wochenbriefing") and "gemeldet" not in yes
+    assert shown("missing", "passt")[0].startswith(f"{protocol.PASSED_TEXT}\n{sundays.NOTHING_MISSING_TEXT}")
+    overview, right = shown("lead", "Einspielen", "passt")
+    assert overview.startswith(f"{protocol.PASSED_TEXT}\nSo habe ich euch verstanden")
+    assert right.startswith("Gut, neue Schritte") and on.states()["lead"][1:] == ["answered", "right"]
+    # a yes to the report is none to the counting, also a second one and one that comes too late
+    on.now += 3600
+    on.conn.execute("DELETE FROM settling")
+    begin(on, "02-01")
+    on.conn.execute("DELETE FROM settling_question WHERE topic = 'counts'")
+    settling._put(on.conn, M1, "counts", on.now)
+    assert settling.before(on.conn, M1, on.now).topic == "counts"
+    on.say("melden 1")
+    on.now += 700
+    on.say("ja")
+    on.say("melden 1")
+    assert on.say("ja 1") == protocol.REPORTED_TEXT.format(n=1)
+    on.say("ja")
+    assert on.conn.execute("SELECT * FROM settling WHERE agreed_at IS NOT NULL").fetchall() == []
+
+
+def test_what_was_missing_is_only_for_its_writer(on: Desk) -> None:
+    door = Claude()
+
+    def is_out(text: str) -> bool:
+        """Alone, not only because the message before it was left out."""
+        protocol._left_out.clear()
+        on.say(text, claude=door)
+        return on.notes()[-1] == LEFT_OUT
+
+    begin(on, "02-01")
+    # of the overview the filter would stop the present in "Geburtstage und Geschenke" anyway
+    assert sundays.is_only_for_the_writer("Einspielen", "Kita: beide", settling.Before(), by_code=True)
+    ask_only(on, "amount")
+    for text in ("Einspielen", "Bitte zeig mir Einspielen", f"Gefehlt: {'Laterne ' * 80}", "Gefhelt: nichts"):
+        assert is_out(text), text
+    assert is_out("Die Vorschläge zu Drachen waren unnötig")  # moss asks for the amount once more
+    assert settling.AGAIN_TEXT.format(question="") in on.say("Die Vorschläge zu Drachen waren unnötig")
+    ask_only(on, "missing")
+    assert is_out("Was ist mit den Gummistiefeln?") and is_out("Hinweise auf den Elternabend")
+    # right after it: what the code understands is something else, everything else may belong to it
+    assert not is_out("Erinnere mich morgen um 9 an das Paket") and not is_out("nein") and is_out("hm, na ja")
+    assert is_out("Ein Flohmarkt in der Turnhalle") and door.calls == []
+    assert on.say("Gefehlt: ein Regenschirm") and on.noted("Ein Flohmarkt in der Turnhalle", claude=door) == LEFT_OUT
+    # it is private as long as it is kept, and for a day after it
+    on.say("Gefehlt: Hinweise auf den Wandertag")
+    on.now += 2 * DAY
+    for thing in ("Regenschirm", "Wandertag"):
+        assert (on.noted(f"Erinnere mich morgen um 9 an den {thing}") == LEFT_OUT) == (thing == "Wandertag")
+    for word in ("Laterne", "Drachen", "Gummistiefel", "Elternabend", "Flohmarkt", "Wandertag"):
+        assert word not in on.bytes, word
+
+
+def test_a_short_answer_of_the_sunday_may_stand_in_it(on: Desk) -> None:
+    begin(on, "02-01")
+    appointment(on, "Vorschlag Briefing Vermieter")  # words of the fixed sentences
+    for topic, text in (("amount", "zu viel"), ("amount", "passt"), ("lead", "zu früh")):
+        ask_only(on, topic)
+        by, _, message, reply = on.noted(text)
+        assert (by, message) == ("code", text) and "UNBEKANNT" not in reply, reply

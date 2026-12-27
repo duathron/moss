@@ -280,11 +280,12 @@ type that block on the Pi, its paths are those of the Mac. Says `tauschen` that 
 but a part of it still lies there: start nothing, and ask.
 
 **`meldungen`.** Each parent can write `Protokoll an`. moss then notes their messages and the beginning of its answers for
-7 days, with names replaced and without anything it recognises as health, private or a present for one of you. With
-`melden` a parent sees one entry, says `ja`, and only then it stands in `meldungen`, for eight weeks and without their
-name. `Protokoll aus` deletes all of it. The protocol is in no backup and never leaves the Pi by itself. Whoever has `sudo`
-could also read what was not reported: please do not. If you ever begin with a new database, delete `moss.db.protokoll`
-beside it too: it knows the parents only by their number, and another one could have that number then.
+7 days, with names replaced and without anything it recognises as health, private or a present for one of you, and
+without what a parent has missed in moss (`Gefehlt: …`) and the overview (`Einspielen`). With `melden` a parent sees one
+entry, says `ja`, and only then it stands in `meldungen`, for eight weeks and without their name. `Protokoll aus` deletes
+all of it. The protocol is in no backup and never leaves the Pi by itself. Whoever has `sudo` could also read what was
+not reported: please do not. If you ever begin with a new database, delete `moss.db.protokoll` beside it too: it knows
+the parents only by their number, and another one could have that number then.
 
 **`stand` is good** when bridge and chat are `active`, no line says `FEHLER`, `NICHT`, `AUS` or `FÄLLIG`, and the watch has
 `nichts zu tun`.

@@ -6,12 +6,12 @@ Nothing here saves anything new: only `confirm.answer` does, and only for a yes 
 No log line carries a text, an address or an id.
 
 Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, a simple answer to the
-question after a doctor, if nothing else waits; `settling.answer`, the same for a question of the first two weeks; the
+question after a doctor, if nothing else waits; `sundays.answer`, the same for a question of the first two weeks; the
 answer to a choice; `erledigt` while something is asked, which lets no question go; the yes or no; `protocol.claim`;
 `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped `Kopf leeren`; `more.first`;
-`chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `settling.not_understood`; `brain.understand`,
+`chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `sundays.not_understood`; `brain.understand`,
 and for another intent its owner. If nobody claims a message, it is as if they were not asked. Below the answer stands
-the next question of the first day (`settling.go_on`).
+the next question of the first day (`sundays.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -51,6 +51,7 @@ from moss import (
     receipt,
     settling,
     state,
+    sundays,
     visits,
 )
 from moss import more as parts
@@ -514,11 +515,11 @@ def _new_text(
             if known is None:
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
             if known is None and command is None:
-                known = settling.not_understood(conn, member_id, text, now_ts, turn.was)
+                known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
         if known is not None:
             return known, None, True
-    # what is on their mind does not go to Claude, whatever the message looks like
-    engine = None if turn.was.empties_head else engine
+    # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
+    engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 
@@ -661,7 +662,8 @@ def _write_down(
     if was is None or turn.reply is None or turn.is_protocol:
         return None
     asked = _has_asked(conn, member_id, now, turn)
-    heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head)
+    is_kept = sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
+    heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept)
     protocol.note(conn, member_id, now, was, heard)
     return None
 
@@ -675,7 +677,18 @@ def _protocol_text(conn: sqlite3.Connection, member_id: int, about: protocol.Rep
     if again is None:
         return about.text
     turn.said = receipt.LastText("question", now, about="?")
+    _safely(conn, member_id, partial(settling.passed, conn, member_id, now), None)
     return f"{about.text}\n{again}"
+
+
+def _after_report(conn: sqlite3.Connection, member_id: int, about: protocol.Reply, now: int, turn: _Turn) -> str:
+    """The answer to the yes or no about a report, and below it what was open before: a thought, or the question of the
+    first weeks."""
+    text = _protocol_text(conn, member_id, about, now, turn)
+    if turn.said is not about.said:
+        return text
+    question = _safely(conn, member_id, partial(settling.comes_back, conn, member_id, now, turn.knew), None)
+    return text if question is None else f"{text}\n{question}"
 
 
 def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> bool:
@@ -710,9 +723,14 @@ def respond(
     now_ts = int(now.timestamp())
     was_offered = receipt.has_offered_to_keep(member_id)
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
-        is_later = snooze(one_form(msg.text), now) is not None
-        if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew, is_later=is_later)) is not None:
-            return [Outbound(msg.sender, _protocol_text(conn, member_id, about, now_ts, turn))]
+        has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
+        said = confirm.read_answer(msg.text)
+        # "passt" can be the answer to a question of the first weeks that is still open: then only a "ja" reports
+        is_unsure = has_asked and said is not None and said.yes and not said.is_plain
+        if has_asked and not (is_unsure and settling.before(conn, member_id, now_ts, knew).topic is not None):
+            is_later = snooze(one_form(msg.text), now) is not None
+            if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew, is_later=is_later)) is not None:
+                return [Outbound(msg.sender, _after_report(conn, member_id, about, now_ts, turn))]
         if (
             knew is not None
             and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None
@@ -727,7 +745,7 @@ def respond(
         end = state.paused_until(conn, member_id, now_ts)
         visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
-        settled = settling.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
+        settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
         if settled is not None:
             done = settled.text
             if settled.way_out is not None:
@@ -780,10 +798,17 @@ def respond(
         if not is_own and settling.asks_back(f"{core}\n{more or ''}"):
             turn.asks |= now_ts not in chat_facts.asked_at(conn, member_id, now_ts)  # not a question about the family
         asks = settled is None and not is_help_text and _asks(conn, member_id, now_ts, turn, f"{core}\n{more or ''}")
-        if asks:
+        is_report = False
+        if turn.is_protocol and turn.said is not None:  # not what stands in an entry that it shows
+            is_report = turn.said.about == "report"
+            asks = is_report or turn.said.kind == "question"
+        # beside the question about a report another one stays open, unless a yes could mean both
+        if asks and not (is_report and turn.was.topic not in settling.ASK_YES_OR_NO):
             _safely(conn, member_id, partial(settling.passed, conn, member_id, now_ts), None)
-        go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
+        go_on = partial(sundays.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
+        if has_asked and not turn.is_protocol:
+            reply = f"{protocol.PASSED_TEXT}\n{reply}"
         turn.reply = reply
         return [Outbound(msg.sender, reply)]

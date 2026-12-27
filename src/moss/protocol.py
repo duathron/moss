@@ -44,6 +44,7 @@ from moss import (
     receipt,
     settling,
     store,
+    sundays,
     thinking,
 )
 from moss.cli_text import CLAUDE_NOTICE, HELP_TEXT, quote
@@ -63,8 +64,8 @@ _SHORT: Final = 110  # characters of each text in it
 
 ON_TEXT: Final = (
     "Dein Protokoll ist an. Ich notiere jede Nachricht von dir mit Uhrzeit, ob ich sie verstanden habe und den Anfang "
-    "meiner Antwort, 7 Tage lang. Namen ersetze ich. Gesundheit, Privates und Geschenke für einen von euch lasse ich "
-    "aus.\n"
+    "meiner Antwort, 7 Tage lang. Namen ersetze ich. Gesundheit, Privates, Geschenke für einen von euch und was dir "
+    "gefehlt hat lasse ich aus.\n"
     "Wer den Pi verwaltet, kann es technisch lesen. Umschriebene Gesundheit und Geschenke erkennt der "
     "Filter nicht immer.\n"
     "Ansehen: Protokoll. Falsch verstanden: melden. Ausschalten und sofort löschen: Protokoll aus"
@@ -92,6 +93,7 @@ QUESTION_TEXT: Final = (
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
 NOT_REPORTED_TEXT: Final = "Gut, ich melde nichts."
+PASSED_TEXT: Final = "Gemeldet habe ich nichts."  # above the answer to a message about something else
 NO_YES_OR_NO_TEXT: Final = "Das war kein ja oder nein, also habe ich nichts gemeldet."
 ONCE_MORE_TEXT: Final = "Noch offen: Soll ich mir {thoughts} als Gedanken merken? Antworte ja oder nein."
 
@@ -197,6 +199,17 @@ _SPOKEN: Final = (
     settling.COUNTS_TEXT,
     settling.SKIPPED_TEXT,
     settling.LATER_TEXT,
+    settling.NEXT_SUNDAY_TEXT,
+    settling.NOT_AGAIN_TEXT,
+    settling.LATER_IS_NO_LEAD_TEXT,
+    settling.AREA_TEXT,
+    settling.SUNDAY_TEXTS,
+    *(sundays.AMOUNT_TEXT.format(amount=one, back=b) for one in sundays._IN_FULL.values() for b in ("mehr", "weniger")),
+    sundays.AMOUNT_ENDS,
+    *(sundays.LEAD_TEXT.format(lead=one, back=b) for one in sundays._LEAD.values() for b in ("früher", "später")),
+    sundays.ONE_BY_ONE_TEXT,
+    sundays.AGAIN_TEXT,
+    PASSED_TEXT,
 )
 _SHOWN: Final = {HELP_TEXT: "(die Hilfe)", CLAUDE_NOTICE: ""}  # too long for an entry
 _SENTENCES: Final = re.compile(r"\n|(?<=[^\W\d][.?!])\s+")  # not behind the number in "am 5. Juli"
@@ -217,7 +230,7 @@ def _fixed() -> re.Pattern[str]:
     quotes: that is never of moss, whatever stands in it."""
     texts = [text.strip() for text in _texts_in(_SPOKEN)]
     found = {one.strip() for text in texts for one in (text, *_SENTENCES.split(text)) if "{" not in one}
-    whole = {one for one in found if one.endswith("?") or (one.endswith((".", "!")) and " " in one)}
+    whole = {one for one in found if one.endswith("?") or ((one.endswith((".", "!")) or ": " in one) and " " in one)}
     listed = "|".join(map(re.escape, sorted(whole, key=len, reverse=True)))
     return re.compile(rf"„[^“]*“|(?<!\S)(?P<fixed>{listed})(?!\S)")
 
@@ -295,6 +308,7 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
                         kept |= {step.text for step in content.steps}
                         kept |= {text for one in said.get(entry.id, ()) for text in (one.question or "", one.text)}
     kept |= {word.word for word in words if word.source_entry in alone}
+    kept |= {*sundays.what_was_missing(conn, member_id)}
     kept |= {one.text for one in keep.thoughts(conn, member_id) if one.is_own and not one.is_shared}
     days = (today - _BESIDE).isoformat(), (today + _BESIDE).isoformat()
     alone_in = {*store.appointments(conn, member_id, *days)} - {*store.shared_appointments(conn, *days)}
@@ -371,7 +385,8 @@ def _recent(member_id: int, now: int) -> list[str]:
 @dataclass(frozen=True, repr=False)
 class Heard:
     """One message and what moss made of it. `by` None: it had crossed a text of moss and was not taken up. `is_unread`:
-    nobody has understood it, and the only thought in the answer is the offer to keep it as one."""
+    nobody has understood it, and the only thought in the answer is the offer to keep it as one. `is_for_writer`: see
+    `sundays.is_only_for_the_writer`."""
 
     text: str = field(repr=False)
     reply: str = field(repr=False)
@@ -379,6 +394,7 @@ class Heard:
     asked: bool
     is_unread: bool
     empties_head: bool
+    is_for_writer: bool
 
 
 def _begins_with(text: str, words: Iterable[str]) -> bool:
@@ -396,6 +412,9 @@ def _filtered(
     conn: sqlite3.Connection, member_id: int, now: int, heard: Heard, was: Private, after: Private
 ) -> tuple[str, str] | None:
     """The message and the answer as they may stand in the file. None: it is left out."""
+    if heard.is_for_writer:
+        _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
+        return None
     if heard.empties_head or was.kept != after.kept or len(heard.text) > brain.MAX_INPUT_CHARS:
         return None
     pieces = _parted(heard.reply)

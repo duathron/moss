@@ -537,8 +537,9 @@ def test_l1_l13_a_private_entry_changes_nothing_for_the_other_parent(world: Worl
     propose(world, checkup, private=True)
     assert lists(world, M2) == before
     mine = weekly(world, M1, "02-07")
-    assert texts(mine, "new") == ["Geheim drei", "Geheim eins", "Geheim zwei"]
-    assert texts(mine, "more") == [f"Idee {n}" for n in range(5)]
+    # "Geheim drei" is due before the next Sunday and takes no place
+    assert texts(mine, "new") == ["Geheim drei", "Geheim eins", "Geheim zwei", "Idee 0"]
+    assert texts(mine, "more") == [f"Idee {n}" for n in range(1, 5)]
     assert texts(mine, "again") == ["Geheim Chat"]
     theirs = weekly(world, M2, "02-07")
     assert (texts(theirs, "new"), texts(theirs, "more")) == (["Idee 0", "Idee 1", "Idee 2"], ["Idee 3", "Idee 4"])
@@ -974,7 +975,7 @@ MAY_IMPORT = {
 }
 MAY_IMPORT |= {"moss.keep", "moss.memory", "moss.scheduler", "moss.store"}
 MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
-MAY_READ = {"waits", "stock_states", "done_on"}  # of `keep`
+MAY_READ = {"waits", "stock_states", "done_on", "most_new"}  # of `keep`
 
 
 def source_problems(source: str) -> list[str]:
@@ -1412,7 +1413,8 @@ def test_m4_each_group_has_its_own_limit_and_everything_gets_its_turn(world: Wor
 
 
 def test_m4_from_the_chat_first_what_is_due_until_the_next_weekly_briefing(world: World) -> None:
-    propose(world, rhythm("Tonne"))
+    for n in range(3):
+        propose(world, rhythm(f"Tonne {n}"))
     for title, target, end in (
         ("in 8 Tagen", "02-15", None),
         ("in 7 Tagen", "02-14", None),
@@ -1423,7 +1425,7 @@ def test_m4_from_the_chat_first_what_is_due_until_the_next_weekly_briefing(world
     for day in ("02-07", "02-08"):  # on the Sunday, and caught up on Monday, when "morgen" is "läuft" as well
         found = weekly(world, M2, day)
         assert (sorted(texts(found, "new")), texts(found, "more")) == (
-            ["in 7 Tagen", "läuft", "morgen"],
-            ["Tonne", "in 8 Tagen"],
+            ["Tonne 0", "Tonne 1", "Tonne 2", "in 7 Tagen", "läuft", "morgen"],
+            ["in 8 Tagen"],
         )
-    assert texts(weekly(world, M2, "02-07"), "new") == ["läuft", "morgen", "in 7 Tagen"]
+    assert texts(weekly(world, M2, "02-07"), "new")[:3] == ["läuft", "morgen", "in 7 Tagen"]

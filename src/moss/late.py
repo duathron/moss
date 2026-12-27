@@ -32,7 +32,7 @@ LOOK_FIRST: Final = (
 # mark that the file must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
 _BESIDE: Final = re.compile(
     r"""\S+ \S+ "(?:audit(?:_drop)?"|pilot_count"|"""
-    r"""app_meta" VALUES\('(?:(?:last|owed|settling-(?:passed|head))-|scrub_due'))"""
+    r"""app_meta" VALUES\('(?:(?:last|owed|settling-(?:passed|head|missing|sunday))-|scrub_due'))"""
 )
 
 

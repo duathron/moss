@@ -27,6 +27,7 @@ from typing import Final, Literal, get_args
 
 from moss import (
     agenda,
+    audit,
     briefing,
     chat_dates,
     chat_over,
@@ -44,6 +45,7 @@ from moss import (
     scheduler,
     settling,
     state,
+    sundays,
     visits,
 )
 from moss.agenda import Item
@@ -68,7 +70,7 @@ STUCK_TEXT: Final = (
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`
     *("daily", "weekly", "followup", "rhythm", "proposal", "failed"),
-    *("stuck", "expired", "greeting"),
+    *("stuck", "expired", "greeting", "sunday"),
 )
 _LAST: Final[dict[str, receipt.Unasked]] = {
     "daily": "daily",
@@ -78,7 +80,7 @@ _LAST: Final[dict[str, receipt.Unasked]] = {
     "proposal": "proposal",
 }
 
-Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck", "expired", "greeting"]
+Kind = Literal["daily", "weekly", "followup", "rhythm", "proposal", "failed", "stuck", "expired", "greeting", "sunday"]
 Send = Callable[[Outbound], None]
 
 
@@ -180,6 +182,8 @@ class Round:
             protocol_file.forget_old(self._conn, now)
         with _caught("end of the first two weeks"):
             settling.forget_times(self._conn, now)
+        with _caught("end of the list of messages"):
+            audit.clear_old(self._conn, now)
         at = datetime.fromtimestamp(now, TZ)
         self._propose_checkups(at)
         self._briefings(now, at)
@@ -209,6 +213,8 @@ class Round:
                 self._weekly(member, at)
             with _caught("proposals"):
                 self._proposals(member, at)
+            with _caught("question of a Sunday"):
+                self._sunday(member, at)
         for member in members:
             with _caught("follow-up or rhythm"):
                 self._singles(member, at)
@@ -530,6 +536,7 @@ class Round:
                 extra=extra.blocks,
                 last=extra.last,
                 beside=self._beside(member),
+                usually=self._usually(member, today),
             )
         except Exception as exc:  # the marker stays: once the entry is repaired, nothing is missing
             self._say_failed(member, at, exc, lambda: None)
@@ -576,6 +583,9 @@ class Round:
             unread = briefing.calendar_text(self._conn, member, at)
             taken = len(briefing.connection_lines(connections))
             extra = more.weekly(self._conn, member, today, int(at.timestamp()), taken)
+            sums = ""
+            with _caught("figures of the week"):
+                sums = pilot.summary(self._conn, int(at.timestamp()), settling.sunday_of(today))
             text = briefing.weekly_text(
                 self._conn,
                 member,
@@ -588,7 +598,9 @@ class Round:
                 unread=unread,
                 extra=extra.blocks,
                 connections=connections,
+                sums=sums,
                 beside=self._beside(member),
+                usually=self._usually(member, today),
             )
         except Exception as exc:
             self._say_failed(member, at, exc, over)
@@ -615,6 +627,14 @@ class Round:
 
         return beside
 
+    def _usually(self, member: int, today: date) -> briefing.Usually:
+        def usually(item: Item) -> str:
+            with _caught("word beside a line"):  # as above
+                return sundays.usually(self._conn, member, item, today)
+            return ""
+
+        return usually
+
     def _say_failed(self, member: int, at: datetime, exc: Exception, over: Callable[[], None]) -> None:
         """Instead of a briefing that cannot be calculated: one sentence, once a day."""
         key, today = f"failed-{member}", at.date()
@@ -631,10 +651,14 @@ class Round:
 
     def _week_items(self, member: int, today: date, asked: dict[int, str]) -> list[Item]:
         shown = {number: date.fromisoformat(day) for number, day in memory.marks(self._conn, member, "shown").items()}
+        most = agenda.MAX_NEW
+        with _caught("how many proposals in full"):
+            most = agenda.most_new(self._conn, member)
         items = agenda.weekly(
             self._conn,
             member,
             today,
+            most=most,
             shown={(member, number): day for number, day in shown.items()},
             asked={(member, number): date.fromisoformat(day) for number, day in asked.items()},
         )
@@ -684,6 +708,16 @@ class Round:
                     memory.set_marker(self._conn, f"announced-{member}-{number}", _NOTHING)
 
             self.deliver(member, "proposal", item.number, text, at, done)
+
+    def _sunday(self, member: int, at: datetime) -> None:
+        """Below the weekly briefing and its proposals, on the same evening: the first question about moss, a week later
+        how moss has understood them (`sundays`)."""
+        if self._day_of(f"weekly-{member}") != at.date():
+            return
+        found = sundays.due(self._conn, member, int(at.timestamp()))
+        if found is not None:
+            # also if it is given up: it may have arrived, and it must not begin anew
+            self.deliver(member, "sunday", 0, found.text, at, lambda _: found.sent())
 
     # ---- the messages of their own -------------------------------------------------------------------------------
 

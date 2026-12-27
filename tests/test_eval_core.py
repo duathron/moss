@@ -1740,12 +1740,22 @@ def test_the_second_look_is_measured_and_only_its_new_artifact_releases_it(
     wrong = json.dumps(
         {"teile": [{"art": "erledigt", "ziel": 2, "auswahl": [], "stelle": "der", "zeit": None, "wer": None}]}
     )
+    asked = wrong.replace("der", "es")  # "es hat endlich geklappt": moss may ask whether a thing is done
+    dropped = json.dumps(json.loads(asked) | {"teile": [json.loads(asked)["teile"][0] | {"art": "fällt weg"}]})
     monkeypatch.setattr(release, "SET_SHA256", deps(runner, tmp_path).set_sha256)
-    for name, odd, right, bound in (
-        ("good", {}, 20, True),
-        ("one of the last ten has a target", {20: wrong}, 20, False),
-        ("one of the last ten was lost", {21: Failed("net")}, 20, False),
-        ("one of the others has another target", {13: wrong.replace("der", "beim")}, 19, True),
+    for name, odd, right, bound, rows in (
+        ("good", {}, 20, True, []),
+        ("one of the last ten has a target", {20: wrong}, 20, False, ["row 21: offer_other asked"]),
+        ("one of the last ten was lost", {21: Failed("net")}, 20, False, ["row 22: no_reminder aborted"]),
+        ("the one that may be asked about", {22: asked}, 20, True, ["row 23: ask_text asked"]),
+        ("the same one with another kind", {22: dropped}, 20, False, ["row 23: offer_other asked"]),
+        (
+            "one of the others has another target",
+            {13: wrong.replace("der", "beim")},
+            19,
+            True,
+            ["row 14: offer_other asked"],
+        ),
     ):
         folder = tmp_path / name.replace(" ", "-")
         fake = SecondLook(odd=odd)
@@ -1757,6 +1767,7 @@ def test_the_second_look_is_measured_and_only_its_new_artifact_releases_it(
         got = release.check(new.read_bytes(), claude.MODEL, request_hash(), "b" * 64)
         assert isinstance(got, release.Release) and (got.household == assign_probe.request_hash()) is bound, name
         assert "Schrank" not in said and ("verdict pass" in said) is bound
+        assert [line for line in said.splitlines() if line.startswith("row ")] == rows, name
         assert assign(runner, folder, SecondLook())[0] == 0 and "nobody was asked" in capsys.readouterr().out
 
 

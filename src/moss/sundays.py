@@ -357,8 +357,8 @@ def is_only_for_the_writer(typed: str, reply: str, was: Before, *, by_code: bool
     While moss asks what was missing every message may be the answer; later one that no code has understood."""
     if was.topic == "missing" or missed(typed) is not None or NOT_SENT_TEXT in reply:
         return True
-    is_known = by_code and settling.AGAIN_TEXT.format(question="") not in reply
-    return (was.stays_here and not is_known) or _OVERVIEW.fullmatch(" ".join(chat_plans._words(typed))) is not None
+    is_clear = by_code and settling.AGAIN_TEXT.format(question="") not in reply
+    return (was.stays_here and not is_clear) or _OVERVIEW.fullmatch(" ".join(chat_plans._words(typed))) is not None
 
 
 def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int, was: Before) -> str | None:

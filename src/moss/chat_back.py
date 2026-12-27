@@ -26,7 +26,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
     """None: this is not about taking back."""
     changed = keep.changed_at(conn, member_id, now)
     if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
-        noted = chat_plans.answered_at(member_id)
+        noted = chat_plans.answered_at(conn, member_id)
         if changed is None:
             if noted is not None:
                 return None

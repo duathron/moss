@@ -121,11 +121,13 @@ class Wait:
 
 @dataclass(frozen=True, repr=False)
 class Answer:
-    """`question` is None if nobody knows which one it belongs to."""
+    """`question` is None if nobody knows which one it belongs to. `is_own`: only its writer reads it, although both
+    read the plan."""
 
     question: str | None
     text: str
     day: date
+    is_own: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -539,15 +541,17 @@ def wait_asked(conn: sqlite3.Connection, member_id: int, steps: Iterable[int], d
 
 
 def answers(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[Answer, ...]]:
-    """Plan -> its answers, the oldest first. Only plans this person may see."""
+    """Plan -> its answers, the oldest first. Only plans this person may see, and no answer that is only for the other
+    parent."""
     rows = conn.execute(
-        "SELECT a.entry_id, a.question, a.answer, a.day FROM plan_answer a JOIN entry e ON e.id = a.entry_id "
-        "WHERE e.private = 0 OR e.created_by = ? ORDER BY a.id",
-        (viewer,),
+        "SELECT a.entry_id, a.question, a.answer, a.day, a.only_member IS NOT NULL FROM plan_answer a "
+        "JOIN entry e ON e.id = a.entry_id WHERE (e.private = 0 OR e.created_by = :viewer) "
+        "AND (a.only_member IS NULL OR a.only_member = :viewer) ORDER BY a.id",
+        {"viewer": viewer},
     )
     found: dict[int, tuple[Answer, ...]] = {}
-    for plan, question, text, day in rows:
-        found[plan] = (*found.get(plan, ()), Answer(question, text, date.fromisoformat(day)))
+    for plan, question, text, day, is_own in rows:
+        found[plan] = (*found.get(plan, ()), Answer(question, text, date.fromisoformat(day), bool(is_own)))
     return found
 
 

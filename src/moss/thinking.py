@@ -1555,7 +1555,7 @@ class Result:
     `kept` has the deadlines that Claude wanted to replace by something else. They stay in the plan, and
     the parents should hear of it.
 
-    `not_kept`: the answers are not stored beside the plan, because both read it. Only for the one who wrote them.
+    `is_kept_alone`: the answers stand beside a plan of both, but only the one who wrote them reads them there.
     """
 
     cause: Cause | None = None
@@ -1572,7 +1572,7 @@ class Result:
     settled: int = 0
     moved: tuple[tuple[Step, date], ...] = ()
     kept: tuple[Step, ...] = ()
-    not_kept: bool = False
+    is_kept_alone: bool = False
 
 
 def _today(now: int) -> date:
@@ -2864,6 +2864,7 @@ def refine(
     asked_by: int,
     now: int,
     announce: Announce = None,
+    is_harmless: bool = False,
 ) -> Result:
     """Think a plan through again, with the answers of a parent or without any. One call.
 
@@ -2874,6 +2875,9 @@ def refine(
 
     A proposal that is private only until Claude has judged it is thought through like a shared one. It becomes one,
     unless it is about a present.
+
+    `is_harmless`: neither a new word nor a day in the answers is a reason to keep them from the other parent. It counts
+    only if Claude has nothing new and says too that it is about no present for a parent.
 
     If it worked, the answers are stored beside the plan (`_keep_answers`). Of all requests only a draft has them again.
     """
@@ -2985,10 +2989,12 @@ def refine(
     thought: Thought | None
     words = sheet.new_words(sent)
     is_silent = not raw["schritte"] and not raw["fragen"]
-    if is_silent:  # nobody has said whether a day or a word is about a present, so only the writer hears of them
+    if is_silent:  # Claude has not said whether a day or a word is about a present, so only the writer hears of them
         planned = {day for one in whole for day in (one.target_on, one.end_on, *(step.due_on for step in one.steps))}
         missing = tuple(sorted(day for day in named if day > today and day not in planned))
-        thought = _unchanged(plan, settled, missing, bool(missing or words))
+        claims = {raw[_GIFT_FIELD], raw["warum_jetzt"][_GIFT_FIELD]}
+        is_clear = is_harmless and claims <= {_NO_PRESENT, _SOMEBODY_ELSE}
+        thought = _unchanged(plan, settled, missing, bool(missing or words) and not is_clear)
     else:
         may_move = running is None and is_shown
         days = _with_known_days(raw, plan.target_on, may_move, old_days, lambda n: sheet.means(sent, n), named, today)
@@ -3216,18 +3222,17 @@ def _keep_answers(
 
     In what both read only if both may know it. Else beside a private plan of the writer: the running one, one that
     this run has made, or the one that was asked. Never beside a private plan of the other parent. If there is none,
-    the result says so.
+    they stand beside the plan of both for the writer alone, and the result says so.
     """
     own = [number for member, number in result.private if member == writer]
+    shared = running.original.id if running else result.number or asked.id
     if is_private:
         places = [running.original.id] if running and running.original.private else [asked.id, *own]
-    elif is_for_both:
-        places = [running.original.id if running else result.number or asked.id]
     else:
-        places = own
+        places = [shared] if is_for_both else own
     if not said or any(memory.keep_answers(conn, writer, place, said, now) for place in places):
         return result
-    return replace(result, not_kept=True)
+    return replace(result, is_kept_alone=memory.keep_answers(conn, writer, shared, said, now, alone=True))
 
 
 def open_questions(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, today: date) -> tuple[tuple[str, str], ...]:

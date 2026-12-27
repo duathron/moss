@@ -316,7 +316,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         ("der wasserhahn im bad tropft", (), False),
     ):
         said = hears(h := party(*more), text)
-        assert (where in said) is is_asked and chat_plans._answers(ANNA) == {}, (text, said)
+        assert (where in said) is is_asked and chat_plans._answers(h.conn, ANNA) == {}, (text, said)
         if is_asked:
             assert "Notiert für „Feier von Mika“" in Talk(h).say("ja"), text
 
@@ -336,17 +336,19 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
                              "Antworte zum Beispiel 1 oder keins.") and changed == [], said  # fmt: skip
         said = t.say(answer)
         if noted == "which":
-            assert said == chat_plans.WHICH_ONE_TEXT and chat_plans._answers(ANNA) == {}, (answer, said)
+            assert said == chat_plans.WHICH_ONE_TEXT and chat_plans._answers(h.conn, ANNA) == {}, (answer, said)
             said, noted = t.say("2"), "„Kitafest“"
         if noted is None:
-            assert "Gut, dann nicht." in said and chat_plans._answers(ANNA) == {}, (answer, said)
+            assert "Gut, dann nicht." in said and chat_plans._answers(h.conn, ANNA) == {}, (answer, said)
         else:
-            assert said.startswith(f"Notiert für {noted}: „{news[:30]}") and len(chat_plans._answers(ANNA)) == 1, said
+            assert (
+                said.startswith(f"Notiert für {noted}: „{news[:30]}") and len(chat_plans._answers(h.conn, ANNA)) == 1
+            ), said
     t = Talk(feasts("Kitafest"), UNCLEAR, new)  # only the very next message answers it
     assert "Wozu" in t.say(news) and t.say("danke") and "Notiert" not in t.say("1")
     four = ("Kitafest", "Grillparty", "Omas Geburtstag")
     assert "4 „Omas Geburtstag“" in hears(feasts(*four), news)
-    assert "Wozu" not in hears(h := feasts(*four, "Taufe"), news) and chat_plans._answers(ANNA) == {}
+    assert "Wozu" not in hears(h := feasts(*four, "Taufe"), news) and chat_plans._answers(h.conn, ANNA) == {}
     # what may be a surprise is not among them
     assert where in hears(feasts("Party zum 40."), news)
     (h := party(hidden=True)).put(other)  # no feast that both read: then the others

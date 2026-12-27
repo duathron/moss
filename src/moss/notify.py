@@ -708,7 +708,7 @@ class Round:
                 notes: tuple[int, str] | None = notes,
             ) -> None:
                 if counts and notes is not None:
-                    chat_plans.ask_about_notes(member, notes[0], now)
+                    chat_plans.ask_about_notes(self._conn, member, notes[0], now)
                 for n, item in enumerate(items):  # one message, so only its first line counts
                     first = counts and n == 0
                     memory.claim_notice(self._conn, member, kind, item.number, today, counts=first, now=now)

@@ -4,6 +4,7 @@ about answers, about steps that wait and about dates that have moved. Every answ
 import sqlite3
 import time
 from datetime import date, datetime, timedelta
+from datetime import time as clock_time
 from pathlib import Path
 from typing import Any
 
@@ -14,14 +15,16 @@ from test_chat_plans_think import Chat, Fake, content, open_plans, started, stor
 from test_chat_plans_think import claude as claude  # fixtures
 from test_chat_plans_think import conn as conn
 from test_chat_plans_think import say as say
+from test_notify import OFF
 from thinking_store import answer, family_store, link, tag
 from thinking_world import question
 from thinking_world import step as new_step
 
 from moss import __main__ as main
-from moss import chat_forms, chat_plans, keep, memory, store
+from moss import chat_forms, chat_plans, keep, memory, protocol, store
 from moss.keep import Moved
 from moss.memory import SHARED
+from moss.notify import Round
 from moss.scheduler import TZ
 
 TODAY = date(2027, 1, 15)
@@ -151,8 +154,10 @@ def test_a_silent_claude_and_an_unknown_word_keep_the_answer_out_of_a_shared_pla
     number = running(say.conn, questions=("Wer geht mit?", "Wer kocht?"))
     say(f"antwort {number}: Eine Swarovskikette")
     reply = finish(say, claude, schritte=[])
-    assert reply.endswith("Deine Antwort habe ich nicht aufgehoben, weil ihr das beide lest.")
-    assert keep.answers(say.conn, M1) == {} and "Swarovski" not in say(f"zeig {number}", me=M2)
+    assert reply.endswith(chat_plans.KEPT_ALONE) and "Dazu gesagt: Eine Swarovskikette (nur für dich)" in say(
+        f"zeig {number}"
+    )
+    assert keep.answers(say.conn, M2) == {} and "Swarovski" not in say(f"zeig {number}", me=M2)
     say(f"antwort {number}: Zu dritt")
     assert "nicht aufgehoben" not in finish(say, claude, schritte=[])
     assert "Dazu gesagt: Zu dritt" in say(f"zeig {number}", me=M2)
@@ -611,7 +616,7 @@ def test_what_is_nearly_a_command_is_no_answer_to_a_plan(say: Chat, claude: Fake
         assert "wartet auf …, bis …" in say(text), text
     for text in NEARLY_NEXT:
         assert "Doppelpunkt" in say(text), text
-    assert chat_plans._answers(M1) == {} and len(claude.sent) == 1
+    assert chat_plans._answers(say.conn, M1) == {} and len(claude.sent) == 1
 
 
 def test_what_only_sounds_like_a_command_is_answered_as_before(say: Chat, claude: Fake) -> None:
@@ -631,3 +636,159 @@ def test_a_very_long_message_costs_no_time_and_no_call(say: Chat, claude: Fake, 
     assert form is None or form.is_nearly
     say(text[:10_000])
     assert claude.sent == [] or not text.startswith("37")
+
+
+# ---- part W9-10: what is noted stays ---------------------------------------------------------------------------------
+
+
+def restarted(say: Chat) -> Chat:
+    """A new connection to the same file, and nothing left in memory."""
+    path = Path(say.conn.execute("PRAGMA database_list").fetchone()[2])
+    say.conn.close()
+    chat_plans._states.clear()
+    chat_plans._newer.clear()
+    return Chat(store.open_store(path))
+
+
+def evening(conn: sqlite3.Connection, days: int = 0) -> dict[int, str]:
+    sent: list[Any] = []
+    at = datetime.combine(TODAY + timedelta(days), clock_time(18, 5), TZ)
+    Round(conn, "cli", None, sent.append, chat_plans.end_talk, OFF).run(int(at.timestamp()))
+    return {{"local": M1, "other": M2}[out.recipient.id]: out.text for out in sent if "Heute noch" in out.text}
+
+
+def notes_in_file(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT count(*) FROM plan_note").fetchone()[0])
+
+
+def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude: Fake) -> None:
+    number = started(say, claude)
+    other = active(say.conn, plan("Zeltlager"))
+    say(f"antwort {other}: Zwirbelbrot", me=M2)
+    seen = [f"zeig {number}", "zeig", KNOWN, "Was ist mit der Turnhalle?", f"Vergiss {number}", "nein"]
+    before = [say(text, me=M2) for text in seen]
+    for text in (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9"):
+        assert "Notiert" in say(text)
+    say = restarted(say)
+    assert [say(text, me=M2) for text in seen] == before
+    assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."
+    say = restarted(say)
+    said = finish(say, claude)
+    assert f"„Wo?“ {HALL}" in said and "Zu einem anderen Vorhaben hast du noch Antworten." in said
+    asked = claude.sent[-1].texts
+    assert asked[asked.index("8") - 2 : asked.index("8")] == ("Wie viele kommen?", "Antwort der Eltern:")
+    assert "Zelte" not in claude.text and "Zwirbel" not in claude.text and is_marked(say.conn)
+    assert say("zurück").startswith("Gestrichen: „7 Zelte“.")
+    assert say("fertig").startswith("Du hast noch nichts geantwortet.") and notes_in_file(say.conn) == 1  # the other's
+
+
+def test_the_evening_question_comes_once_also_across_a_restart(say: Chat, claude: Fake) -> None:
+    number = active(say.conn, plan("Turnfest"))
+    work = (memory.Step(f"Karte {n} holen", TODAY + timedelta(n), True, "both") for n in range(5))
+    active(say.conn, plan("Zoo", steps=tuple(work)))
+    say(f"antwort {number}: 8 Kinder")
+    say = restarted(say)
+    first = evening(say.conn)
+    assert "Zu „Turnfest“ hast du mir eine Antwort gegeben" in first[M1] and "Turnfest" not in first[M2]
+    claude.answers.append(answer(schritte=[], fragen=[]))
+    say("ja", delay=11 * 3600)
+    assert "8 Kinder" in claude.text and notes_in_file(say.conn) == 0
+    assert told(say.conn, number, M2) == [(None, "8 Kinder")]
+    say(f"antwort {number}: 15 bis 18 Uhr", delay=12 * 3600)
+    assert "Turnfest" in evening(say.conn, 1)[M1]
+    say = restarted(say)
+    assert "Turnfest" not in evening(say.conn, 3)[M1]  # the second day is a Sunday
+    say(f"antwort {number}: bei uns", delay=3 * 86400 + 12 * 3600)
+    say = restarted(say)
+    assert "2 Antworten gegeben" in evening(say.conn, 4)[M1]
+
+
+def test_notes_go_when_their_plan_goes(say: Chat, claude: Fake) -> None:
+    """Told by the other parent, by its end, and by nothing else: a new version takes them along."""
+
+    def noted(title: str, **more: Any) -> int:
+        number = add(say.conn, plan(title, **more))
+        assert "Notiert" in say(f"antwort {number}: Zwirbelhalle")
+        unmark(say.conn)
+        return number
+
+    number = noted("Turnfest")
+    memory.set_marker(say.conn, f"shown-{M2}-{number}", TODAY.isoformat())
+    say(f"ich {first_step(say.conn, number)}", me=M2)  # a new version of the proposal
+    [new] = open_plans(say.conn)
+    assert new != number and [*memory.notes(say.conn, M1)] == [new]
+    memory.set_marker(say.conn, f"shown-{M2}-{new}", TODAY.isoformat())
+    assert "Zwirbel" not in say(f"nein {new}", me=M2)
+    assert notes_in_file(say.conn) == 0 and is_marked(say.conn)
+    number = noted("Basar")
+    say(f"Vergiss {number}", me=M2)
+    assert "Vergessen" in say("ja", me=M2) and notes_in_file(say.conn) == 0
+    noted("Zeltlager")
+    running(say.conn, "Fliesen")
+    day = plan().target_on
+    for at, left in ((day, 1), (day + timedelta(1), 0)):
+        memory.clear_passing(say.conn, int(datetime.combine(at, clock_time(12), TZ).timestamp()))
+        assert notes_in_file(say.conn) == left and is_marked(say.conn) is not left
+    done = running(say.conn, "Flohmarkt")
+    say(f"antwort {done}: Zwirbelhalle")
+    say.conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (NOW, done))
+    for later, left in ((3600, 1), (25 * 3600, 0)):  # for a day `zurück` can open it again
+        memory.clear_passing(say.conn, NOW + later)
+        assert notes_in_file(say.conn) == left
+
+
+def test_a_store_without_notes_gets_the_table_and_keeps_its_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "old.db"
+    with monkeypatch.context() as m:
+        m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:17])
+        old = store.open_store(path)
+        old.execute("INSERT INTO member (id, channel, address, role) VALUES (?, 'cli', 'local', 'parent')", (M1,))
+        number = active(old, plan("Turnfest"))
+        old.execute("INSERT INTO plan_answer VALUES (1, ?, 'Wo?', 'Turnhalle', '2027-01-15')", (number,))
+        old.close()
+    new = store.open_store(path)
+    assert new.execute("SELECT * FROM plan_answer").fetchall() == [(1, number, "Wo?", HALL, "2027-01-15", None)]
+    assert told(new, number, M2) == [("Wo?", HALL)] and notes_in_file(new) == 0
+    new.close()
+
+
+def test_a_harmless_note_is_kept_for_both_and_a_doubtful_one_for_its_writer(say: Chat, claude: Fake) -> None:
+    """Day 13 of the trial week: Claude has nothing new, and the answer names somebody nobody knows."""
+    paul = "Paul kommt doch nicht, sind jetzt 7 Kinder"
+    for title, text, claims, is_shared in (
+        ("Kindergeburtstag von Mika", paul, {"geschenk_fuer": "jemand anderes"}, True),
+        ("Kindergeburtstag von Mika", "Am 10.2. holen wir die Getränke", {}, True),
+        ("Kindergeburtstag von Mika", paul, {"geschenk_fuer": "unklar"}, False),
+        ("Kindergeburtstag von Mika", paul, {"warum_fuer": "beide"}, False),
+        ("Kindergeburtstag von Mika", "Die Swarovskikette kommt doch nicht", {}, False),
+        ("Kindergeburtstag von Mika", "Paul kommt nicht, Moncler ist bestellt", {}, False),
+        ("Kindergeburtstag von Mika", "Die Swarovskikette ist bestellt", {}, False),
+        ("Fest mit Papa", paul, {}, False),
+    ):
+        number = running(say.conn, title)
+        memory.add_notes(say.conn, M1, number, [(None, text)], NOW)  # past the first check, which may ask
+        claude.answers.append(answer(schritte=[], fragen=[], **claims))
+        reply = say("fertig")
+        assert (chat_plans.KEPT_ALONE in reply) is not is_shared, (text, reply)
+        assert ("Deine Antwort steht jetzt dabei." in reply) is is_shared, (text, reply)
+        assert told(say.conn, number) == [(None, text)] and notes_in_file(say.conn) == 0
+        assert (text in say(f"zeig {number}", me=M2)) is is_shared, text
+
+
+def test_what_is_kept_for_one_parent_never_shows_to_the_other(say: Chat, claude: Fake) -> None:
+    number = running(say.conn, "Turnfest", ("Wo?", HALL), questions=("Wo?",))
+    asked = [f"zeig {number}", KNOWN, "Was ist mit Swarovski?", f"Vergiss {number}", "nein"]
+    before = [say(text, me=M2) for text in asked]
+    assert memory.keep_answers(say.conn, M1, number, [("Wo?", "Swarovski Laden")], NOW, alone=True)
+    say = restarted(say)
+    assert [say(text, me=M2) for text in asked] == before
+    assert told(say.conn, number) == [("Wo?", HALL), ("Wo?", "Swarovski Laden")]
+    assert "Swarovski Laden (nur für dich)" in say(f"zeig {number}")
+    claude.answers.append({"text": "Kommt!", "luecken": []})
+    say(f"vorbereiten {number}: Einladung")
+    assert HALL in claude.text and "Laden" not in claude.text
+    assert "Swarovski Laden" in protocol._private(say.conn, M1, TODAY).kept
+    memory.keep_answers(say.conn, M1, number, [("Wo?", "Im Garten")], NOW)
+    assert told(say.conn, number) == told(say.conn, number, M2) == [("Wo?", "Im Garten")]

@@ -138,7 +138,7 @@ def test_hold_stands_before_every_text_that_a_plan_keeps(t: Talk, text: str) -> 
     )
     assert memory.entry(t.conn, M1, number) == before
     assert t.conn.execute("SELECT COUNT(*) FROM entry").fetchone() == entries
-    assert "Filou" not in "".join(dump(t.conn)) and not chat_plans._answers(M1)
+    assert "Filou" not in "".join(dump(t.conn)) and not chat_plans._answers(t.conn, M1)
 
 
 @pytest.mark.parametrize("text", TEXTS)

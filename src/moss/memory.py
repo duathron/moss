@@ -514,12 +514,24 @@ def undos(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Undo, ...
 
 
 def clear_passing(conn: sqlite3.Connection, now: int) -> None:
-    """Who did something is never kept longer: a day for `zurück`, a week for what the other parent has not read."""
+    """Who did something is never kept longer: a day for `zurück`, a week for what the other parent has not read. What
+    was noted for a plan goes when that is over, but not as long as `zurück` can open it again."""
     with _transaction(conn):
+        for (number,) in conn.execute("SELECT DISTINCT entry_id FROM plan_note").fetchall():
+            with suppress(sqlite3.OperationalError):  # one that cannot be read keeps nothing else from going
+                if (found := _load(conn, number)) is not None and _is_over(found, now):
+                    _drop_notes_of(conn, number)
         gone = conn.execute("DELETE FROM undo WHERE at < ?", (now - UNDO_SECONDS,)).rowcount
         gone += conn.execute("DELETE FROM report WHERE at < ?", (now - REPORT_SECONDS,)).rowcount
         if gone:
             _mark_scrub(conn)
+
+
+def _is_over(found: Entry, now: int) -> bool:
+    if found.status == "done":
+        return found.finished_at is None or found.finished_at < now - UNDO_SECONDS
+    is_running = found.status == "active" or is_open(found, now)
+    return not is_running or (isinstance(found.content, Plan) and _is_past(last_day(found.content), now))
 
 
 def _fits(value: object, hint: Any) -> bool:
@@ -830,6 +842,7 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
         number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        _drop_notes_of(conn, old.id)  # noted for a plan nobody else reads
         _keep_marks(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
         conn.execute("DELETE FROM app_meta WHERE key = ?", (f"guessed-{number}",))
@@ -912,6 +925,8 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
         "JOIN entry n ON n.id = :new WHERE o.id = :old AND o.private = 1 AND n.private = 0)",
         {"old": old, "new": new},
     )
+    # what waits for `fertig` goes along everywhere: only its writer sees it, and it says who will read it then
+    conn.execute("UPDATE plan_note SET entry_id = ? WHERE entry_id = ?", (new, old))
     _drop_answers(conn, old)
     conn.execute("UPDATE rule_offer SET entry_id = ? WHERE entry_id = ?", (new, old))
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
@@ -932,6 +947,12 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
 
 def _drop_answers(conn: sqlite3.Connection, entry_id: int) -> None:
     if conn.execute("DELETE FROM plan_answer WHERE entry_id = ?", (entry_id,)).rowcount:
+        _mark_scrub(conn)
+    _drop_notes_of(conn, entry_id)
+
+
+def _drop_notes_of(conn: sqlite3.Connection, entry_id: int) -> None:
+    if conn.execute("DELETE FROM plan_note WHERE entry_id = ?", (entry_id,)).rowcount:
         _mark_scrub(conn)
 
 
@@ -1416,25 +1437,104 @@ def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozense
 
 
 def keep_answers(
-    conn: sqlite3.Connection, actor: int, entry_id: int, answers: Iterable[tuple[str | None, str]], now: int
+    conn: sqlite3.Connection,
+    actor: int,
+    entry_id: int,
+    answers: Iterable[tuple[str | None, str]],
+    now: int,
+    *,
+    alone: bool = False,
 ) -> bool:
     """What this parent has answered, as (question, answer), beside a plan that is open, runs or is done. A new answer
-    to the same question takes the place of the old one. False if there is no such plan for them."""
+    to the same question takes the place of the old one. False if there is no such plan for them.
+
+    `alone`: only this parent reads it, also beside a plan of both. It never takes the place of one that both read."""
     with _transaction(conn):
         found = entry(conn, actor, entry_id)
         if found is None or found.kind != "plan" or not (found.status in ("active", "done") or is_open(found, now)):
             return False
         for question, answer in answers:
             asked = None if question is None else _text(question, 3000)
-            old = "DELETE FROM plan_answer WHERE entry_id = ? AND question = ?"
-            if conn.execute(old, (entry_id, asked)).rowcount:
+            old = (
+                "DELETE FROM plan_answer WHERE entry_id = :entry AND question = :question "
+                "AND (only_member = :actor OR only_member IS NULL AND NOT :alone)"
+            )
+            if conn.execute(old, {"entry": entry_id, "question": asked, "actor": actor, "alone": alone}).rowcount:
                 _mark_scrub(conn)
+            day = _day(datetime.fromtimestamp(now, scheduler.TZ).date())
             conn.execute(
-                "INSERT INTO plan_answer (entry_id, question, answer, day) VALUES (?, ?, ?, ?)",
-                (entry_id, asked, _text(answer, 500), _day(datetime.fromtimestamp(now, scheduler.TZ).date())),
+                "INSERT INTO plan_answer (entry_id, question, answer, day, only_member) VALUES (?, ?, ?, ?, ?)",
+                (entry_id, asked, _text(answer, 500), day, actor if alone else None),
             )
         end_undo(conn, actor)
         return True
+
+
+MAX_NOTE: Final = 5000
+
+
+@dataclass(frozen=True, repr=False)
+class Note:
+    """What a parent has noted for a plan and what waits for `fertig`, with the question it answers."""
+
+    id: int
+    question: str | None
+    text: str
+    at: int
+    is_asked: bool  # moss has asked in the evening whether it shall use it
+
+
+def notes(conn: sqlite3.Connection, member_id: int) -> dict[int, tuple[Note, ...]]:
+    """Plan -> what this parent has noted for it, the oldest first. The plan that was answered last is at the end. No
+    other parent may learn that there is anything."""
+    rows = conn.execute(
+        "SELECT entry_id, id, question, answer, at, is_asked FROM plan_note WHERE member_id = ? "
+        "ORDER BY max(id) OVER (PARTITION BY entry_id), id",
+        (member_id,),
+    )
+    found: dict[int, tuple[Note, ...]] = {}
+    for plan, number, question, text, at, is_asked in rows:
+        found[plan] = (*found.get(plan, ()), Note(number, question, text, at, bool(is_asked)))
+    return found
+
+
+def add_notes(
+    conn: sqlite3.Connection, member_id: int, entry_id: int, new: Iterable[tuple[str | None, str]], now: int
+) -> None:
+    """As (question, text), behind all the others."""
+    with _transaction(conn):
+        if entry(conn, member_id, entry_id) is None:
+            raise EntryError from None
+        for question, text in new:
+            conn.execute(
+                "INSERT INTO plan_note (entry_id, member_id, question, answer, at) VALUES (?, ?, ?, ?, ?)",
+                (entry_id, member_id, None if question is None else _text(question, 3000), _text(text, MAX_NOTE), now),
+            )
+
+
+def drop_notes(conn: sqlite3.Connection, member_id: int, gone: Iterable[int]) -> None:
+    """By their own numbers: they are used, or lead nowhere any more."""
+    with _transaction(conn):
+        for number in gone:
+            if conn.execute("DELETE FROM plan_note WHERE id = ? AND member_id = ?", (number, member_id)).rowcount:
+                _mark_scrub(conn)
+
+
+def strike_note(conn: sqlite3.Connection, member_id: int) -> None:
+    """The last one goes. The one before it for the same plan takes its number, so that this plan stays the last."""
+    with _transaction(conn):
+        if not (found := notes(conn, member_id)):
+            return
+        *left, last = [*found.values()][-1]
+        drop_notes(conn, member_id, [last.id])
+        if left:
+            conn.execute("UPDATE plan_note SET id = ? WHERE id = ?", (last.id, left[-1].id))
+
+
+def notes_asked(conn: sqlite3.Connection, member_id: int, entry_id: int) -> None:
+    """The question about these notes has reached the parent."""
+    with _transaction(conn):
+        conn.execute("UPDATE plan_note SET is_asked = 1 WHERE entry_id = ? AND member_id = ?", (entry_id, member_id))
 
 
 def move_plan(conn: sqlite3.Connection, actor: int, entry_id: int, days: int, now: int) -> bool:

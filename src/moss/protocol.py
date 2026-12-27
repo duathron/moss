@@ -379,6 +379,7 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
     alone: set[int] = set()
     words: list[Word] = []
     said = keep.answers(conn, member_id)
+    kept |= {one.text for answers in said.values() for one in answers if one.is_own}
     for kind in get_args(memory.Kind):
         for status in get_args(memory.Status):
             for entry in memory.entries(conn, member_id, kind, status):

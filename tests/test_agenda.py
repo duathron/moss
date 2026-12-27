@@ -974,7 +974,7 @@ MAY_IMPORT = {
 }
 MAY_IMPORT |= {"moss.keep", "moss.memory", "moss.scheduler", "moss.store"}
 MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
-MAY_READ = {"waits", "stock_states", "done_on"}  # of `keep`
+MAY_READ = {"waits", "stock_states", "done_on", "most_new"}  # of `keep`
 
 
 def source_problems(source: str) -> list[str]:

@@ -571,7 +571,8 @@ def test_a_store_of_version_13_keeps_every_row_and_works(tmp_path: Path, monkeyp
         tables = [name for (name,) in c.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")]
         before = {name: rows(c, name) for name in tables}
         c.close()
-    before |= {name: [(*row, None) for row in before[name]] for name in ("reminder", "pending", "absence")}
+    before |= {name: [(*row, None, 0) for row in before[name]] for name in ("reminder", "pending")}
+    before["absence"] = [(*row, None) for row in before["absence"]]
     c = store.open_store(path)
     assert {name: rows(c, name) for name in tables} == before
     assert [rows(c, name) for name in ("undo", "choice", "said_date", "report")] == [[]] * 4

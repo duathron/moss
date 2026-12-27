@@ -254,7 +254,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             if numbered is not None:
                 result = replace(result, lost="save" if row is not None else lost)
         elif row is not None:
-            pending_text, due_at, created_at, for_member = row
+            pending_text, due_at, created_at, for_member, private = row
             if yes:
                 if question is not None:
                     result = Answer("failed", None)  # two questions at once: nobody knows which one the `ja` means
@@ -263,7 +263,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                 elif due_at <= now:
                     result = Answer("past", None)
                 else:
-                    result = _save(conn, member_id, pending_text, due_at, for_member, now)
+                    result = _save(conn, member_id, pending_text, due_at, for_member, now, private=bool(private))
             elif no:
                 result = Answer("discarded", None)
             else:
@@ -283,14 +283,17 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
     return result
 
 
-def _save(conn: sqlite3.Connection, member_id: int, text: str, due_at: int, for_member: int | None, now: int) -> Answer:
+def _save(
+    conn: sqlite3.Connection, member_id: int, text: str, due_at: int, for_member: int | None, now: int, *, private: bool
+) -> Answer:
     """What was offered. Only the one for the other parent can be taken back: the own one can be
     forgotten."""
     if for_member is not None and not memory.is_active_member(conn, for_member):
         return Answer("failed", None)
     by = None if for_member is None else member_id
     try:
-        number = scheduler.add_reminder(conn, for_member or member_id, text, datetime.fromtimestamp(due_at, TZ), by)
+        at = datetime.fromtimestamp(due_at, TZ)
+        number = scheduler.add_reminder(conn, for_member or member_id, text, at, by, private=private)
     except ReminderError, ValueError, OverflowError:
         return Answer("failed", None)
     memory.end_undo(conn, member_id)
@@ -360,14 +363,26 @@ def lapsed(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[str, int
 
 
 def offer(
-    conn: sqlite3.Connection, member_id: int, proposal: Proposal, now: int, for_member: int | None = None
+    conn: sqlite3.Connection,
+    member_id: int,
+    proposal: Proposal,
+    now: int,
+    for_member: int | None = None,
+    *,
+    private: bool = False,
 ) -> None:
-    """`for_member`: it is for the other parent. It takes the place of an older offer."""
+    """`for_member`: it is for the other parent. It takes the place of an older offer. `private`: it comes from
+    something private. What the message itself says of that `chat` notes for every offer (`keep_offer_private`)."""
     _drop_offer(conn, member_id)
     conn.execute(
-        "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
-        (member_id, proposal.text, int(proposal.at.timestamp()), now, for_member),
+        "INSERT INTO pending (member_id, text, due_at, created_at, for_member, private) VALUES (?, ?, ?, ?, ?, ?)",
+        (member_id, proposal.text, int(proposal.at.timestamp()), now, for_member, private),
     )
+
+
+def keep_offer_private(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
+    """The message that led to the offer from `begun` on says that it is private, so what is saved will be too."""
+    conn.execute("UPDATE pending SET private = 1 WHERE member_id = ? AND created_at >= ?", (member_id, begun))
 
 
 def ask_choice(conn: sqlite3.Connection, member_id: int, options: Sequence[memory.Option], now: int) -> bool:
@@ -478,15 +493,14 @@ def gathers(conn: sqlite3.Connection, member_id: int) -> bool:
     return question is not None and question.gathered is not None
 
 
-type _Offered = tuple[
-    str, int, int, int | None
-]  # text, due time, when it was offered, and the other parent if for them
+# text, due time, when it was offered, the other parent if it is for them, and whether it is private
+type _Offered = tuple[str, int, int, int | None, int]
 
 
 def _open(conn: sqlite3.Connection, member_id: int) -> tuple[_Offered | None, memory.Question | None]:
     """The offer and the short question of this member, only read: every message comes by here."""
     row = conn.execute(
-        "SELECT text, due_at, created_at, for_member FROM pending WHERE member_id = ?", (member_id,)
+        "SELECT text, due_at, created_at, for_member, private FROM pending WHERE member_id = ?", (member_id,)
     ).fetchone()
     return row, memory.waiting_question(conn, member_id)
 
@@ -501,7 +515,8 @@ def _replace(
         _drop_offer(conn, member_id)
         if offered is not None:
             conn.execute(
-                "INSERT INTO pending (member_id, text, due_at, created_at, for_member) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO pending (member_id, text, due_at, created_at, for_member, private) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (member_id, *offered),
             )
         if question is not None and not memory.put_question(conn, member_id, question):

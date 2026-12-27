@@ -230,10 +230,12 @@ def settle(
             copy = None
             if kind == "later":
                 assert until is not None  # noqa: S101 - checked above
-                # the same reminder once more, so it still says who it is from
-                [(by,)] = conn.execute("SELECT from_member FROM reminder WHERE id = ?", (reminder_id,)).fetchall()
+                # the same reminder once more, so it still says who it is from, and stays private
+                of = conn.execute("SELECT from_member, private FROM reminder WHERE id = ?", (reminder_id,))
+                [(by, private)] = of.fetchall()
                 try:
-                    copy = scheduler.add_reminder(conn, member_id, text, datetime.fromtimestamp(until, TZ), by)
+                    at = datetime.fromtimestamp(until, TZ)
+                    copy = scheduler.add_reminder(conn, member_id, text, at, by, private=bool(private))
                 except ReminderError, ValueError, OverflowError, OSError:  # OSError: `fromtimestamp` of a huge value
                     raise _NotPossible from None
             was = memory.Undo("receipt" if kind == "done" else "later", reminder_id=reminder_id, copy_id=copy)
@@ -262,6 +264,7 @@ class LastText:
     a question or a command about a plan (`plan`), one of the family round (`facts`), a change that `zurück` takes back
     (`changed`), the answer to `zurück` (`back`), or anything else (`info`; `thing` is the command that removes what
     was stored, if there is one, or with `setting` in `about` the one that changes a setting again).
+    `is_kept`: it asks for a missing piece of a message that is private, and so is what comes of the answer.
     """
 
     kind: Unasked | Reply
@@ -269,6 +272,7 @@ class LastText:
     number: int | None = None
     about: str = field(default="", repr=False)
     thing: str | None = field(default=None, repr=False)
+    is_kept: bool = False
 
     @property
     def is_unasked(self) -> bool:

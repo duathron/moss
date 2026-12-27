@@ -573,6 +573,10 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
   text TEXT NOT NULL CHECK (length(text) > 0)
 ) STRICT""",
     ),
+    (  # part W9-9: a reminder its parent wants to keep ("privat: …"). It never stands in a request to Claude
+        "ALTER TABLE reminder ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))",
+        "ALTER TABLE pending ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))",
+    ),
 )
 
 

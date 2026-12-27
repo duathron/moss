@@ -978,6 +978,7 @@ def test_a19_migrations_pinned_per_migration() -> None:
         "720d84477d819be0971866a612ec02b43c0a87a084104b345ec1f78be7980075",
         "d501fc559ecbad4a619767ddbf7a3aaa2b356a44b0c5496e2d421c2dc0a548a9",
         "2bac5890db80d28b12c400ab50f9fddf43ffc7cf30db2c81edef8fe2c7e8548a",
+        "aa0d39c6e5f9c827fb5913462b1800dcb930bf32498204c17229d558dfdaf9d0",
     ]
     got = [hashlib.sha256("\n".join(m).encode()).hexdigest() for m in store.MIGRATIONS]
     assert got == pins
@@ -1548,8 +1549,8 @@ def inserts(c: sqlite3.Connection) -> list[str]:
 
 
 def with_new_columns(rows: list[str]) -> list[str]:
-    """Migration 14 has added a last column to these two, and nobody is in it."""
-    return [re.sub(r'^(INSERT INTO "(?:reminder|pending)" .*)\);$', r"\1,NULL);", row) for row in rows]
+    """Migrations 14 and 17 have added a last column each to these two: nobody is in it, and nothing is private."""
+    return [re.sub(r'^(INSERT INTO "(?:reminder|pending)" .*)\);$', r"\1,NULL,0);", row) for row in rows]
 
 
 def test_t1_the_error_text_carries_no_value(memo: sqlite3.Connection) -> None:

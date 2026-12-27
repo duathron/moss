@@ -1007,7 +1007,7 @@ def _reminder_option(conn: sqlite3.Connection, member_id: int, one: Option, numb
     if one.action == "move":
         moved = receipt.settle(conn, member_id, "later", now, until, only=number)
         return Chosen(one, "done" if moved.outcome == "later" else "changed", mine.text, due_at=until)
-    if one.action == "give" and not remind_other(conn, member_id, mine.text, until, now):
+    if one.action == "give" and not remind_other(conn, member_id, mine.text, until, now, private=mine.private):
         return Chosen(one, "changed", mine.text)
     settled = receipt.settle(conn, member_id, "done", now, only=number)
     return Chosen(one, "done" if settled.outcome == "done" else "changed", mine.text, due_at=until)
@@ -1037,14 +1037,17 @@ def other_parent(conn: sqlite3.Connection, member_id: int) -> int | None:
     return rows[0][0] if len(rows) == 1 else None
 
 
-def remind_other(conn: sqlite3.Connection, member_id: int, text: str, due_at: int, now: int) -> bool:
+def remind_other(
+    conn: sqlite3.Connection, member_id: int, text: str, due_at: int, now: int, *, private: bool = False
+) -> bool:
     """A reminder of this parent for the other one, who reads whom it is from. False if there is nobody, or the time is
     over. `ReminderError` for a text that cannot be stored."""
     who = other_parent(conn, member_id)
     if who is None or due_at <= now:
         return False
     with memory._transaction(conn):
-        copy = scheduler.add_reminder(conn, who, text, datetime.fromtimestamp(due_at, TZ), member_id)
+        at = datetime.fromtimestamp(due_at, TZ)
+        copy = scheduler.add_reminder(conn, who, text, at, member_id, private=private)
         memory.note_undo(conn, member_id, Undo("remind", copy_id=copy), now)
     return True
 

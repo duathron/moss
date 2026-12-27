@@ -579,6 +579,37 @@ def claim(
     return next((answer for answer in _answers(conn, member_id, bare, now) if answer is not None), None)
 
 
+_FALLS_AWAY: Final = _form(
+    r"\b(?:f(?:ä|ae)llt|fallen)\b.*\b(?:aus|weg|flach)\b"
+    r"|\b(?:ausgefallen|abgesagt|entf(?:ä|ae)llt|entfallen)\b|\bnicht statt\b"
+)
+_STAYS_ON: Final = _form(
+    r"\bnicht (?:aus|weg|flach|ausgefallen|abgesagt)\b|\b(?:vielleicht|evtl|eventuell|wenn|falls|ob|sonst)\b"
+)
+
+
+def still_there(conn: sqlite3.Connection, member_id: int, text: str, now: int, reply: str) -> str | None:
+    """One sentence for a message that says that something falls away, whoever has answered it: the appointment of
+    that name stays in the calendar. None: there is none or not only one, or the `reply` is about it already."""
+    typed = chat_plans._one_form(text)
+    if len(typed) > MOST_CHARS or chat_plans._is_question(typed) or reply.startswith("Welche"):
+        return None
+    if _FALLS_AWAY.search(typed) is None or _STAYS_ON.search(typed) is not None:
+        return None
+    today, day = _today(now), chat_plans.day_in(typed, now)
+    dates = briefing.appointments(conn, member_id, today, date.max)
+    titles = list(dict.fromkeys(one.title for one in dates))
+    said = matching.read(typed, _people(conn, member_id))
+    hits = matching.pick(matching.look(said, [matching.Candidate(title) for title in titles])) if said.things else ()
+    if len(hits) != 1 or hits[0].left_people or quote(title := titles[hits[0].place]) in reply:
+        return None
+    these = [one for one in dates if one.title == title and (day is None or one.day <= day <= one.end)]
+    if not these:
+        return None
+    when = f" {_span(these[0], today)}" if len(these) == 1 else ""
+    return f"{quote(title)}{when} steht weiter im Kalender. Nimm es dort bitte selbst heraus."
+
+
 # ---- beside the appointment --------------------------------------------------------------------------------------
 
 

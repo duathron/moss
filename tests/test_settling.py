@@ -156,7 +156,8 @@ def test_a_store_of_version_14_keeps_every_row_also_after_a_break(
                 store.open_store(path)
             m.setattr(store, "MIGRATIONS", store.MIGRATIONS[:14])
             assert everything() == before
-    # so nobody has begun, and no week has left anything
+    # so nobody has begun, no week has left anything, and no reminder is private
+    before |= {name: [(*row, 0) for row in before[name]] for name in ("reminder", "pending")}
     assert everything() == before | {name: [] for name in (*NEW_TABLES, "week_later")}
 
 
@@ -236,7 +237,7 @@ def test_one_briefing_a_day_and_nothing_lost_when_the_time_changes(home: Home) -
 def test_a_late_briefing_holds_no_lapsed_offer_back_and_nobody_learns_its_time(home: Home) -> None:
     home.set_time(M2, "11:00", "02-02 12:00")
     night, due = (int(at(when).timestamp()) for when in ("02-02 23:50", "02-03 09:00"))
-    home.conn.execute("INSERT INTO pending VALUES (?, 'Kerzen', ?, ?, NULL)", (M2, due, night))
+    home.conn.execute("INSERT INTO pending VALUES (?, 'Kerzen', ?, ?, NULL, 0)", (M2, due, night))
     home.through("02-03 06:00", "02-03 11:00")
     [(when, text)] = [(when, text) for who, when, text in home.sent if who == M2]
     assert when == "02-03 06:45" and "Soll ich doch" in text

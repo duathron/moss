@@ -1190,6 +1190,14 @@ class About:
     parts: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _Notes:
+    """moss has asked at this time whether it shall think this plan through with what is noted for it."""
+
+    at: int
+    plan: int
+
+
 @dataclass(repr=False)
 class _State:
     """Only in memory, gone after a restart. `before`: the answer before this message. `here`: the answer to it.
@@ -1202,6 +1210,7 @@ class _State:
     `letter`: a long text of which nothing came yet. `plane das` means it until it is planned or another one comes.
     `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
     `visits`: the question after an appointment about health, until moss asks something else.
+    `notes`: the same for the question in the evening about what waits for `fertig`. `told`: what it was about, ever.
     `moved`: the step of a proposal that was moved last, for `zurück`; a running plan has the table `undo` for it.
     `about`: for "mach ich morgen früh" right after it.
     `no_present`: the plans of which this parent has said that a present there is for none of the parents."""
@@ -1221,6 +1230,8 @@ class _State:
     letter: str = ""
     waits: list[_Waits] = field(default_factory=list)
     visits: Visits | None = None
+    notes: _Notes | None = None
+    told: list[thinking.Reply] = field(default_factory=list)
     moved: _MovedStep | None = None
     about: About | None = None
     no_present: set[int] = field(default_factory=set)
@@ -1333,10 +1344,11 @@ _ASKS_YES_OR_NO: Final = re.compile(r"\?|\bja oder nein\b|\b(?:ja|nein) \d")
 
 
 def end_visits_after(member_id: int, reply: str) -> None:
-    """The last question of moss counts: if this reply asks something, the one after a visit is over. Read from the text
-    and from memory only: after an answer that is stored nothing may fail."""
+    """The last question of moss counts: if this reply asks something, the one after a visit or about notes is over.
+    Read from the text and from memory only: after an answer that is stored nothing may fail."""
     if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply)) is not None:
         end_visits(member_id)
+        _state(member_id).notes = None
 
 
 def takes_ok(member_id: int, now: int, knew: Callable[[int], bool]) -> bool:
@@ -2898,8 +2910,14 @@ _DAY_IN_WORDS: Final = re.compile(rf"\b(?:am|an dem|den) {_A_DAY}", re.IGNORECAS
 _FOR_A_DAY: Final = re.compile(rf"\b(?:für|zum) (?:den |diesen )?{_A_DAY}", re.IGNORECASE)
 
 
+def day_in(text: str, now: int) -> date | None:
+    """The one day this sentence names, beside whatever else it says. None: no day, more than one or an unclear one."""
+    found = _cut_day(text, now).day
+    return found.day if isinstance(found, Day) else None
+
+
 def names_day(text: str, now: int) -> bool:
-    return isinstance(_cut_day(text, now).day, Day)
+    return day_in(text, now) is not None
 
 
 def _one_step(title: str, target: date, is_fixed: bool, step: Step) -> Plan:
@@ -3158,6 +3176,11 @@ _SOMEBODY: Final = re.compile(  # whom the word can mean without being on the li
 def asks_for_silence(text: str) -> bool:
     """ "bitte vertraulich", "das soll keiner wissen"."""
     return _QUIET.search(thinking._fold(text)) is not None
+
+
+def is_to_keep(text: str) -> bool:
+    """Does the parent say that this is private: "nur für mich", "das soll keiner wissen", "sag jonas nichts"?"""
+    return _for_me(text)[1] or asks_for_silence(text) or thinking._SECRET.search(thinking._fold(text)) is not None
 
 
 def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged: str = "") -> bool:
@@ -4803,6 +4826,61 @@ def _think_again(
     return f"{shown}{waits}"
 
 
+def notes_question(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, str] | None:
+    """For the evening: the plan with notes of this parent that wait for `fertig` and that moss has not asked about yet,
+    and the question. Only the one that was answered last; another one has its turn on the next evening."""
+    told = _state(member_id).told
+    for number, replies in reversed(_answers(member_id).items()):
+        if all(reply in told for reply in replies):
+            continue
+        try:
+            entry, plan = _plan_for_claude(conn, member_id, "denk", number, now)
+        except _No:  # it is closed or over by now
+            continue
+        count = "eine Antwort" if len(replies) == 1 else f"{len(replies)} Antworten"
+        text = f"Zu {quote(plan.title)} hast du mir {count} gegeben, die noch nicht eingeplant "
+        text += "ist" if len(replies) == 1 else "sind"
+        return entry.id, f"{text}. Soll ich damit jetzt neu nachdenken? Antworte ja oder nein."
+    return None
+
+
+def ask_about_notes(member_id: int, number: int, now: int) -> None:
+    """That question has reached the parent: about these notes it never comes again."""
+    state = _state(member_id)
+    state.notes, state.told = _Notes(now, number), [*state.told, *_answers(member_id).get(number, ())]
+
+
+def notes_answer(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+    knew: Callable[[int], bool] | None,
+) -> str | None:
+    """The reply to a yes or no to `notes_question`, on the same day. None: the message is something else. An "ok" may
+    be about the steps above the question, so only a "ja" sends something to Claude."""
+    asked, said = _state(member_id).notes, confirm.read_answer(text)
+    if asked is None or said is None or (said.yes and not said.is_plain) or (knew is not None and not knew(asked.at)):
+        return None
+    if _today(asked.at) != _today(now):
+        return None
+    if confirm.asked_at(conn, member_id, now) or chat_facts.asked_at(conn, member_id, now):
+        return None
+    _state(member_id).notes = None
+    number = _current(asked.plan)
+    replies = _answers(member_id).get(number)
+    if not replies:
+        return None
+    if not said.yes:
+        return f"Gut, ich habe es weiter notiert. Willst du es später doch, schreib: {_cmd('fertig')}"
+    try:
+        return _said(member_id, now, _think_again(conn, member_id, number, replies, now, engine, send_now))
+    except _No as no:
+        return _said(member_id, now, no.reply)
+
+
 def _not_thought(
     conn: sqlite3.Connection,
     member_id: int,
@@ -4848,6 +4926,11 @@ def _write(
     entry, plan = _plan_for_claude(conn, member_id, "vorbereiten", number, now)
     if GAP in text:
         raise _what_to_write(entry, plan)
+    waiting = _answers(member_id)
+    for reply in (one for replies in waiting.values() for one in replies):  # as in `_think_again`
+        held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
+        if held is not None:
+            return held
     held = chat_facts.hold(conn, member_id, text, now)
     if held is not None:
         return held
@@ -4860,6 +4943,7 @@ def _write(
             asked_by=member_id,
             now=now,
             announce=_announce(send_now),
+            waiting=waiting,
         ),
         thinking.Prepared("store"),
     )
@@ -5178,5 +5262,5 @@ def end_talk(member_id: int) -> None:
     if state is None:
         return
     state.before = state.here = _Last()
-    state.was = state.kept = state.asked = state.visits = None
+    state.was = state.kept = state.asked = state.visits = state.notes = None
     _end_free_answers(member_id)

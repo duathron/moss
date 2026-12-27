@@ -39,6 +39,7 @@ from moss import (
     memory,
     more,
     pilot,
+    protocol,
     receipt,
     scheduler,
     settling,
@@ -175,6 +176,8 @@ class Round:
             memory.clear_passing(self._conn, now)
         with _caught("end of the pilot"):
             pilot.end(self._conn, now)
+        with _caught("end of what the protocol keeps"):
+            protocol.forget_old(self._conn, now)
         with _caught("end of the first two weeks"):
             settling.forget_times(self._conn, now)
         at = datetime.fromtimestamp(now, TZ)

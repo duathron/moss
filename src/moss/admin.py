@@ -1,6 +1,7 @@
 """Enrol, move and disable members, add reminders: python -m moss.admin --db DB
-add-member|disable-member|add-reminder|move-member. `move-member` takes a parent to Signal (or to another identifier
-there) under the same number; with `--swap-with` two entries swap theirs, and nothing is read.
+add-member|disable-member|add-reminder|move-member|reported. `move-member` takes a parent to Signal (or to another
+identifier there) under the same number; with `--swap-with` two entries swap theirs, and nothing is read. `reported`
+prints what parents have reported from their protocol, without saying who.
 
 The address and the reminder text are read from stdin, never from argv (argv is visible to every local process).
 """
@@ -12,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from moss import crash
+from moss import crash, protocol
 from moss.auth import AuthError, Role, add_member, disable_member, move_member, swap_members
 from moss.channels.signal import CHANNEL, is_identifier
 from moss.scheduler import MAX_TEXT, ReminderError, add_reminder
@@ -38,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     move = sub.add_parser("move-member")
     move.add_argument("--id", type=int, required=True)
     move.add_argument("--swap-with", type=int)
+    sub.add_parser("reported")
     return parser
 
 
@@ -64,6 +66,8 @@ def _parse_at(value: str) -> datetime:
 
 
 def _run(args: argparse.Namespace) -> str:
+    if args.command == "reported":
+        return f"{protocol.reported_text(Path(args.db))}\n"
     adding = args.command == "add-member"
     swapping = args.command == "move-member" and args.swap_with is not None
     moving = args.command == "move-member" and not swapping

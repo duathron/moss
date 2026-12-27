@@ -46,7 +46,8 @@ HILFE='sudo moss-dienst BEFEHL
   tauschen                     die zurückgeholte Datenbank einsetzen
   update                       eine neue Version von moss holen: erst ansehen, dann ja oder nein
   zurueck                      zurück zur Version vor dem letzten Update
-  monat                        einmal im Monat: Signal-Brücke, Python und System erneuern'
+  monat                        einmal im Monat: Signal-Brücke, Python und System erneuern
+  meldungen                    lesen, was Eltern aus ihrem Protokoll gemeldet haben'
 
 # ---- tools
 

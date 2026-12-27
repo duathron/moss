@@ -5,12 +5,13 @@ Nothing here saves anything new: only `confirm.answer` does, and only for a yes 
 (`erledigt 8`, `chat_match`), and `zurück` takes that back (`chat_back`). One message is one operation for `zurück`.
 No log line carries a text, an address or an id.
 
-Order (binding): `visits.answer`, a simple answer to the question after a doctor, if nothing else waits;
-`settling.answer`, the same for a question of the first two weeks; the answer to a choice; `erledigt` while something is
-asked, which lets no question go; the yes or no; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a
-mistyped `Kopf leeren`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`;
-`settling.not_understood`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as if
-they were not asked. Below the answer stands the next question of the first day (`settling.go_on`).
+Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, a simple answer to the
+question after a doctor, if nothing else waits; `settling.answer`, the same for a question of the first two weeks; the
+answer to a choice; `erledigt` while something is asked, which lets no question go; the yes or no; `protocol.claim`;
+`Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped `Kopf leeren`; `more.first`;
+`chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `settling.not_understood`; `brain.understand`,
+and for another intent its owner. If nobody claims a message, it is as if they were not asked. Below the answer stands
+the next question of the first day (`settling.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -46,6 +47,7 @@ from moss import (
     keep,
     memory,
     pilot,
+    protocol,
     receipt,
     settling,
     state,
@@ -181,6 +183,8 @@ class _Turn:
     by: Literal["code", "claude", "nobody", "down"] | None = None  # who has. None: moss did not take it up
     asks: bool = False  # moss asks for a piece that is missing
     was: settling.Before = settling.Before()  # of the first two weeks
+    reply: str | None = None  # for the protocol
+    is_protocol: bool = False  # the message was about the protocol itself: no entry
 
 
 def when_text(at: datetime) -> str:
@@ -465,6 +469,9 @@ def _new_text(
         text = _with_time(conn, member_id, text, now, turn.knew)
     command, later = state.command(text), snooze(text, now)
     dropped = answered.outcome == "dropped"
+    if (about := protocol.claim(conn, member_id, typed, now_ts)) is not None:
+        turn.said, turn.is_protocol = about.said, True
+        return about.text, None, True
     if command == "pause":
         return PAUSED_TEXT.format(until=hhmm(state.pause(conn, member_id, now_ts))), None, False
     if command == "weiter":
@@ -607,6 +614,9 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
     """Notes what this reply was, for `receipt.last_text`. The question in it counts first. The reply stands already, so
     an error here must not hide it."""
     kind: receipt.Reply = "info"
+    if turn.is_protocol and turn.said is not None:
+        receipt.note_text(member_id, turn.said)
+        return
     try:
         if confirm.choice(conn, member_id, now) is not None:
             kind = "choice"
@@ -628,14 +638,31 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
     receipt.note_text(member_id, receipt.LastText(kind, now))
 
 
+def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> bool:
+    """Did this reply ask what the parent has meant?"""
+    choice = confirm.asked_choice(conn, member_id)
+    return turn.asks or (choice is not None and choice.asked_at == now)
+
+
 def _count(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> None:
     """For the sums of the pilot. A message that was not taken up has none."""
     if turn.by is None:
         return None
     pilot.add(conn, now, turn.by)
-    choice = confirm.asked_choice(conn, member_id)
-    if turn.asks or (choice is not None and choice.asked_at == now):
+    if _has_asked(conn, member_id, now, turn):
         pilot.add(conn, now, "asked")
+    return None
+
+
+def _write_down(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn, was: protocol.Private | None
+) -> None:
+    """The entry in the protocol of this parent, if they want one. A message about the protocol itself has none."""
+    if was is None or turn.reply is None or turn.is_protocol:
+        return None
+    asked = _has_asked(conn, member_id, now, turn)
+    heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head)
+    protocol.note(conn, member_id, now, was, heard)
     return None
 
 
@@ -647,13 +674,14 @@ def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply
 
 
 @contextmanager
-def _one_message(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> Iterator[_Turn]:
+def _one_message(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> Iterator[_Turn]:
     """All that is changed in here belongs together for `zurück`, and the reply is the last text of moss afterwards."""
-    turn = _Turn(knew)
+    turn, was = _Turn(knew), protocol.before(conn, member_id, now)
     with memory.one_operation(conn, member_id):
         yield turn
     _note_reply(conn, member_id, now, turn)
     _safely(conn, member_id, partial(_count, conn, member_id, now, turn), None)
+    _safely(conn, member_id, partial(_write_down, conn, member_id, text, now, turn, was), None)
 
 
 def respond(
@@ -669,11 +697,15 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     was_offered = receipt.has_offered_to_keep(member_id)
-    with _one_message(conn, member_id, now_ts, knew) as turn:
+    with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
+        if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew)) is not None:
+            turn.said, turn.is_protocol = about.said, True
+            return [Outbound(msg.sender, about.text)]
         if (
             knew is not None
             and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None
         ):
+            turn.reply = crossed
             return [Outbound(msg.sender, crossed)]
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
         turn.by = "code"  # unless `_understood_text` finds out something else
@@ -741,4 +773,5 @@ def respond(
         go_on = partial(settling.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
+        turn.reply = reply
         return [Outbound(msg.sender, reply)]

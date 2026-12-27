@@ -37,6 +37,7 @@ Land unter                                                   what of today and t
 Ich bin Dienstag bis Donnerstag weg                          a journey: what waits, what the other parent is offered
 Kita zu: 3.5. bis 21.5.                                      closing days, then `Betreuung 3.5. bis 21.5.: Oma`
 Regel: Zu Geburtstagen gibt es Kuchen                        a rule for your plans
+Protokoll an                                                 notes what moss understood, for you, then `melden`
 ```
 
 A morning and a Sunday evening without waiting for them, also ended with Ctrl-D (`date -v` is the one of macOS). Run

@@ -269,6 +269,7 @@ private to one parent.
 | moss says it cannot read the calendar | `kalender lesen`, then the table in `docs/calendar.md`, 6; a new login is `kalender anmelden` |
 | the database is broken, or you want an older day back | `zurueckholen`, compare the numbers, `tauschen`. Everything since that backup is missing |
 | a new version of moss, the one before it, the updates of the month | `update`, `zurueck`, `monat`: next section |
+| read what a parent has reported as misunderstood | `meldungen`: see below |
 | all commands | nothing behind it |
 
 If the power went or you pressed Ctrl-C during `tauschen`, both databases are still there. Delete and rename nothing. Open
@@ -277,6 +278,12 @@ stopped (`Der Tausch von vorhin ist jetzt fertig.`). It does by itself what `doc
 type that block on the Pi, its paths are those of the Mac. Says `tauschen` that nothing has been fetched
 (`Es ist nichts zurückgeholt`), the swap was already done: `sudo moss-dienst start`. If it says that the database is missing
 but a part of it still lies there: start nothing, and ask.
+
+**`meldungen`.** Each parent can write `Protokoll an`. moss then notes their messages and the beginning of its answers for
+7 days, with names replaced and without anything it recognises as health, private or a present for one of you. With
+`melden` a parent sees one entry, says `ja`, and only then it stands in `meldungen`, for eight weeks and without their
+name. `Protokoll aus` deletes all of it. The protocol is in no backup and never leaves the Pi by itself. Whoever has `sudo`
+could also read what was not reported: please do not.
 
 **`stand` is good** when bridge and chat are `active`, no line says `FEHLER`, `NICHT`, `AUS` or `FÄLLIG`, and the watch has
 `nichts zu tun`.
@@ -433,6 +440,7 @@ A card that breaks once often does it again. Think of an SSD.
 | `/var/lib/moss-tresor.img` | the encrypted area; open it is `/var/lib/moss` |
 | `/var/lib/moss-ausgang` | the encrypted backups |
 | `/opt/moss/aktuell` | the program; older versions lie beside it, `/opt/moss/vor-…` names the one before |
+| `/var/lib/moss/daten/moss.db.protokoll` | the voluntary protocol of the parents, if one of them has switched it on |
 | `/var/lib/moss/daten/moss.db.vor-…` | the database from before an update, for 7 days |
 | `/etc/moss/monat` | its date is the last `monat` that came to its end |
 | `/etc/moss/sicherung.asc` | the public key, not secret |

@@ -121,11 +121,11 @@ def test_files_that_lost_their_name_are_told(pi, found):
 
 NEED_THE_AREA = (
     "start konto-uebernehmen konto-neu kennung eltern sicherheitsnummer claude-schluessel claude-freigabe google-datei"
-    " kalender sichern zurueckholen tauschen update zurueck monat"
+    " kalender sichern zurueckholen tauschen update zurueck monat meldungen"
 ).split()
 
 
-@pytest.mark.parametrize("command", ["start", "eltern", "update", "zurueck", "monat"])
+@pytest.mark.parametrize("command", ["start", "eltern", "update", "zurueck", "monat", "meldungen"])
 def test_nothing_runs_while_the_area_is_shut(pi, command):
     (pi.folder / "mounted").rename(pi.folder / "was-mounted")
     done = pi.run(command, "dazu", typed="x\n" * 5)
@@ -138,7 +138,7 @@ def test_nothing_runs_while_the_area_is_shut(pi, command):
 def test_every_command_of_the_shared_line_asks_for_the_area():
     script = (PI / "moss-dienst").read_text(encoding="utf-8")
     [line] = re.findall(r"^ {8}([a-z][^()]*)\)\n +nur_offen\n", script, re.MULTILINE)
-    asks_itself = {"start", "update", "zurueck", "monat"}  # these four are started above
+    asks_itself = {"start", "update", "zurueck", "monat", "meldungen"}  # these are started above
     assert set(re.findall(r"[a-z-]+", line)) == {*NEED_THE_AREA} - asks_itself
 
 
@@ -341,6 +341,7 @@ def test_the_own_identifier(pi):
 
 def test_parents(pi):
     assert "member 1" in good(pi.run("eltern", "dazu", typed=f"{MIKA}\n"))
+    assert good(pi.run("meldungen")) == "Nichts gemeldet.\n"
     assert "member 2" in good(pi.run("eltern", "dazu", typed=f"{JONAS}\n"))
     good(pi.run("eltern", "umziehen", "1", "2"))
     good(pi.run("eltern", "aus", "2"))

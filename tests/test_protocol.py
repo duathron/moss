@@ -26,6 +26,8 @@ from test_sundays import begin
 from moss import (
     admin,
     backup,
+    chat_ask,
+    chat_kind,
     chat_match,
     chat_over,
     chat_plans,
@@ -644,7 +646,15 @@ def test_a_short_answer_of_the_sunday_may_stand_in_it(on: Desk) -> None:
 
 def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:
     """Every text of these files that has no gap, but not a bare word and what is only for one of them."""
-    for module, private in ((chat_match, {"OK_TEXT"}), (chat_over, {"GREETING_TEXT"}), (chat_plans, {"STAYS_TEXT"})):
+    # heads of a list, and parts of a line
+    parts = {"SIMILAR_TEXT", "FIRST_TEXT", "MISSED_TEXT", "FREE_TEXT", "SHARED_OUT_TEXT", "NOBODY_TEXT"}
+    for module, private in (
+        (chat_match, {"OK_TEXT"}),
+        (chat_over, {"GREETING_TEXT"}),
+        (chat_plans, {"STAYS_TEXT"}),
+        (chat_kind, set[str]()),
+        (chat_ask, parts | {"UNKNOWN_DAY_TEXT"}),
+    ):
         texts = {name: text for name, text in vars(module).items() if name.endswith("_TEXT") and isinstance(text, str)}
         told = {name for name, text in texts.items() if "{" not in text and protocol._own_words(text).strip()}
         assert told == private, module.__name__

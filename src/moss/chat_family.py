@@ -1141,6 +1141,22 @@ def _not_yes_or_no(conn: sqlite3.Connection, member_id: int, entry: Entry, askin
     return "\n".join(lines)
 
 
+def is_asking(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    """Does moss take the next message for a name, or for the yes to one?"""
+    asking = _asking(conn, member_id, now)
+    return asking is not None and asking.mode != "stopped" and _holds_back(asking, now)
+
+
+def ask_for_the_yes(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """Put the open "Richtig?" once more, without counting it. None: no proposal waits for its yes."""
+    asking = _asking(conn, member_id, now)
+    entry = None if asking is None else _still_open(conn, member_id, asking.proposal, now)
+    if asking is None or entry is None:
+        return None
+    _put(conn, member_id, replace(asking, asked_at=now), entry.id, now)
+    return cli_text.YES_OR_NO_TEXT.format(text=_question_text(conn, member_id, entry, now))
+
+
 def _corrected(content: Any, text: str, today: date) -> Fact | None:
     """The entry with the name from "Nein, Filou", read as strictly as the answer to the question."""
     m = _CORRECTED.fullmatch(text.strip())

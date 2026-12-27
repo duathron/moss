@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Final
 
 from moss import chat_facts, chat_family, chat_known, chat_plans, keep
+from moss.cli_text import STILL_ASKED_TEXT
 from moss.scheduler import TZ
 
 HELLO_TEXT: Final = "Hallo! Schreib mir einfach, was ansteht."
@@ -60,24 +61,41 @@ def _is_thanks(words: list[str]) -> bool:
     return not _THANKS.isdisjoint(words) and {*words} <= _BESIDE_THANKS
 
 
+def _polite(words: list[str]) -> str | None:
+    """To thanks and a goodbye. They mean the same whatever moss has asked."""
+    said = " ".join(words)
+    if _is_thanks(words) or _HELPS.fullmatch(said):
+        return THANKS_TEXT
+    if _NIGHT.fullmatch(said):
+        return NIGHT_TEXT
+    return BYE_TEXT if _BYE.fullmatch(said) else None
+
+
+def while_asked(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
+    """`claim` while a question about the family is open: thanks and a goodbye are no name of a school, and the question
+    stays. None: not ours."""
+    kind = _polite(chat_plans._words(text))
+    if kind is None or not chat_family.is_asking(conn, member_id, now):
+        return None
+    asked = chat_family.ask_for_the_yes(conn, member_id, now)
+    return f"{kind} {STILL_ASKED_TEXT}" if asked is None else f"{kind}\n{asked}"
+
+
 def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
     """The kind word back to a message that is nothing else. None: not ours."""
     words = chat_plans._words(text)
     said = " ".join(words)
-    if _is_thanks(words) or _HELPS.fullmatch(said):
-        return THANKS_TEXT
+    if (kind := _polite(words)) is not None:
+        return kind
     if _BACK.fullmatch(said):
         return _welcome_back(conn, member_id, now)
     if _WHAT_YOU_DO.fullmatch(said):
         return WHAT_I_DO_TEXT
-    if _NIGHT.fullmatch(said):
-        return NIGHT_TEXT
-    if _BYE.fullmatch(said):
-        return BYE_TEXT
     day = _DAY_HELLO.fullmatch(said)
     if day is None and not _HELLO.fullmatch(said):
         return None
-    if chat_family.has_basic_questions(conn, member_id):  # the first questions, as after "Hallo"
+    # the first questions, as after "Hallo", but not while the next message can be the answer to a plan
+    if chat_family.has_basic_questions(conn, member_id) and not chat_plans.in_talk(member_id, now):
         return chat_facts.claim(conn, member_id, "Hallo", now, None, None)
     return HELLO_TEXT if day is None else DAY_HELLO_TEXT.format(part=day["part"].capitalize())
 

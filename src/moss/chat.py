@@ -191,6 +191,7 @@ class _Turn:
     was: settling.Before = settling.Before()  # of the first two weeks
     reply: str | None = None  # for the protocol
     is_protocol: bool = False  # the message was about the protocol itself: no entry
+    is_kind: bool = False  # only a kind word: whatever moss has asked is still asked
 
 
 def when_text(at: datetime) -> str:
@@ -640,9 +641,13 @@ def _new_text(
         with confirm.undone_on_error(conn, member_id):
             # before a plan takes one of these for an answer. An open question about the family comes first
             is_asked = bool(chat_facts.asked_at(conn, member_id, now_ts))
+            stays = chat_kind.while_asked(conn, member_id, text, now_ts) if is_asked else None
             kind = None if is_asked else chat_kind.claim(conn, member_id, text, now_ts)
-            asked = None if kind else chat_ask.at_once(conn, member_id, text, now_ts)
+            asked = None if kind or stays else chat_ask.at_once(conn, member_id, text, now_ts)
+        if stays is not None:
+            return stays, None, True
         if kind is not None:
+            turn.is_kind = True
             return kind, None, False  # what was asked before is still told to be open
         if asked is not None:
             return asked, None, True
@@ -673,10 +678,12 @@ def _new_text(
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
             if known is None and command is None:
                 known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
-            if known is None and command is None:
-                known = chat_kind.claim(conn, member_id, text, now_ts)
+            kind = chat_kind.claim(conn, member_id, text, now_ts) if known is None and command is None else None
         if known is not None:
             return known, None, True
+        if kind is not None:
+            turn.is_kind = True
+            return kind, None, False  # as above: nothing is stored
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
     engine = None if turn.was.stays_here else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
@@ -988,6 +995,9 @@ def respond(
         go_on = partial(sundays.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
             reply += f"\n{question}"
+        elif turn.is_kind and not asks and now_ts not in chat_facts.asked_at(conn, member_id, now_ts):
+            again = _safely(conn, member_id, partial(settling.still_open, conn, member_id, now_ts, turn.was), None)
+            reply += "" if again is None else f"\n{again}"
         if has_asked and not turn.is_protocol:
             reply = f"{protocol.PASSED_TEXT}\n{reply}"
         turn.reply = reply

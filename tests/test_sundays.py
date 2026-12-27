@@ -385,7 +385,7 @@ def test_the_lead_moves_only_new_steps_without_a_day(conn: sqlite3.Connection, f
     assert days(-1, None, *far) == ["02-01", "02-17", "01-25", "02-19"]
     close = ("2027-02-20", "2027-02-01", "2027-01-28", "2027-02-19", "2027-02-20", "2027-01-31")
     assert days(-1, None, *close) == ["02-01", "01-31", "02-19", "02-20", "01-31"]
-    assert days(1, 1, *far) == ["02-01", "02-03", "01-15", "02-10"]  # earlier, never before today
+    assert days(1, 1, *far) == ["02-01", "02-03", "01-16", "02-10"]  # earlier, never before tomorrow
     assert days(1, -1, *far) == days(1, 0, *far) == ["02-01", "02-10", "01-18", "02-17"]
     assert days(None, 1, "2027-02-05", "2027-01-25") == ["01-22"]  # soon: three days
     assert days(None, -1, "2027-02-05", "2027-01-25") == ["01-28"]
@@ -805,7 +805,7 @@ def test_an_exact_answer_still_counts_after_another_message(fresh: Callable[[], 
         home = fresh()
         begin(home, "02-01")
         home.go("02-07 18:00")
-        todo(home.w, "Tasche packen", "02-07", yes=at("02-07 18:05"), yes_by=M2, **MINE)
+        todo(home.w, "Tasche packen", "02-07", yes=at("02-07 18:05"), yes_by=M2, due_fixed=True, **MINE)
         home.go("02-07 18:07")
         assert texts(home)[-1].startswith(FOLLOWUP)  # moss has written since, as in the real week
         assert home.states()["amount"][1] == "open"

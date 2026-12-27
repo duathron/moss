@@ -984,6 +984,30 @@ def _not_too_late(day: date | None, target: date, last: date, is_told: bool, tod
     return min(day, last + AFTERWARDS) if is_told else max(today, target - timedelta(days=1))
 
 
+def _with_room(
+    raws: Sequence[Mapping[str, Any]], marks: Sequence[Receivers], target: date, today: date
+) -> list[date | None]:
+    """The day of every step. A guessed one that should have been done before tomorrow gets a new day: in their order
+    from tomorrow on, over a week at most and before the first step that still fits. If the plan is for tomorrow or for
+    today, or a named day is today, there is no room, and all of them are for today."""
+    days = [target - raw["tag"] if isinstance(raw["tag"], timedelta) else raw["tag"] for raw in raws]
+    late = {i for i, raw in enumerate(raws) if isinstance(raw["tag"], timedelta) and days[i] <= today}
+    tomorrow = today + timedelta(days=1)
+    if target <= tomorrow:
+        return [today if i in late else day for i, day in enumerate(days)]
+    found = list(days)
+    for shared in (True, False):  # apart: a gap between the shared steps would tell of a present
+        seen = [i for i, mark in enumerate(marks) if mark is None or not shared]
+        fits = [day for i in seen if i not in late and (day := days[i]) is not None and day >= today]
+        start = min([tomorrow, *fits])  # never behind what has to be done today
+        room = (min([target, today + timedelta(days=8), *fits]) - start).days or 1
+        ours = [i for i in seen if i in late and (marks[i] is None) == shared]
+        order = list(dict.fromkeys(_key_text(raws[i]["text"]) for i in sorted(ours, key=lambda i: days[i])))
+        for i in ours:  # the same step twice stays one
+            found[i] = start + timedelta(days=order.index(_key_text(raws[i]["text"])) * room // len(order))
+    return found
+
+
 def valid(plan: Plan, today: date) -> bool:
     """May this plan be stored? Title and occasion, a target that is not over, 1 to 20 steps from today to two weeks
     after the end."""
@@ -1060,13 +1084,13 @@ def read_plan(
     steps: list[tuple[Step, int | None, Receivers]] = []
     guesses: list[bool] = []
     fitting: list[tuple[tuple[str, date], tuple[Step, int | None, bool], Receivers]] = []
-    for raw, mark in zip(back["schritte"], marks[1:], strict=False):
-        text, day = raw["text"], raw["tag"]
+    of_steps = marks[1 : 1 + len(back["schritte"])]
+    days = _with_room(back["schritte"], of_steps, target, today)
+    for raw, day, mark in zip(back["schritte"], days, of_steps, strict=True):
+        text = raw["text"]
         # A day of a text or of an old step comes as a day. One that is counted back is a guess of Claude, who knows
         # only roughly how much time there is: it is no deadline and never answers for a day of the texts.
-        guessed = isinstance(day, timedelta) and day != timedelta(0)
-        if isinstance(day, timedelta):
-            day = max(today, target - day)
+        guessed = isinstance(raw["tag"], timedelta) and raw["tag"] != timedelta(0)
         named_day = day
         if guessed or day not in given:  # a day that a parent or a letter names is never moved
             day = _not_too_late(day, target, end or target, is_told or guessed or raw.get("known", False), today)
@@ -1431,6 +1455,7 @@ Reason = Literal[
     "no_room",
     "health",
     "whom",  # a present or a birthday of a parent, and moss does not know who prepares it
+    "running",  # a running plan has its day and a word of it: probably the same, and only the parents know
 ]
 
 
@@ -2226,8 +2251,8 @@ def led_day(due: date, occasion: date, today: date, by: int, fixed: Iterable[dat
     if not today <= due <= occasion:
         return due
     days = timedelta(days=3 if occasion - today <= SOON_AHEAD else 7)
-    if by > 0:
-        return max(due - days, today)
+    if by > 0:  # what is new is not for the same day already
+        return min(due, max(due - days, today + timedelta(days=1)))
     last = min(day for day in (occasion, *fixed) if day >= due) - timedelta(days=1)
     return max(due, min(due + days, last))
 
@@ -3515,6 +3540,34 @@ def _is_planned(pick: Pick, known: Mapping[int, Known], names: Sequence[Name]) -
     return any(_has_birthday(title, n) for n in whose for title in near)
 
 
+_NO_CONTENT: Final = frozenset(  # two different things on one day can both have these
+    "termin termine treffen feier fest kind kinder familie familien woche wochen heute morgen abend plan planen "
+    "vorbereiten vorbereitung betreuung".split()
+) | frozenset(_fold(word) for word in (*_WEEKDAYS, *_MONTHS))
+
+
+def _content_words(text: str, names: Sequence[Name], *, with_people: bool) -> set[str]:
+    """What a title is about. Who it is about counts only between two birthdays: the course of Mika is not the party."""
+    people = {_fold(w).removesuffix("s") for n in names if n.art in ("person", "tier") for f in _called(n) for w in f}
+    words = {w for w in _long_words(_folded(text)) if w not in _NO_CONTENT and "geburtstag" not in w}
+    return words if with_people else {w for w in words if w.removesuffix("s") not in people}
+
+
+def _is_running(event: Event, known: Mapping[int, Known], names: Sequence[Name]) -> bool:
+    """Is a plan running that has the day of this event, as its own or in its title, and a word of it?"""
+    if event.series:
+        return False
+    for k in known.values():
+        if k.standing != "planned" or event.day not in {k.day, *days_in(k.title, event.day)}:
+            continue
+        both = is_birthday(event.title) and is_birthday(f"{k.title} {k.occasion}")
+        ours = _content_words(event.title, names, with_people=both)
+        theirs = _content_words(f"{k.title} {k.occasion}", names, with_people=both)
+        if ours & theirs:  # whole words: a car repair shop is not the car
+            return True
+    return False
+
+
 def _is_there(
     conn: sqlite3.Connection, pick: Pick, views: Mapping[Viewer, Mapping[int, Known]], names: Sequence[Name]
 ) -> bool:
@@ -3541,6 +3594,9 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
             rest.append(_leftover(conn, event, "health", names))
         elif not _key(event.title):  # nothing but a sign the store refuses: no plan could have this title
             rest.append(_leftover(conn, event, "unjudged", names))
+        # only what both can read counts here: a private plan would show by the proposal that is missing
+        elif gift_for([event.title], names) is None and _is_running(event, views[memory.SHARED], names):
+            rest.append(_leftover(conn, event, "running", names))
         else:
             events.append(event)
     room = MAX_EVENTS * MAX_BLOCKS

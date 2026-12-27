@@ -718,3 +718,37 @@ def test_f22_a_present_stays_secret_if_claude_calls_it_none(conn: sqlite3.Connec
     fake.answers = [answer(step("Karten holen", "2027-02-01"), fragen=[])]
     result = pick(conn, present)
     assert result.is_secret and result.number is None and [m for m, _ in result.private] == [M2]
+
+
+def test_an_event_of_a_running_plan_is_not_proposed_again(conn: sqlite3.Connection) -> None:
+    """The plan of a letter of the Kita has its second day only in the title."""
+    first, second = SOON, date(2027, 2, 6)
+    title = "Kita-Schließtag am 1. Februar und Flohmarkt am 6. Februar"
+    calendar = [
+        on("Kita zu, Teamtag", first),
+        on("Flohmarkt in der Kita", second),
+        on("Schwimmkurs Mika", second),  # another thing on the same day
+        on("Flohmarkt am Rathaus", date(2027, 2, 13)),  # another day
+        on("Geburtstag Lina", second),
+        on("Flohmarktfest", second),  # only a part of the word is the same
+    ]
+    health = on("Zahnarzt nach der Kita", first)
+    everything = titles(calendar)
+
+    def left() -> list[str]:
+        return sorted(titles(week(conn, *calendar).blocks[0].events), key=everything.index)
+
+    for member in (M1, M2):  # what only one of them can read changes nothing
+        active(conn, plan(title, occasion="Brief", target_on=first), private=True, by=member)
+    add(conn, plan(title, occasion="Brief", target_on=first))  # not planned yet, only proposed
+    assert left() == everything
+    active(conn, plan("Kindergeburtstag von Mika", target_on=second))
+    assert left() == everything  # neither the name nor another birthday makes it the same
+    active(conn, plan(title, occasion="Brief", target_on=first))
+    assert left() == everything[2:]
+    # it may be another one: both parents still hear of it, and what is about health still says so
+    assert reasons(week(conn, *calendar, health).rest) == [
+        (everything[0], "running"),
+        (health.title, "health"),
+        (everything[1], "running"),
+    ]

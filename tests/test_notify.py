@@ -322,7 +322,7 @@ def test_g4_a_late_yes_of_the_other_goes_out_at_once(live: Live, day: str) -> No
         add(live.w, rhythm(f"um {hour}", first_on=d(day), lead_days=0, at=time(hour)))
     live.through(f"{day} 07:00", f"{day} 19:45")
     before = len(live.to(M1))
-    todo(live.w, "Kerzen", day, yes=at(f"{day} 20:00"), yes_by=M2, owner="both")
+    todo(live.w, "Kerzen", day, yes=at(f"{day} 20:00"), yes_by=M2, owner="both", due_fixed=True)
     live.go(f"{day} 20:01")
     assert live.to(M1, FOLLOWUP) == [f"{day} 20:01"] and len(live.to(M1)) == before + 1
     assert live.to(M2, FOLLOWUP) == []  # who said yes knows it
@@ -919,7 +919,7 @@ def real_run(live: Live, times: list[str]) -> int:
 
 @pytest.mark.parametrize("name", STEPS)
 def test_e3_an_error_in_one_step_stops_nothing_else(live: Live, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    todo(live.w, "Kerzen", "02-07", yes=at("02-07 20:00"), yes_by=M2, owner="both")
+    todo(live.w, "Kerzen", "02-07", yes=at("02-07 20:00"), yes_by=M2, owner="both", due_fixed=True)
     number = propose(live.w, idea("Zoo"), by=None)
     for member in (M1, M2):
         memory.set_marker(live.w.conn, f"asked-{member}-{number}", "2027-02-01")

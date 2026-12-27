@@ -41,6 +41,7 @@ UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
 MAX_NEW: Final = 3  # new proposals of moss per person and weekly briefing, and as many from the chat of the other
 ORDERED_DAYS: Final = 7  # so long an ordered stock is silent, then moss asks whether it is there
+NEAR_DAYS: Final = 7  # up to here the event of a plan is close, and a new step does not wait for the morning
 URGENT_DAYS: Final = 28  # a check-up this close to its latest day comes before every other new proposal
 
 
@@ -83,11 +84,13 @@ def placement(
     last_daily: date | None,
     responsible: bool,
     own_yes: bool,
+    can_wait: bool = False,
     morning: time = MORNING,
 ) -> Placement:
     """Where a step or a stock belongs for one person (E21). It counts from the day of the yes if that came later.
 
-    `yes` is Berlin time. `own_yes`: this person said it. `morning`: when their daily briefing came on that day.
+    `yes` is Berlin time. `own_yes`: this person said it. `can_wait`: nothing is lost if the other parent reads of it
+    in the morning after the yes and not in the same evening. `morning`: when their daily briefing came on that day.
     """
     yes = _corrected(yes, today)
     due, now = due_on.toordinal(), today.toordinal()
@@ -95,7 +98,8 @@ def placement(
     age = now - max(due, yes.toordinal())
     untold = max(due, _first_morning(yes, morning)) > _last_before(last_daily, today)
     followup = None
-    if responsible and age == 0:
+    is_new_to_them = not own_yes and yes.toordinal() == now
+    if responsible and age == 0 and not (can_wait and is_new_to_them):
         if yes.toordinal() == now and yes.time() >= EVENING:  # too late for the briefings: at once, but not to oneself
             followup = None if own_yes or due < now else time(yes.hour, yes.minute)
         elif not sunday:
@@ -273,6 +277,11 @@ def _is_asked(wait: Wait, day: date) -> bool:
     return wait.until <= day and (wait.asked_on is None or wait.asked_on >= day)
 
 
+def _can_wait(plan: Plan, step: Step, day: date) -> bool:
+    """Only a day that moss has guessed, for an event that somebody has named and that is more than a week away."""
+    return not step.due_fixed and plan.target_fixed and (plan.target_on - day).days > NEAR_DAYS
+
+
 def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None) -> list[tuple[Placement, Item]]:
     """A suggestion that waits for somebody has no place before its day, and on it only the question. The mornings then
     count from the day after, or an old step would never come back. A deadline keeps its places and comes back as well,
@@ -298,6 +307,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 last_daily=last_daily,
                 responsible=responsible,
                 own_yes=head.decided_by == member_id,
+                can_wait=_can_wait(plan, step, day),
             )
             place, wait = placed(step.due_on), waits.get(step.id)
             is_asked = wait is not None and _is_asked(wait, day)

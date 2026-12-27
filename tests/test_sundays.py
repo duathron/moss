@@ -554,6 +554,11 @@ def test_the_overview_of_the_second_sunday(home: Home) -> None:
     home.say("ja")
     home.say("Vorschläge: weniger", member=M1)
     home.say("Vorlauf: später", member=M2)
+    # no reply tells what the other one has said
+    alone = home.say("Vorlauf: später", member=M2)
+    home.say("Vorlauf: früher", member=M1)
+    assert home.say("Vorlauf: später", member=M2) == alone
+    home.say("Vorlauf: später", member=M1)
     home.say("Briefing um 9", member=M2)
     home.say("Gefehlt: Hinweis auf die Ferien", member=M2)
     home.go("02-07 18:00")

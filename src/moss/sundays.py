@@ -344,6 +344,8 @@ def _begin_again(conn: sqlite3.Connection, member_id: int, now: int) -> Reply:
 
 def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int, was: Before) -> str | None:
     """`settling.not_understood`, but whatever no code knows is the answer to "Was hat dir gefehlt?"."""
+    if was.topic is None and not was.stays_here:
+        return None
     if brain.by_code(text, datetime.fromtimestamp(now, TZ)) != brain.NoReminder():
         return None
     if was.topic in _STEPS and any(char.isdecimal() for char in text):  # "ja 4, zu viel"

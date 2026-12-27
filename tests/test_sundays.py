@@ -223,7 +223,7 @@ def test_no_way_leads_from_what_was_missing_to_claude(
     assert len(claude.calls) == 1
     home.say("Gefehlt: Ferien", evening, claude=claude)
     assert home.say(LOUD, "02-07 18:14", claude=claude).endswith(sundays.NOT_SENT_TEXT) and len(claude.calls) == 1
-    home.say(LOUD, "02-07 18:30", claude=claude)
+    home.say(LOUD, "02-07 18:14", claude=claude)  # the same again: it was meant for moss
     assert len(claude.calls) == 2
 
 

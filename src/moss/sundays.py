@@ -47,7 +47,7 @@ MISSING_TEXT: Final = (
 )
 NOT_SENT_TEXT: Final = (
     "Das habe ich nicht an Claude geschickt. Hat es dir gefehlt? Dann schreib davor: Gefehlt: … "
-    "Meinst du etwas anderes, schreib es mir in zehn Minuten noch einmal."
+    "Meinst du etwas anderes, schreib es mir bitte noch einmal."
 )
 ONE_BY_ONE_TEXT: Final = "Davon habe ich noch nichts übernommen. Schick es mir bitte einzeln: {parts}"
 MISSING_EMPTY_TEXT: Final = "Schreib es bitte gleich dahinter, zum Beispiel: Gefehlt: ein Hinweis auf die Ferien"
@@ -356,10 +356,9 @@ def not_understood(conn: sqlite3.Connection, member_id: int, text: str, now: int
         said = settling.not_understood(conn, member_id, text, now, was)
         if said is not None or not was.has_missed or not settling._has_a_thing(conn, member_id, text):
             return said
-        # it may be the answer of before: moss can only say that it has kept it here, and be quiet soon
+        # it may be the answer of before: moss says that it has kept it here. Written again, it goes its usual way
         with memory._transaction(conn):
-            until = int(memory.marker(conn, f"settling-missing-{member_id}") or now)
-            settling.guard(conn, member_id, min(until, now + confirm.TTL_SECONDS))
+            memory.clear_marker(conn, f"settling-missing-{member_id}")
         chat_plans.forget_text(member_id)
         return NOT_SENT_TEXT
     is_wish = re.match(r"(?:mehr|weniger) \w", " ".join(chat_plans._words(text))) is not None  # "Mehr Ideen"

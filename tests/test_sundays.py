@@ -165,6 +165,7 @@ def test_what_was_missing_stays_here_and_other_things_go_out(home: Home) -> None
     assert long in home.say(long, "02-07 18:05", claude=claude)
     assert claude.calls == []
     ask(home, "missing")
+    assert settling.before(home.conn, M1, home.now).stays_here  # the second lock, if no code takes the message
     said = home.say("Warum kam eigentlich kein Hinweis auf den Elternabend in der Schule?", claude=claude)
     assert claude.calls == [], said
     ask(home, "missing")

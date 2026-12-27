@@ -1336,6 +1336,8 @@ def test_only_the_first_way_in_changes_anything() -> None:
     assert called & {f"thinking.{name}" for name in functions(Path(thinking.__file__).read_text(encoding="utf-8"))} == {
         "thinking.think",
         "thinking.prepare",
+        "thinking.gift_for",
+        "thinking.gift_beside",
         "thinking.days_in",
         "thinking.day_text",
         "thinking.spans_in",

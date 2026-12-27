@@ -13,7 +13,19 @@ from itertools import pairwise
 from typing import Final, Literal
 
 from moss import words
-from moss.chat_plans import _COMMON, _EMPTY_WORDS, _SAY_DO, _SAY_DONE, _WORD, _is_slip, _one_form, _set, _stem, key
+from moss.chat_plans import (
+    _COMMON,
+    _EMPTY_WORDS,
+    _PLACES,
+    _SAY_DO,
+    _SAY_DONE,
+    _WORD,
+    _is_slip,
+    _one_form,
+    _set,
+    _stem,
+    key,
+)
 
 Kind = Literal["participle", "infinitive", "present", "state"]
 Role = Literal["for", "doer", "named"]
@@ -280,7 +292,6 @@ _ARTICLES: Final = _set(
     unserer eure euren und"""
 )
 # Beside another word they say where it is: "Elternabend Kita", "Kita Elternabend".
-_PLACES: Final = _set("kita kindergarten schule hort krippe")
 _COLOURS: Final = tuple("gelb blau braun schwarz gruen grau rot weiss bunt".split())
 _KIN: Final = _set("oma opa mama papa mami papi mutti vati tante onkel")
 _JOINED: Final = re.compile(r"[,&+/]|\b(?:und|u\.)\s", re.IGNORECASE)
@@ -522,6 +533,26 @@ def _own_verb(typed: Sequence[str]) -> str | None:
     last = typed[-1] if len(typed) > 1 else ""
     is_one = last[:1].islower() and last.endswith(("en", "ern", "eln")) and len(last) > 4
     return key(last) if is_one and key(last) not in _LITTLE else None
+
+
+_CLAUSE: Final = re.compile(r"[,;:/&+()]|\b(?:und|oder|sonst|dann)\b", re.IGNORECASE)
+
+
+def groups_in(text: str) -> list[frozenset[str]]:
+    """What a task asks for, one entry for each of its verbs: "Schuhe besorgen und beschriften" has two. One that the
+    table does not have has no group."""
+    found = []
+    for clause in _CLAUSE.split(_one_form(text)):
+        typed = _WORD.findall(clause)
+        for n, word in enumerate(typed):
+            if not word[0].islower() or (n + 1 < len(typed) and key(typed[n + 1]) not in _PREPOSITIONS):
+                continue  # a verb ends its clause, or stands in front of "für Mika"
+            doing = doing_of(word)
+            if doing is not None and doing.kind == "infinitive":
+                found.append(doing.groups)
+            elif doing is None and _own_verb(["", word]) and (words.is_verb(word) or not _is_real(word.capitalize())):
+                found.append(frozenset())
+    return found
 
 
 def _head(core: Sequence[_Thing]) -> tuple[_Thing, ...]:

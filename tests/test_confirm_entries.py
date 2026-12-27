@@ -95,7 +95,7 @@ def test_t5_the_short_question_holds_ten_minutes_both_ways(w: World, delay: int,
 def test_t5_only_the_very_next_message_counts(w: World) -> None:
     number = add(w.conn, plan())
     ask(w, "activate", entry_id=number)
-    assert say(w, "Danke") == "Der Vorschlag bleibt offen.\n" + UNKNOWN_TEXT
+    assert say(w, "Soso") == "Der Vorschlag bleibt offen.\n" + UNKNOWN_TEXT
     assert say(w, "ja", delay=1) == UNKNOWN_TEXT
     assert status(w, number) == "proposed"
 
@@ -205,7 +205,7 @@ def test_t5c_another_message_is_processed_and_nothing_else_happens(
     [
         ("ja", "Das konnte ich nicht speichern."),
         ("nein", "Verworfen. Es wurde nichts gespeichert."),
-        ("Danke", DROPPED_PREFIX + UNKNOWN_TEXT),
+        ("Soso", DROPPED_PREFIX + UNKNOWN_TEXT),
     ],
 )
 def test_t6_two_questions_at_once_answer_neither(w: World, text: str, reply: str) -> None:
@@ -354,8 +354,8 @@ def test_t11_the_first_answer_decides_for_both(w: World) -> None:
     assert got == [("active", M1, NOW), ("rejected", M1, NOW)]
 
 
-ROSE_IS_A_NAME = (
-    "Gut, „Rose“ behandle ich als Namen.\nWenn du magst, sag mir, wer das ist, zum Beispiel: Unser Tier heißt Rose"
+ROSE_IS_A_NAME = "Gut, „Rose“ behandle ich als Namen.\n" + cli_text.WHO_IS_IT_TEXT.format(
+    sentence="Unser Tier heißt Rose"
 )
 
 
@@ -597,7 +597,7 @@ def test_t24_after_an_answer_the_word_is_never_asked_again(w: World, answer: str
         ("entry_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
         ("reminder_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
         ("entry_id", "nein", 5, False, "Nichts vergessen."),
-        ("entry_id", "Danke", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
+        ("entry_id", "Soso", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
         ("entry_id", "ja", 601, False, "Das ist mehr als 10 Minuten her. Nichts vergessen."),
     ],
 )

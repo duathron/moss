@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta
 from types import MappingProxyType
 from typing import Final, Literal, get_args
 
-from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, memory, store
+from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, leakcheck, memory, store
 from moss.cli_text import quote
 from moss.keep import Absence, Closure, Done, SaidDate, Thought
 from moss.memory import Entry, Fact, Gathered, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
@@ -40,6 +40,7 @@ HISTORY_TEXT: Final = (
     "Wer es war, merke ich mir nicht. Vergiss … löscht ihn mit."
 )
 # Always the same, whatever the journey has changed: the other parent may ask as well, and a step can be private.
+SEEN_DAYS: Final = 366  # so far back and ahead a title counts as read by both
 ABSENCE_GOES_TEXT: Final = "Notiz und Angebote gehen mit. Verschobene Tage bleiben, wie sie sind."
 GONE_TEXT: Final = "Vergessen: {name}."
 ANSWERS_TEXT: Final = "Antworten: Zu {n} Vorhaben habe ich {whose} Antworten aufgehoben. Ansehen: zeig {number}."
@@ -266,6 +267,25 @@ def is_shown(conn: sqlite3.Connection, member_id: int, typed: str) -> bool:
         return False
     hits: list[Hit] = [*_all(conn, member_id), *_reminders(conn, member_id, done=True), *_kept(conn, member_id)]
     return any(_spellings(hit)[:1] == [wanted] for hit in hits)
+
+
+def names_both_read(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> frozenset[str]:
+    """The words of this text that a parent has called a name and that stand in something both parents see: an
+    appointment, a plan or a thought. Nobody has to be asked about them again. Every other word goes through the
+    question as before: without it this parent could tell what the other one keeps private."""
+    called = {leakcheck.fold(word) for word in memory.called_names(conn)}
+    typed = {word for word in re.findall(r"[^\W\d_]+", text) if leakcheck.fold(word) in called}
+    if not typed:
+        return frozenset()
+    today = datetime.fromtimestamp(now, TZ).date()
+    span = timedelta(days=SEEN_DAYS)
+    shared = [one.title for one in briefing.shared_appointments(conn, today - span, today + span)]
+    shared += [one.text for one in keep.thoughts(conn, member_id) if one.is_shared]
+    for entry in memory.entries(conn, member_id, "plan", "active"):
+        if isinstance(entry.content, Plan) and not entry.private:
+            shared += [entry.content.title, *(step.text for step in entry.content.steps)]
+    seen = {leakcheck.fold(word) for one in shared for word in re.findall(r"[^\W\d_]+", one)}
+    return frozenset(word for word in typed if leakcheck.fold(word) in seen)
 
 
 def matching(name: str, hits: list[Hit]) -> list[Hit]:

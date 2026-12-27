@@ -24,7 +24,7 @@ from moss.memory import Fact, Word
 PLAY = "Können wir am Samstag Halma bei Struppi spielen?"
 BOTH = "Können wir am Samstag Halma bei Struppi und Schnurbel spielen?"
 ASKED = "Eine Frage noch: „{}“ kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
-WHO = "Wenn du magst, sag mir, wer das ist, zum Beispiel: Unser Tier heißt Struppi"
+WHO = cli_text.WHO_IS_IT_TEXT.format(sentence="Unser Tier heißt Struppi")
 NAMED = "Gut, „Struppi“ behandle ich als Namen."
 
 
@@ -226,7 +226,7 @@ def test_f27_the_example_is_left_out_if_it_cannot_be_read(t: Talk) -> None:
     for word in ("struppi", "x1", "Struppi's-Dings-Bums-3"):
         number = add(t.conn, Word(word), by=M1, private=True)
         reply = t.say(f"nein {number}")
-        tail = reply.partition("zum Beispiel: ")[2]
+        tail = reply.partition("zum Beispiel: ")[2].rpartition(" · ")[2]
         read = chat_facts.sentence(tail, date(2027, 1, 15)) if tail else None
         assert not tail or isinstance(read, chat_facts.Found)
         t.wait(700)

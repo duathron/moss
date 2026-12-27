@@ -434,6 +434,7 @@ MEANT_TEXT = "Wenn du {name} meinst, schreib: {command}"
 WORD_QUESTION_TEXT = (
     "Eine Frage noch: {word} kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
 )
-WHO_IS_IT_TEXT = "Wenn du magst, sag mir, wer das ist, zum Beispiel: {sentence}"
+# The first example has no name: nobody must think that moss takes a friend for an animal.
+WHO_IS_IT_TEXT = "Wenn du magst, sag mir, wer das ist, zum Beispiel: Unsere Freundin heißt … · {sentence}"
 USEFUL_THANKS_TEXT = "Danke, das merke ich mir."
 NO_BRIEFING_YET_TEXT = "Danke. Ich habe dir noch kein Wochenbriefing geschickt, darum merke ich mir nichts."

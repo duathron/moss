@@ -35,10 +35,13 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from moss import (
     brain,
+    chat_ask,
     chat_back,
     chat_choice,
     chat_facts,
     chat_forms,
+    chat_kind,
+    chat_known,
     chat_match,
     chat_over,
     chat_plans,
@@ -400,7 +403,13 @@ def _understood_text(
     def about_a_word() -> str | None:
         if turn.first or words is None or chat_plans.in_talk(member_id, fresh) or chat_match.asks_again(core):
             return None
-        return chat_facts.ask_word(conn, member_id, words, asks or confirm.waiting(conn, member_id), fresh, text)
+        is_open = asks or confirm.waiting(conn, member_id)
+        known = chat_known.names_both_read(conn, member_id, text, fresh)
+        if not known:
+            return chat_facts.ask_word(conn, member_id, words, is_open, fresh, text)
+        left = [word for word in words if word not in known]
+        rest = " ".join(word for word in re.findall(r"[^\W\d_]+", text) if word not in known)
+        return chat_facts.ask_word(conn, member_id, left, is_open, fresh, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
 
@@ -628,6 +637,15 @@ def _new_text(
             chat_plans.forget_text(member_id)
             turn.said = receipt.LastText("back", now_ts)
             return back, None, True
+        with confirm.undone_on_error(conn, member_id):
+            # before a plan takes one of these for an answer. An open question about the family comes first
+            is_asked = bool(chat_facts.asked_at(conn, member_id, now_ts))
+            kind = None if is_asked else chat_kind.claim(conn, member_id, text, now_ts)
+            asked = None if kind else chat_ask.at_once(conn, member_id, text, now_ts)
+        if kind is not None:
+            return kind, None, False  # what was asked before is still told to be open
+        if asked is not None:
+            return asked, None, True
         if chat_plans.command(text, ()) == chat_plans.Command("zurück"):
             turn.said = receipt.LastText("plan", now_ts)  # a second one is about the plan too
     if later is None and (command is None or is_ok):
@@ -655,6 +673,8 @@ def _new_text(
                 known = parts.last(conn, member_id, text, now_ts, engine, send_now)
             if known is None and command is None:
                 known = sundays.not_understood(conn, member_id, text, now_ts, turn.was)
+            if known is None and command is None:
+                known = chat_kind.claim(conn, member_id, text, now_ts)
         if known is not None:
             return known, None, True
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like

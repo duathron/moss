@@ -69,6 +69,8 @@ KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rul
 KEEP_WITHOUT_PERSON |= {"moved_in", "set_moved", "drop_moved"}
 # and how early both want new steps: one answer for the family, it says nothing of a parent
 KEEP_WITHOUT_PERSON |= {"lead"}
+# and the end of a week: it takes the old lines of both away and tells nothing
+KEEP_WITHOUT_PERSON |= {"end_later"}
 
 
 def real_sources() -> dict[str, str]:

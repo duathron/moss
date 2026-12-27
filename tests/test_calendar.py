@@ -393,7 +393,7 @@ def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Call
     text = ask()
     assert "Laternenfest" in text and "arzt" not in text.casefold()
     week = family.briefing("2027-01-17 18:00")[M1]
-    assert "Gesundheit, daran denkt bitte selbst: „Kinderarzt Mika“, Di 19.01.\n" in week
+    assert "Gesundheit, daran denkt bitte selbst: „Kinderarzt Mika“, Di 19.01. 15:30\n" in week
 
 
 # ---- after an appointment about health ---------------------------------------------------------------------------

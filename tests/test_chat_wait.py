@@ -4,6 +4,7 @@ Today is Friday, 15 January 2027, 09:00. 17, 24 and 31 January are Sundays. Ever
 in a reply or in a briefing that went out.
 """
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -39,10 +40,10 @@ def w(live: Live) -> World:
 
 
 def told(live: Live, *times: str, member: int = M1) -> str:
-    """All that this parent reads at these times."""
+    """All that this parent reads at these times. Plans with one title have their number beside it, not told here."""
     live.sent.clear()
     live.go(*times)
-    return "\n".join(text for who, _, text in live.sent if who == member)
+    return re.sub(r"(„Fest“), Vorhaben \d+\)", r"\1)", "\n".join(text for who, _, text in live.sent if who == member))
 
 
 def lines(text: str, number: int) -> list[str]:

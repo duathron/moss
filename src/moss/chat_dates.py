@@ -579,35 +579,32 @@ def claim(
     return next((answer for answer in _answers(conn, member_id, bare, now) if answer is not None), None)
 
 
-_FALLS_AWAY: Final = _form(
-    r"\b(?:f(?:ä|ae)llt|fallen)\b.*\b(?:aus|weg|flach)\b"
-    r"|\b(?:ausgefallen|abgesagt|entf(?:ä|ae)llt|entfallen)\b|\bnicht statt\b"
-)
+_PARTS: Final = re.compile(r"[,;:!]\s+|\.\s+(?=\D)|\s+(?:und|aber|wegen|weil|da|denn)\s+", re.IGNORECASE)
 _STAYS_ON: Final = _form(
     r"\bnicht (?:aus|weg|flach|ausgefallen|abgesagt)\b|\b(?:vielleicht|evtl|eventuell|wenn|falls|ob|sonst)\b"
 )
 
 
 def still_there(conn: sqlite3.Connection, member_id: int, text: str, now: int, reply: str) -> str | None:
-    """One sentence for a message that says that something falls away, whoever has answered it: the appointment of
-    that name stays in the calendar. None: there is none or not only one, or the `reply` is about it already."""
+    """One sentence for a message in which an appointment falls away beside something else ("... wegen regen"), whoever
+    has answered it: it stays in the calendar. Only if the title is what falls away. None: there is none or not only
+    one, or the `reply` is about it already."""
     typed = chat_plans._one_form(text)
     if len(typed) > MOST_CHARS or chat_plans._is_question(typed) or reply.startswith("Welche"):
         return None
-    if _FALLS_AWAY.search(typed) is None or _STAYS_ON.search(typed) is not None:
+    if _STAYS_ON.search(typed) is not None:
         return None
-    today, day = _today(now), chat_plans.day_in(typed, now)
-    dates = briefing.appointments(conn, member_id, today, date.max)
-    titles = list(dict.fromkeys(one.title for one in dates))
-    said = matching.read(typed, _people(conn, member_id))
-    hits = matching.pick(matching.look(said, [matching.Candidate(title) for title in titles])) if said.things else ()
-    if len(hits) != 1 or hits[0].left_people or quote(title := titles[hits[0].place]) in reply:
+    parts = [" ".join(one.split()).strip(" .!,") for one in _PARTS.split(typed)]
+    off = [_appointment_text(m) for part in parts for form in _OFF if (m := form.fullmatch(part)) is not None]
+    if len(off) != 1:
         return None
-    these = [one for one in dates if one.title == title and (day is None or one.day <= day <= one.end)]
-    if not these:
+    words, days = _cut_day(off[0], now)
+    things = _find(conn, member_id, words, now, visit=False)
+    these = _on_these(things[0], days) if len(things) == 1 else []
+    if len(these) != 1 or quote(these[0].title) in reply:
         return None
-    when = f" {_span(these[0], today)}" if len(these) == 1 else ""
-    return f"{quote(title)}{when} steht weiter im Kalender. Nimm es dort bitte selbst heraus."
+    where = f"{quote(these[0].title)} {_span(these[0], _today(now))} steht weiter im Kalender."
+    return f"{where} Fällt er ganz aus, nimm ihn dort bitte selbst heraus."
 
 
 # ---- beside the appointment --------------------------------------------------------------------------------------

@@ -456,7 +456,11 @@ def _wish(
     return None
 
 
-_STILL: Final = re.compile(r"\b(?:muss|muessen|fehlt|fehlen) noch\b")
+_STILL: Final = re.compile(  # a passive or a thing that is missing, not "muss noch arbeiten"
+    r"\b(?:muss|muessen) noch (?:\w+ ){0,5}?"
+    r"(?:\w*ge\w{2,}|(?:be|ver|ent|er|zer|ueber|unter)\w{2,}|\w{2,}ier)(?:t|en) werden\b"
+    r"|(?<!\bmir )(?<!\buns )(?<!\bdir )\b(?:fehlt|fehlen) noch\b"
+)
 
 
 def _still_to_do(parts: Sequence[str], new: Sequence[str], parents: Sequence[str]) -> str | None:
@@ -478,9 +482,12 @@ def _still_to_do(parts: Sequence[str], new: Sequence[str], parents: Sequence[str
     for part in parts:
         typed = chat_plans._words(part)
         plain = " ".join(typed)
-        if _STILL.search(plain) is None or not any(part in one or one in part for one in new):
+        if _STILL.search(plain) is None or "nichts" in typed or not any(part in one or one in part for one in new):
             continue
-        if not _is_question(typed, part) and re.search(rf"\b(?:{who}) (?:muss|muessen) noch\b", plain) is None:
+        if (
+            not _is_question(typed, part)
+            and re.search(rf"\b(?:{who}) (?:muss|muessen) noch\b|^(?:{who}) fehl(?:t|en) noch\b", plain) is None
+        ):
             return part
     return None
 
@@ -647,6 +654,22 @@ def _is_ahead(text: str, people: Sequence[tuple[str, ...]]) -> bool:
 def _is_only_a_wish(text: str, people: Sequence[tuple[str, ...]]) -> bool:
     """ "sag jonas nichts", "das ist privat": moss has done so."""
     return chat_plans.is_to_keep(text) and not _has_a_thing(text, matching.read(text, people))
+
+
+_MOST_IN_A_WISH: Final = 10
+
+
+def is_only_a_wish(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
+    """The same for a whole message, which then can only be about what was said before."""
+    is_short = len(text.split()) <= _MOST_IN_A_WISH and re.search(r"\d", text) is None
+    return is_short and _is_only_a_wish(chat_plans._one_form(text), _people(conn, member_id))
+
+
+def is_about_the_same(conn: sqlite3.Connection, member_id: int, text: str, before: str) -> bool:
+    """Can these two texts of reminders be about one thing? In doubt yes."""
+    people = _people(conn, member_id)
+    pairs = ((text, before), (before, text))
+    return any(matching.look(matching.read(a, people), [matching.Candidate(b)]) for a, b in pairs)
 
 
 def _may_be_an_answer(text: str, people: Sequence[tuple[str, ...]]) -> bool:

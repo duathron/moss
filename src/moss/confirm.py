@@ -93,6 +93,8 @@ class Answer:
     `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
     of it.
 
+    `is_private`: what was saved is only for its writer.
+
     `unsure`: an "ok" where only a `ja` counts. Nothing is done and the question still waits. `for_member`: the other
     parent, who gets what was saved. `chosen`: what became of the things that were picked, see `choose`. `saved_id`: the
     number of what was saved.
@@ -114,6 +116,7 @@ class Answer:
     for_member: int | None = field(default=None, compare=False)
     chosen: tuple[keep.Chosen, ...] = field(default=(), compare=False, repr=False)
     saved_id: int | None = field(default=None, compare=False, repr=False)
+    is_private: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -204,7 +207,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             if question is not None and (question.action, question.entry_id) == ("activate", asked.entry_id):
                 lost = None
         if row is not None:
-            _drop_offer(conn, member_id)  # consumed whatever comes next
+            _drop_offer(conn, member_id, now)  # consumed whatever comes next
         if asked is not None and (row is None or numbered is not None):
             about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
@@ -299,17 +302,21 @@ def _save(
     memory.end_undo(conn, member_id)
     if for_member is not None:
         memory.note_undo(conn, member_id, memory.Undo("remind", copy_id=number), now)
-    return Answer("saved", due_at, text=text, for_member=for_member, saved_id=number)  # stored exactly like this
+    # stored exactly like this
+    return Answer("saved", due_at, text=text, for_member=for_member, saved_id=number, is_private=private)
 
 
 def _is_alive(asked_at: int, now: int) -> bool:
     return 0 <= now - asked_at <= TTL_SECONDS
 
 
-def _drop_offer(conn: sqlite3.Connection, member_id: int) -> None:
+def _drop_offer(conn: sqlite3.Connection, member_id: int, now: int) -> None:
     """The one place where an offer goes, saved or not. Its text must leave the file."""
-    if conn.execute("DELETE FROM pending WHERE member_id = ?", (member_id,)).rowcount:
+    gone = conn.execute("DELETE FROM pending WHERE member_id = ? RETURNING text, private", (member_id,)).fetchall()
+    for text, private in gone:
         _mark_scrub(conn)
+        if private:
+            receipt.note_private(member_id, text, now)
 
 
 def _was_sent_since(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
@@ -327,7 +334,7 @@ def _drop_old(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         memory.take_question(conn, member_id)
     if offered is None or _is_alive(offered[2], now):
         return False
-    _drop_offer(conn, member_id)
+    _drop_offer(conn, member_id, now)
     return True
 
 
@@ -350,7 +357,7 @@ def lapse(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
         offered = _open(conn, member_id)[0]
         if offered is None or _is_alive(offered[2], now):
             return False
-        _drop_offer(conn, member_id)
+        _drop_offer(conn, member_id, now)
     if not conn.in_transaction:
         memory.scrub(conn)
     return True
@@ -373,16 +380,31 @@ def offer(
 ) -> None:
     """`for_member`: it is for the other parent. It takes the place of an older offer. `private`: it comes from
     something private. What the message itself says of that `chat` notes for every offer (`keep_offer_private`)."""
-    _drop_offer(conn, member_id)
+    _drop_offer(conn, member_id, now)
     conn.execute(
         "INSERT INTO pending (member_id, text, due_at, created_at, for_member, private) VALUES (?, ?, ?, ?, ?, ?)",
         (member_id, proposal.text, int(proposal.at.timestamp()), now, for_member, private),
     )
 
 
-def keep_offer_private(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
-    """The message that led to the offer from `begun` on says that it is private, so what is saved will be too."""
-    conn.execute("UPDATE pending SET private = 1 WHERE member_id = ? AND created_at >= ?", (member_id, begun))
+@dataclass(frozen=True, repr=False)
+class Offered:
+    text: str
+    due_at: int
+    asked_at: int
+    for_member: int | None
+    is_private: bool
+
+
+def offered(conn: sqlite3.Connection, member_id: int, now: int) -> Offered | None:
+    """The offer that still waits for its yes. Changes nothing."""
+    row = _open(conn, member_id)[0]
+    return None if row is None or not _is_alive(row[2], now) else Offered(*row[:4], bool(row[4]))
+
+
+def keep_offer_private(conn: sqlite3.Connection, member_id: int) -> None:
+    """The parent has said that what is offered is private, so what is saved will be too."""
+    conn.execute("UPDATE pending SET private = 1 WHERE member_id = ?", (member_id,))
 
 
 def ask_choice(conn: sqlite3.Connection, member_id: int, options: Sequence[memory.Option], now: int) -> bool:
@@ -512,7 +534,7 @@ def _replace(
     conn.execute("BEGIN IMMEDIATE")
     try:
         memory.take_question(conn, member_id)
-        _drop_offer(conn, member_id)
+        _drop_offer(conn, member_id, 0)
         if offered is not None:
             conn.execute(
                 "INSERT INTO pending (member_id, text, due_at, created_at, for_member, private) "
@@ -580,7 +602,7 @@ def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
     """What moss has asked from `begun` on stood in an answer that did not get out: no `ja` may reach it."""
     offered, question = _open(conn, member_id)
     if offered is not None and offered[2] >= begun:
-        _drop_offer(conn, member_id)
+        _drop_offer(conn, member_id, begun)
     if question is not None and question.asked_at >= begun:
         memory.take_question(conn, member_id)
 

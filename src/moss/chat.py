@@ -7,12 +7,12 @@ No log line carries a text, an address or an id.
 
 Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, a simple answer to the
 question after a doctor, if nothing else waits; `sundays.answer`, the same for a question of the first two weeks;
-`chat_plans.notes_answer`, the same for the question in the evening about notes; the
-answer to a choice; `erledigt` while something is asked, which lets no question go; the yes or no; `protocol.claim`;
-`Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped `Kopf leeren`; `more.first`;
-`chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `sundays.not_understood`; `brain.understand`,
-and for another intent its owner. If nobody claims a message, it is as if they were not asked. Below the answer stands
-the next question of the first day (`sundays.go_on`).
+`_only_a_wish`, "das ist privat" about the last offer or save; `chat_plans.notes_answer`, the same for the question
+in the evening about notes; the answer to a choice; `erledigt` while something is asked, which lets no question go;
+the yes or no; `protocol.claim`; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped
+`Kopf leeren`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`;
+`sundays.not_understood`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as
+if they were not asked. Below the answer stands the next question of the first day (`sundays.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
 stays pending. After `answer` has committed, the database calls are the ones that ARE the requested action
@@ -54,9 +54,11 @@ from moss import (
     pilot,
     protocol,
     receipt,
+    scheduler,
     settling,
     state,
     sundays,
+    thinking,
     visits,
 )
 from moss import more as parts
@@ -89,6 +91,7 @@ from moss.cli_text import (
     HEALTH_TEXT,
     HELP_TEXT,
     HOUR_OR_HOUSE_TEXT,
+    KEPT_PRIVATE_TEXT,
     LAPSED_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
@@ -98,6 +101,7 @@ from moss.cli_text import (
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
     NOTHING_OPEN_TEXT,
+    ONLY_YOU_TEXT,
     OPEN_NOTE,
     PAST_TEXT,
     PAUSE_HINT_TEXT,
@@ -195,6 +199,7 @@ class _Turn:
     is_protocol: bool = False  # the message was about the protocol itself: no entry
     is_kind: bool = False  # only a kind word: whatever moss has asked is still asked
     is_kept: bool = False  # "privat: …", or the answer to a question of moss about such a message
+    is_only_a_wish: bool = False  # "das ist privat" and nothing else: no list may go to Claude with it
 
 
 def when_text(at: datetime) -> str:
@@ -301,6 +306,7 @@ def _answered_text(
             name = _safely(conn, member_id, who, None) or "den anderen Elternteil"
             return SAVED_FOR_TEXT.format(name=name, when=when, text=answered.text), None
         core = SAVED_TEXT.format(when=when, text=answered.text)
+        core += f" {ONLY_YOU_TEXT}" if answered.is_private else ""
         return core, PAUSE_NOTE.format(until=hhmm(end)) if end is not None and answered.due_at < end else None
     if answered.outcome in ALARM_TEXTS:
         return ALARM_TEXTS[answered.outcome], None
@@ -357,7 +363,9 @@ def _understood_text(
     turn.by = _BY.get(understood.reason, "code")
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
         turn.by = "code"
-    if isinstance(outcome, brain.Offer) and (both := _two_reminders(text, outcome.proposal, understood.now)):
+    if isinstance(outcome, brain.Offer) and (
+        both := _two_reminders(text, outcome.proposal, understood.now, is_kept=turn.is_kept)
+    ):
         core, turn.asks = both, True
         chat_plans.end_talk(member_id)
     elif isinstance(outcome, brain.Offer):
@@ -428,11 +436,41 @@ _A_CLOCK: Final = re.compile(
 )
 
 
+_BEFORE_IT: Final = re.compile(  # "sag mir vorher bescheid", "spätestens um 12", "für 9 uhr": not at that time
+    r"\b(?:vorher|davor|vorab|(?:recht)?zeitig|frueh genug|bevor|ehe|spaetestens|(?:bis|vor|fuer) (?:um )?\d)\b"
+)
+_TELLS: Final = re.compile(r"\b(?:sag|sagt|gib|schreib|melde?|meldet|erinner[et]?|weck|stups|ruf)\b(?: (\w+))?")
+_TO_ME: Final = chat_plans._set(  # what can stand behind that verb if the writer is to be told
+    """mir mich uns bescheid was es das dich mal bitte doch dann da einfach noch nochmal am an so heute morgen
+    uebermorgen frueh morgens vormittags mittags nachmittags abends abend nachts montag dienstag mittwoch donnerstag
+    freitag samstag sonnabend sonntag"""
+)
+_BEGINS_OR_ENDS: Final = re.compile(
+    r"\b(?:ist|sind|findet|macht|schliess\w*|oeffne\w*|geht|beginn\w*|start\w*|faengt|faehrt|kommt|endet|hoert)\b"
+)
+
+
+def _is_that_time(text: str, thing: str) -> bool:
+    """Is the one time in this sentence the one to be told at? Not the time of the event itself, nor one for the other
+    parent. In doubt no, then moss asks."""
+    whole = thinking._fold(text)
+    told = _TELLS.findall(thinking._fold(_A_CLOCK.sub(" ", text)))
+    if _BEFORE_IT.search(whole) is not None or any(word and word not in _TO_ME for word in told):
+        return False
+    clause = next((one for one in re.split(r"[,;.!]\s+|\s+und\s+", text) if _A_CLOCK.search(one)), "")
+    if _TELLS.search(thinking._fold(clause)) is not None:
+        return True
+    has_the_thing = bool({*chat_dates._keys(thing)} & {*chat_dates._keys(clause)})
+    return has_the_thing and _BEGINS_OR_ENDS.search(thinking._fold(clause)) is None
+
+
 def _with_its_time(text: str, asked: brain.Ask, now: datetime) -> Proposal | None:
     """ "ich muss morgen die werkstatt anrufen, sag um 9 bescheid": Claude has seen no time in one piece, but the
     sentence holds exactly one day and one time of day. None: more than one of them, or none, so moss has to ask."""
     clocks = [clock[0].strip() for clock in _A_CLOCK.finditer(text)]
     if asked.missing != "time" or asked.text is None or len(clocks) != 1:
+        return None
+    if not _is_that_time(text, asked.text):
         return None
     day = chat_plans.day_in(_A_CLOCK.sub(" ", text), int(now.timestamp()))
     if day is None:
@@ -457,7 +495,7 @@ _AND_AT: Final = re.compile(
 )
 
 
-def _two_reminders(text: str, first: Proposal, now: datetime) -> str | None:
+def _two_reminders(text: str, first: Proposal, now: datetime, *, is_kept: bool) -> str | None:
     """Two times in one sentence: moss stores one at a time, and never one with the other inside. Both come
     back as sentences to send, if the code reads each of them as it was meant."""
     found = _AND_AT.search(text)
@@ -477,7 +515,7 @@ def _two_reminders(text: str, first: Proposal, now: datetime) -> str | None:
         if not isinstance(read, brain.Offer) or (read.proposal.at, read.proposal.text) != (at, what):
             return TWO_REMINDERS_TEXT
         # each of them comes as a message of its own, and must still say that it is private
-        is_lost = chat_plans.is_to_keep(text) and not chat_plans.is_to_keep(line)
+        is_lost = is_kept and not chat_plans.is_to_keep(line)
         lines.append(f"{line}, nur für mich" if is_lost else line)
     return "\n".join([TWO_REMINDERS_TEXT, *lines])
 
@@ -724,8 +762,45 @@ def _new_text(
             turn.is_kind = True
             return kind, None, False  # as above: nothing is stored
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
-    engine = None if turn.was.stays_here else engine
+    engine = None if turn.was.stays_here or turn.is_only_a_wish else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
+
+
+def _with_the_mark(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> str:
+    """The one place where the offer in this reply becomes private: the message says so, or it corrects an offer that
+    was. The question says it too, so that a parent sees at once if moss has missed it."""
+    offered = confirm.offered(conn, member_id, now)
+    if offered is None or offered.asked_at != now:
+        return reply
+    before = receipt.private_before(member_id, now)
+    if not (turn.is_kept or offered.is_private):
+        if before is None or not chat_over.is_about_the_same(conn, member_id, offered.text, before):
+            return reply
+    confirm.keep_offer_private(conn, member_id)
+    return reply if offered.for_member is not None else _only_you(reply)
+
+
+def _only_you(question: str) -> str:
+    text, asks, rest = question.partition("\nRichtig?")
+    return f"{text}. {ONLY_YOU_TEXT}{asks}{rest}" if asks else f"{question}\n{ONLY_YOU_TEXT}"
+
+
+def _only_a_wish(conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn) -> str | None:
+    """ "das ist privat" right after something for oneself was offered or saved. None: it is something else, or there
+    is nothing it could mean."""
+    turn.is_only_a_wish = turn.is_kept and chat_over.is_only_a_wish(conn, member_id, text)
+    if not turn.is_only_a_wish:
+        return None
+    if (offered := confirm.offered(conn, member_id, now)) is not None and offered.for_member is None:
+        confirm.keep_offer_private(conn, member_id)
+        at = datetime.fromtimestamp(offered.due_at, TZ)
+        return _only_you(ASK_TEXT.format(when=when_text(at), text=offered.text))
+    if confirm.waiting(conn, member_id) or (number := receipt.saved_last(member_id, now)) is None:
+        return None
+    if (kept := scheduler.keep_private(conn, member_id, number)) is None:
+        return None
+    turn.said = receipt.LastText("info", now, number, thing=f"Vergiss Erinnerung {number}")
+    return KEPT_PRIVATE_TEXT.format(text=kept)
 
 
 def _where_it_belongs(
@@ -932,11 +1007,10 @@ def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply
 @contextmanager
 def _one_message(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> Iterator[_Turn]:
     """All that is changed in here belongs together for `zurück`, and the reply is the last text of moss afterwards."""
-    turn, was = _Turn(knew, is_kept=chat_plans.is_to_keep(text)), protocol.before(conn, member_id, now)
+    is_kept = chat_plans.is_to_keep(text, chat_plans.called(conn, member_id))
+    turn, was = _Turn(knew, is_kept=is_kept), protocol.before(conn, member_id, now)
     with memory.one_operation(conn, member_id):
         yield turn
-        if turn.is_kept:
-            confirm.keep_offer_private(conn, member_id, now)
     _note_reply(conn, member_id, now, turn)
     _safely(conn, member_id, partial(_count, conn, member_id, now, turn), None)
     _safely(conn, member_id, partial(_write_down, conn, member_id, text, now, turn, was), None)
@@ -968,8 +1042,8 @@ def respond(
             knew is not None
             and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None
         ):
-            turn.reply = crossed
-            return [Outbound(msg.sender, crossed)]
+            turn.reply = _with_the_mark(conn, member_id, now_ts, turn, crossed)
+            return [Outbound(msg.sender, turn.reply)]
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
         turn.by = "code"  # unless `_understood_text` finds out something else
         turn.first = first = state.first_contact(conn, member_id, now_ts)
@@ -983,6 +1057,8 @@ def respond(
             done = settled.text
             if settled.way_out is not None:
                 turn.said = receipt.LastText("info", now_ts, about="setting", thing=settled.way_out)
+        if done is None:
+            done = _only_a_wish(conn, member_id, msg.text, now_ts, turn)
         if done is None:
             can_know = None if knew is None else knew.text
             done = chat_plans.notes_answer(conn, member_id, msg.text, now_ts, engine, send_now, can_know)
@@ -1006,7 +1082,9 @@ def respond(
         else:
             core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
             if (how := _way_out(answered)) is not None:
-                turn.said = receipt.LastText("info", now_ts, thing=how)
+                own = answered.saved_id if answered.for_member is None else None
+                turn.said = receipt.LastText("info", now_ts, own, thing=how)
+        core = _with_the_mark(conn, member_id, now_ts, turn, core)
         # decided on the bare core, before any prefix; the help says itself who is speaking
         is_help_text = core == HELP_TEXT
         if visit is None and not is_help_text:

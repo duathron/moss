@@ -348,7 +348,7 @@ def test_a_long_list_of_steps_is_not_lost_when_claude_fails(say: Chat, claude: F
 
 
 def test_a_private_regular_order_is_asked_before_claude(say: Chat, claude: Fake) -> None:
-    assert say("plane privat jeden Montag Turnen").endswith("Nur für dich geht es nicht.") and claude.sent == []
+    assert "Nur für dich geht es nicht." in say("plane privat jeden Montag Turnen") and claude.sent == []
 
 
 # ---- after the Skeptic: a time of several days, one word, a letter that waits ----
@@ -1034,7 +1034,8 @@ def test_a_draft_has_a_drawn_gap_and_what_its_reader_has_noted(say: Chat, claude
     say(f"antwort {other}: 7 Affen")
     claude.answers += [
         {"text": "Kommt! Bitte sagt bis ______ Bescheid (Tel. ____).", "luecken": ["Tag ___"]},
-        *({"text": f"Kommt ___, {bad}", "luecken": []} for bad in ("KIND___1", "____KIND_1", "KIND_", "_1", "a __ b")),
+        *({"text": f"Kommt ___, {bad}", "luecken": []} for bad in ("KIND___1", "____KIND_1", "KIND_", "_1")),
+        {"text": "Name:______ und __ Kinder", "luecken": []},
     ]
     said = say(f"vorbereiten {number}: Einladung")
     assert "Bitte sagt bis … Bescheid (Tel. …)." in said and "„Tag …“" in said
@@ -1049,9 +1050,15 @@ def test_a_draft_has_a_drawn_gap_and_what_its_reader_has_noted(say: Chat, claude
         "Einladung",
     )
     assert not any(word in claude.text for word in ("Brote", "Affen", "Erna"))
-    for _ in range(5):
+    for _ in range(4):
         assert say(f"vorbereiten {number}: Einladung").startswith("Dazu ist mir nichts Brauchbares eingefallen.")
-    assert claude.answers == []
+    assert "Name: … und … Kinder" in say(f"vorbereiten {number}: Einladung") and claude.answers == []
+    with pytest.MonkeyPatch.context() as patch:  # every note is asked for names once more, whatever plan it is for
+        patch.setattr(chat_facts, "hold", lambda _conn, _me, text, _now: "HELD" if "Affen" in text else None)
+        assert say(f"vorbereiten {number}: Einladung") == "HELD"
+    for text, is_taken in (("Kekse bis ___ holen", False), ("Kekse holen", True)):  # only a draft has gaps
+        claude.answers += [answer(step(text, "2027-01-20"))]
+        assert ("Kekse" in say(f"denk {number}")) is is_taken and claude.answers == []
 
 
 def test_in_the_evening_moss_asks_once_about_notes_that_wait(say: Chat, claude: Fake) -> None:
@@ -1072,8 +1079,25 @@ def test_in_the_evening_moss_asks_once_about_notes_that_wait(say: Chat, claude: 
 
     say(f"antwort {number}: 8 Kinder")
     say(f"antwort {number}: bei uns daheim")
+    closed = active(say.conn, plan("Oper"))  # noted last, but over by the evening
+    say(f"antwort {closed}: 3 Karten")
+    say.conn.execute("UPDATE entry SET status = 'done', finished_at = ? WHERE id = ?", (NOW, closed))
     first = evening(0)
-    assert first[M1].endswith(f"\n{asks} Soll ich damit jetzt neu nachdenken? Antworte ja oder nein.")
+    ask = f"\n{asks} Soll ich damit jetzt neu nachdenken? Danach lest ihr das beide. Antworte ja oder nein."
+    assert first[M1].endswith(ask)
+    wish, asked_at = "Erinnere mich morgen um 9 Uhr an Brot", int(NOW_DT.timestamp()) + at(19)
+    assert "Richtig?" in say(wish, delay=at(19)) and "Gespeichert" in say("ja", delay=at(19))  # another question
+    assert "nachdenken" not in say("ja", delay=at(19)) and claude.sent == []
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    chat_plans.end_visits_after(M1, "Welcher Tag?")  # any reply that asks something
+    assert "nachdenken" not in say("ja", delay=at(19)) and claude.sent == []
+    say(wish, delay=at(19))
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "Gespeichert" in say("ja", delay=at(19)) and claude.sent == []
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "nachdenken" not in say("ja", delay=at(8) + 86400) and claude.sent == []  # another day
+    chat_plans.ask_about_notes(M1, number, asked_at)
+    assert "Schreib: zurück" in say("programm ist gelesen", delay=at(19))  # that is no question
     assert M2 in first and "Theater" not in first[M2]
     claude.answers += ["net", {"schritte": [], "fragen": []}]
     assert say("ok", delay=at(19)) and claude.sent == []  # it may mean the step above

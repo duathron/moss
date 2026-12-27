@@ -689,11 +689,30 @@ def _not_a_person(
     return chat_facts.Hint(text, "children")
 
 
+_A_COMPOUND: Final = re.compile(r"\b(?:ü|ue)berraschungs\w+", re.IGNORECASE)  # "Überraschungseier": no secret
+
+
+def _refused_as_private(read: chat_facts.Found | chat_facts.Hint, typed: str) -> str | None:
+    """Both parents always read what comes regularly and what is counted. If the message says that it is private,
+    nothing is stored, and no example is shown either: that one would no longer say so."""
+    if not chat_plans.is_to_keep(_A_COMPOUND.sub("", typed)):
+        return None
+    found = read.contents if isinstance(read, chat_facts.Found) else ()
+    topic = read.topic if isinstance(read, chat_facts.Hint) else None
+    if topic == "food" or any(isinstance(one, Stock) for one in found):
+        return chat_plans.NOT_ONLY_FOR_YOU.format(what="einem Vorrat, und den")
+    if topic == "paper" or any(isinstance(one, Rhythm) for one in found):
+        return chat_plans.NOT_ONLY_FOR_YOU.format(what="etwas Regelmäßigem, und das")
+    return None
+
+
 def _enter(
     conn: sqlite3.Connection, member_id: int, found: chat_facts.Found, typed: str, now: int, asking: Asking | None
 ) -> str:
     """Store what was told and ask about the first of it. `asking`: the question it answers, if it does."""
     about = None if asking is None else _question(asking)[1]
+    if (refused := _refused_as_private(found, typed)) is not None:
+        return refused
     if asking is not None and asking.topic == "food":
         found = chat_facts.Found(tuple(_for_animal(c, _label(conn, member_id, about)) for c in found.contents))
     try:
@@ -926,6 +945,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
             ):
                 return _enter(conn, member_id, fits, text, now, asking)
         if isinstance(read, chat_facts.Hint):
+            if (refused := _refused_as_private(read, text)) is not None:
+                return refused
             if read.part is not None:
                 return _ask_on(conn, member_id, read, read.part, text, now)
             return _tell(conn, member_id, read, now)
@@ -1206,7 +1227,8 @@ def runs_out(
     is_stored = _stock_of(conn, member_id, short.name) is not None
     if not is_told and not (short.is_plain and (is_stored or chat_over.is_used_up(short.name))):
         return None
-    return _tell(conn, member_id, chat_facts.short_hint(short.name, is_stored=is_stored), now), short.rest
+    hint = chat_facts.short_hint(short.name, is_stored=is_stored)
+    return _refused_as_private(hint, text) or _tell(conn, member_id, hint, now), short.rest
 
 
 def handle(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str:

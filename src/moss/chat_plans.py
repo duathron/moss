@@ -24,7 +24,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from moss import auth, brain, chat_facts, confirm, family, keep, last_time, memory, parse, privacy, state, thinking
-from moss.cli_text import DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
+from moss.cli_text import BACK_HINT, DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNSEEN_TEXT, quote
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 from moss.store import asking, person_of
@@ -1346,7 +1346,7 @@ _ASKS_YES_OR_NO: Final = re.compile(r"\?|\bja oder nein\b|\b(?:ja|nein) \d")
 def end_visits_after(member_id: int, reply: str) -> None:
     """The last question of moss counts: if this reply asks something, the one after a visit or about notes is over.
     Read from the text and from memory only: after an answer that is stored nothing may fail."""
-    if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply)) is not None:
+    if has_asked(member_id) or _ASKS_YES_OR_NO.search(_IN_QUOTES.sub("", reply).replace(BACK_HINT, "")) is not None:
         end_visits(member_id)
         _state(member_id).notes = None
 
@@ -2428,15 +2428,18 @@ _REGULAR: Final = re.compile(
 )
 
 
+NOT_ONLY_FOR_YOU: Final = (
+    "Das klingt nach {what} könnt ihr immer beide lesen. " + NOTHING_CHANGED + " Nur für dich geht es "
+    "nicht. Was geht, ist eine Erinnerung für einen Tag: Erinnere mich am Montag um 9 Uhr an …, nur für mich"
+)
+
+
 def _not_regular(text: str, now: int, private: bool) -> None:
     """Something regular is no plan: read as one it would happen once. Part V9 keeps it, but always for both parents."""
     if _REGULAR.search(text) is None:
         return
-    if private:
-        raise _No(
-            f"Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. {NOTHING_CHANGED} "
-            "Nur für dich geht es nicht."
-        )
+    if private or is_to_keep(text):
+        raise _No(NOT_ONLY_FOR_YOU.format(what="etwas Regelmäßigem, und das"))
     said = " ".join(text.split())
     way = "schreib, was ansteht, und dahinter jeden und den Wochentag."
     found = chat_facts.sentence(said, _today(now))
@@ -3156,7 +3159,14 @@ _QUIET: Final = re.compile(  # beside the words of `thinking._SECRET`
     r"|\b(?:kein(?:e[rnm]?)?|niemand\w*|nicht (?:jeder|alle)) (?:\S+ ){0,4}"
     r"(?:wissen|weiss|erfahren|erfaehrt|sehen|sieht|be?merk\w*|merk(?:en|t)|mitbek\w*|mitkrieg\w*|ahn(?:en|t)"
     r"|(?:weiter)?sagen|(?:weiter)?erzaehl\w*)\b"
+    r"|\bohne dass (?:\S+ ){1,4}(?:be?merk\w*|merk(?:en|t)|weiss|wissen|erfaehrt|erfahren|sieht|sehen|mitbek\w*"
+    r"|mitkrieg\w*)\b"
+    r"|\bgeht (?:\S+ ){0,2}nur mich\b|\bgeht (?:\S+ ){1,3}nichts an\b"
+    r"|\bnicht fuer (?:ihn|(?:den |meinen )?(?:mann|papa)|(?:die |meine )?(?:frau|mama))\b"
 )
+_ALSO_PRIVATE: Final = _set("private privates privater privaten")
+_COLON_OF_A_HEAD: Final = re.compile(r":(?!\d\d)")
+_MOST_IN_A_HEAD: Final = 4
 _ROUND_BIRTHDAY: Final = re.compile(  # no day of a month has such a number
     r"\b(?:zum|zu \w+em|fuer (?:den|\w+en)) "
     r"(?:(?:[4-9]0|100)\b(?! ?(?:mal|prozent|euro|cent|%|meter|km|kg|liter|cm|minuten))"
@@ -3173,14 +3183,34 @@ _SOMEBODY: Final = re.compile(  # whom the word can mean without being on the li
 )
 
 
+def _is_meant_private(text: str) -> bool:
+    """ "private Erinnerung: …", "…, privt": a form of "privat", or that word with one wrong letter, but only where such
+    a word is said about the message: in front, before a colon or at the end. "die private Krankenkasse" is a thing."""
+    words = _words(text)
+    head, *behind = _COLON_OF_A_HEAD.split(text, maxsplit=1)
+    front = _words(head) if behind else []
+    said = {*words[:1], *words[-1:], *(front if len(front) <= _MOST_IN_A_HEAD else ())}
+    slips = (one for one in said if privacy._is_near("privat", one, 1))
+    return bool(said & _ALSO_PRIVATE) or any(slips)
+
+
 def asks_for_silence(text: str) -> bool:
-    """ "bitte vertraulich", "das soll keiner wissen"."""
-    return _QUIET.search(thinking._fold(text)) is not None
+    """ "bitte vertraulich", "das soll keiner wissen", "private Erinnerung: …"."""
+    return _QUIET.search(thinking._fold(text)) is not None or _is_meant_private(text)
 
 
-def is_to_keep(text: str) -> bool:
-    """Does the parent say that this is private: "nur für mich", "das soll keiner wissen", "sag jonas nichts"?"""
-    return _for_me(text)[1] or asks_for_silence(text) or thinking._SECRET.search(thinking._fold(text)) is not None
+def is_to_keep(text: str, others: Iterable[str] = ()) -> bool:
+    """Does the parent say that this is private: "nur für mich", "das soll keiner wissen", "sag jonas nichts"?
+    `others`: how the other parent is called, for "nicht für jonas"."""
+    folded = thinking._fold(text)
+    if _for_me(text)[1] or asks_for_silence(text) or thinking._SECRET.search(folded):
+        return True
+    return any(re.search(rf"\bnicht fuer {re.escape(thinking._fold(one))}\b", folded) for one in others)
+
+
+def called(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    """How the other parent is called."""
+    return [name for who, name in _names(conn, member_id).items() if who != member_id]
 
 
 def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged: str = "") -> bool:
@@ -4762,12 +4792,17 @@ def _note_answer(
     answers[entry.id] = noted = [*before, *kept]  # behind the others: `fertig` means the plan answered last
     said = f"Notiert für {quote(plan.title)}: {_quoted(map(_short_reply, noted))}."
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
-    # once for all that is noted together. A plan that Claude has not judged yet can become one for both
-    is_first = not before and (not entry.private or _is_unjudged(conn, entry.id))
+    is_first = not before and _will_be_for_both(conn, entry)  # once for all that is noted together
     return " ".join(filter(None, (refused, said, ways, BOTH_WILL_READ if is_first else "")))
 
 
 BOTH_WILL_READ: Final = "Nach fertig lest ihr das beide."
+BOTH_READ_THEN: Final = "Danach lest ihr das beide."
+
+
+def _will_be_for_both(conn: sqlite3.Connection, entry: memory.Entry) -> bool:
+    """A plan that Claude has not judged yet can become one for both."""
+    return not entry.private or _is_unjudged(conn, entry.id)
 
 
 def _about_health(entry: memory.Entry, plan: Plan) -> str:
@@ -4840,7 +4875,8 @@ def notes_question(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[
         count = "eine Antwort" if len(replies) == 1 else f"{len(replies)} Antworten"
         text = f"Zu {quote(plan.title)} hast du mir {count} gegeben, die noch nicht eingeplant "
         text += "ist" if len(replies) == 1 else "sind"
-        return entry.id, f"{text}. Soll ich damit jetzt neu nachdenken? Antworte ja oder nein."
+        both = f" {BOTH_READ_THEN}" if _will_be_for_both(conn, entry) else ""
+        return entry.id, f"{text}. Soll ich damit jetzt neu nachdenken?{both} Antworte ja oder nein."
     return None
 
 

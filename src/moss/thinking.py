@@ -309,8 +309,8 @@ def _iso_day(text: str) -> date | None:
 
 
 # "Bitte sagt bis ______ Bescheid": the filter takes a "_" for a piece of a placeholder. One that touches a letter, a
-# digit or a placeholder stays, and is refused there.
-_DRAWN_GAP: Final = re.compile(r"(?<!\w)_{3,}(?!\w)")
+# digit or a placeholder stays, and is refused there. "Name:…" would look like a link.
+_DRAWN_GAP: Final = re.compile(r"(?:(?<=\w)(:))?(?<!\w)_{2,}(?!\w)")
 
 
 def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
@@ -327,7 +327,11 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
         if field == _GIFT_FIELD:
             return
         if field not in _DAY_FIELDS:
-            sent.append(_DRAWN_GAP.sub("…", tidy(text)) if filtered.run == "vorbereiten" else tidy(text))
+            sent.append(
+                _DRAWN_GAP.sub(lambda m: ": …" if m[1] else "…", tidy(text))
+                if filtered.run == "vorbereiten"
+                else tidy(text)
+            )
         elif _HIDDEN_DAY.fullmatch(text):
             sent.append(text)
 

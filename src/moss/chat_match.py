@@ -413,7 +413,7 @@ def _is_ahead(said: str, words: set[str], when: _When | None, is_told: bool) -> 
 @dataclass(frozen=True, repr=False)
 class _Thing:
     """`day`: when it is due. `is_sent`: a reminder that has gone out. `is_kept`: one that is private. Its parent may
-    still hand it over, after a yes. The rest is for steps."""
+    still hand it over, after a yes. `is_from_them`: the other parent has made it. The rest is for steps."""
 
     kind: Literal["step", "alarm", "stock", "rhythm"]
     number: int
@@ -424,6 +424,7 @@ class _Thing:
     due_at: int = 0
     is_sent: bool = False
     is_kept: bool = False
+    is_from_them: bool = False
     owner: int | None = None
     is_open: bool = False
     is_private: bool = False
@@ -519,7 +520,10 @@ class _Desk:
         open_now, done = [], []
         for one in memory.own_reminders(self.conn, self.me):
             on, is_sent = _day_of(one.due_at), one.id in sent
-            thing = _Thing("alarm", one.id, one.text, on, due_at=one.due_at, is_sent=is_sent, is_kept=one.private)
+            by = one.from_member is not None
+            thing = _Thing(
+                "alarm", one.id, one.text, on, due_at=one.due_at, is_sent=is_sent, is_kept=one.private, is_from_them=by
+            )
             if not one.done or (one.id in sent and sent[one.id] is None):
                 open_now.append(thing)
             elif one.id in sent or one.due_at > self.now:
@@ -1079,7 +1083,7 @@ class _Desk:
     def _may_be_for_them(self, thing: _Thing) -> bool:
         """A reminder that the other parent has not read yet, and that is private, or names them or a gift nobody else
         is named for."""
-        if thing.kind != "alarm":
+        if thing.kind != "alarm" or thing.is_from_them:
             return False
         if thing.is_kept or {*_keys(thing.text)} & {*self.other_keys}:
             return True

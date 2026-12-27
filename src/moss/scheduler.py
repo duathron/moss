@@ -263,6 +263,15 @@ def add_reminder(
     return cur.lastrowid
 
 
+def keep_private(conn: sqlite3.Connection, member_id: int, reminder_id: int) -> str | None:
+    """A parent says afterwards that an own reminder is private. Its text, or None if it is not there."""
+    row = conn.execute(
+        "UPDATE reminder SET private = 1 WHERE id = ? AND member_id = ? AND from_member IS NULL RETURNING text",
+        (reminder_id, member_id),
+    ).fetchall()
+    return row[0][0] if row else None
+
+
 def _sender(conn: sqlite3.Connection, reminder_id: int, by: int | None) -> str:
     [(member_id,)] = conn.execute("SELECT member_id FROM reminder WHERE id = ?", (reminder_id,)).fetchall()
     return sender_words(conn, member_id, by)

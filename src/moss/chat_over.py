@@ -384,6 +384,9 @@ _IS_SAID: Final = _set(  # a clause with its own verb tells something, and asks 
     meint findet glaubt braucht bleibt bleibe bleiben nimmt nehme nehm bringt bringe bring holt hole hol
     vergessen versucht versuche gerade"""
 )
+# With one of these the message tells something, or asks moss or the other parent for it.
+_NO_WISH: Final = _set("gestern vorgestern du kannst könntest dass weil damit obwohl bevor nachdem wann warum alles")
+_CALLED: Final = _set("papa mama papi mami schatz schatzi liebling liebes")
 _POINTS_BACK: Final = _set("was etwas das da dafür dazu die den es")
 _CLAUSES: Final = re.compile(r"\s*(?:[,;]|(?<=[^\W\d])[.!])\s*")
 
@@ -417,8 +420,20 @@ def _is_errand(clause: str, people: Sequence[tuple[str, ...]]) -> bool:
     return not said.done and not any(one.kind in ("participle", "state") for one in said.doings)
 
 
-def _wish(parts: Sequence[str], new: Sequence[str], people: Sequence[tuple[str, ...]], now: int) -> _Wished | None:
+def _is_for_a_parent(clause: str, parents: Sequence[str]) -> bool:
+    """ "jonas brot holen", "schatz": a parent in front is asked to do it."""
+    typed = [key(w) for w in chat_plans._WORD.findall(clause)]
+    if typed[:1] and typed[0] in _set("mein meine"):
+        return typed[1:2] in (["mann"], ["frau"])
+    return bool(typed) and typed[0] in {*_CALLED, *map(key, parents)}
+
+
+def _wish(
+    parts: Sequence[str], new: Sequence[str], people: Sequence[tuple[str, ...]], parents: Sequence[str], now: int
+) -> _Wished | None:
     """What to get or to do in the parts that Claude takes for new, without a word of need."""
+    if any({*map(key, chat_plans._WORD.findall(part))} & _NO_WISH for part in parts):
+        return None
     for n, part in enumerate(parts):
         if not any(part in one or one in part for one in new) or _is_question(chat_plans._words(part), part):
             continue
@@ -427,6 +442,10 @@ def _wish(parts: Sequence[str], new: Sequence[str], people: Sequence[tuple[str, 
         if at is None:
             continue
         before, others = clauses[:at], [*parts[:n], *parts[n + 1 :]]
+        if any({*map(key, one.split())} & _NO_NEED for one in before):
+            return None  # "hab keine lust zu putzen, kuchen kaufen"
+        if any(_is_for_a_parent(one, parents) for one in (clauses[at], *(b for b in before if len(b.split()) == 1))):
+            return None
         is_named = any(map(_is_thing, matching.read(clauses[at], people).things))
         if not is_named and not (before and {*map(key, clauses[at].split())} & _POINTS_BACK):
             return None
@@ -539,17 +558,13 @@ def take_up(
             return Taken(f"{TWO_TIMES_TEXT}\n{_once_more([*halves, *rest], is_asked=False)}")
         if proposal is not None:
             return Taken(_once_more(rest), proposal)
-        planned = chat_plans.step_for_a_plan(conn, member_id, need, typed, now)
-        if planned is None:
-            planned = chat_plans.small_plan(conn, member_id, need, now, message=typed)
+        planned = chat_plans.small_plan(conn, member_id, need, now, message=typed)
         if planned is not None:
             return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
-    if may_plan and found is not None and (wish := _wish(parts, found.new, people, now)) is not None:
-        planned = None if wish.occasion else chat_plans.step_for_a_plan(conn, member_id, wish.text, typed, now)
-        if planned is None:
-            planned = chat_plans.small_plan(
-                conn, member_id, wish.text, now, message=typed, occasion=wish.occasion, is_wish=True
-            )
+    if may_plan and found is not None and (wish := _wish(parts, found.new, people, names, now)) is not None:
+        planned = chat_plans.small_plan(
+            conn, member_id, wish.text, now, message=typed, occasion=wish.occasion, is_wish=True
+        )
         if planned is not None:
             rest = [one for one in wish.rest if not _is_only_a_wish(one, people)]
             return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
@@ -579,15 +594,20 @@ def take_up(
     return None
 
 
+_WAS: Final = _set("war waren wars hatte hatten hatt gewesen wurde wurden worden vorbei fertig rum weg überstanden")
+_PARTICIPLE: Final = re.compile(r"(?:\w{2,4})?ge\w{2,}t|(?:ver|be|ent|er|zer)\w{3,}t")
+
+
 def _is_ahead(text: str, people: Sequence[tuple[str, ...]]) -> bool:
-    """Is a distance in it one to plan for? Not in "ist in 3 wochen vorbei", "kein zahnarzt" or a question."""
+    """Is a distance in it one to plan for? Not in "ist in 3 wochen vorbei", "kein zahnarzt", a question or a report."""
     typed = chat_plans._words(text)
-    if (
-        not typed
-        or _is_question(typed, text)
-        or {*typed} & (_NO_NEED - {"nicht"} | _set("vorbei fertig rum überstanden"))
-    ):
+    if not typed or _is_question(typed, text) or {*map(key, typed)} & (_NO_NEED - {"nicht"} | _WAS):
         return False
+    said, known = matching.read(text, people), words.load().known
+    if said.done or any(one.kind == "participle" for one in said.doings):
+        return False
+    if any(_PARTICIPLE.fullmatch(key(word)) and word.capitalize() not in known for word in typed):
+        return False  # "verheilt", but not "Geburt"
     return "nicht" not in typed or "nicht vergessen" in " ".join(typed)
 
 

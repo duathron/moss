@@ -1203,7 +1203,8 @@ class _State:
     `waits`: the orders that wait for an answer about a word, whatever is written meanwhile.
     `visits`: the question after an appointment about health, until moss asks something else.
     `moved`: the step of a proposal that was moved last, for `zurück`; a running plan has the table `undo` for it.
-    `about`: for "mach ich morgen früh" right after it."""
+    `about`: for "mach ich morgen früh" right after it.
+    `no_present`: the plans of which this parent has said that a present there is for none of the parents."""
 
     before: _Last = _Last()
     here: _Last = _Last()
@@ -1222,6 +1223,7 @@ class _State:
     visits: Visits | None = None
     moved: _MovedStep | None = None
     about: About | None = None
+    no_present: set[int] = field(default_factory=set)
 
 
 _states: dict[int, _State] = {}
@@ -1671,7 +1673,8 @@ def _which_day(number: int, asked: DayAsk, now: int, *, said: bool = True) -> st
     return f"{why} Schreib den Tag dahinter: {_cmd('verschiebe', number, text=GAP)}"
 
 
-_ONE_YEAR_ON: Final = timedelta(days=180)  # a day that was before the plan is read as the one of next year
+_STILL_IT: Final = timedelta(days=31)  # a later day is about something else: "Pfand bis 1.9. zurückbringen"
+_PHONE: Final = re.compile(r"\b0\d{2,}[\d /.-]*")
 
 
 def last_day(plan: Plan) -> date:
@@ -1680,9 +1683,9 @@ def last_day(plan: Plan) -> date:
     last = memory.last_day(plan)
     if plan.kind == "checkup":
         return last
-    texts = (plan.title, *(step.text for step in plan.steps if step.status != "dropped"))
-    named = {day for text in texts for day in thinking.days_in(text, plan.target_on)}
-    return max([last, *(day for day in named if day <= plan.target_on + _ONE_YEAR_ON)])
+    steps = [step.text for step in plan.steps if step.status != "dropped" and not thinking.is_birthday(step.text)]
+    named = {day for text in (plan.title, *steps) for day in thinking.days_in(_PHONE.sub(" ", text), plan.target_on)}
+    return max([last, *(day for day in named if day <= plan.target_on + _STILL_IT)])
 
 
 def _too_late(what: str, day: date, plan: Plan, today: date) -> list[str]:
@@ -2043,6 +2046,9 @@ _WHOSE: Final = re.compile(
 )
 
 
+_ASKED_THERE: Final = re.compile(r"\b(?:kind(?:er)?|sohn|tochter|baby)\w*\b.*\beingeladen|\beinladung\w*.*\bkind")
+
+
 def _is_for_somebody_else(conn: sqlite3.Connection, member_id: int, title: str, new: Sequence[str]) -> bool:
     """Is the plan clearly about somebody who is no parent ("Geburtstag von Lina"), and do the new words name no parent
     either? Then "Geschenk fehlt noch" is about that one. In doubt no."""
@@ -2051,16 +2057,39 @@ def _is_for_somebody_else(conn: sqlite3.Connection, member_id: int, title: str, 
     except ValueError:
         return False
     reader = thinking.Reader(names)
-    if len(reader.parents) < 2 or any(reader.read(text).parents() for text in (title, *new)):
+    if reader.read(title).parents() or not all(_names_no_parent(reader, text) for text in new):
         return False
-    if any(_for_me(text)[1] or asks_for_silence(text) or _HIM_OR_HER.search(thinking._fold(text)) for text in new):
+    folded = thinking._fold(title)
+    if len(thinking.PRESENT_DAYS.findall(folded)) > 1:  # "Omas Geburtstag und Vatertag"
         return False
-    whose = _WHOSE.search(thinking._fold(title))
+    if "kindergeburtstag" in folded or _ASKED_THERE.search(folded):
+        return True
+    whose = _WHOSE.search(folded)
     if whose is None:
         return False
-    who = whose["of"] or whose["own"]
-    in_family = any(who in {one, f"{one}s"} for one in reader.others)
-    return in_family or _SOMEBODY.fullmatch(who) is not None or _is_no_word(who)
+    who = whose["of"] or whose["own"]  # a name that moss does not know may be a pet name of a parent
+    return any(who in {one, f"{one}s"} for one in reader.others) or _SOMEBODY.fullmatch(who) is not None
+
+
+def _names_no_parent(reader: thinking.Reader, text: str) -> bool:
+    """In doubt no, and no for "das bleibt unter uns" too."""
+    if len(reader.parents) < 2 or reader.read(text).parents():
+        return False
+    return not (_for_me(text)[1] or asks_for_silence(text) or _HIM_OR_HER.search(thinking._fold(text)))
+
+
+_FOR_WHOM: Final = re.compile(r"\b(?:fuer|er|ihn|ihm|sie|ihr|sein\w*)\b")
+
+
+def _is_cleared(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
+    """Can it only be about the present that this parent has just been asked about: "geschenk ist jetzt ein buch"?"""
+    try:
+        names, _ = family.for_filter(conn, member_id)
+    except ValueError:
+        return False
+    folded = thinking._fold(text)
+    is_open = thinking._SECRET.search(folded) is None and _FOR_WHOM.search(folded) is None
+    return is_open and _names_no_parent(thinking.Reader(names), text)
 
 
 def _is_no_word(typed: str) -> bool:
@@ -2772,7 +2801,12 @@ def small_plan(
 
     `occasion`: what else the message says about the day ("jonas wird am 19.3. 39"). `is_wish`: something to get or to
     do without a word of need. There a day of what it is for ("karten fürs theater am 20.3. besorgen") is the one of the
-    plan, and the step comes before it."""
+    plan, and the step comes before it.
+
+    If it names a running plan of both, it is offered as a step of that one, by the same rule."""
+    named = _for_a_plan(conn, member_id, text, message, now) if not occasion else False
+    if isinstance(named, str):
+        return named
     words, today = _for_me(text)[0], _today(now)
     is_mine = _for_me(message)[1]
     dated = words
@@ -2798,18 +2832,31 @@ def small_plan(
     due = _before(target, today) if is_before else target
     hints = [UNREAD_DAY_TEXT] if is_unread else []
     plan = _one_step(title, target, day is not None, Step(written, due, day is not None and not is_before, "open"))
-    return _offer_small(conn, member_id, plan, now, words, message, hints, is_mine=is_mine)
+    return _offer_small(
+        conn,
+        member_id,
+        plan,
+        now,
+        words,
+        hints,
+        is_mine=is_mine,
+        stays=named or stays_private(conn, member_id, message),
+    )
 
 
 def _is_day_of_it(words: str) -> bool:
-    """ "karten fürs theater am 20.3.", but not "am samstag karten fürs theater" and not "bis 20.3."."""
+    """ "karten fürs theater am 20.3." and "karten für samstag", but not "am samstag karten fürs theater" and not
+    "bis zum 20.3."."""
+    if "bis" in _words(words):
+        return False
     what, at = _WHAT_FOR.search(words), _DAY_IN_WORDS.search(words)
-    return what is not None and at is not None and what.start() < at.start() and "bis" not in _words(words)
+    is_behind = what is not None and at is not None and what.start() < at.start()
+    return is_behind or _FOR_A_DAY.search(words) is not None
 
 
-_DAY_IN_WORDS: Final = re.compile(
-    rf"\b(?:am|an dem|den) (?:\d{{1,2}}\.|(?:{'|'.join(parse._WEEKDAYS)})\b)", re.IGNORECASE
-)
+_A_DAY: Final = rf"(?:\d{{1,2}}\.|(?:{'|'.join(parse._WEEKDAYS)}|(?:über)?morgen)\b)"
+_DAY_IN_WORDS: Final = re.compile(rf"\b(?:am|an dem|den) {_A_DAY}", re.IGNORECASE)
+_FOR_A_DAY: Final = re.compile(rf"\b(?:für|zum) (?:den |diesen )?{_A_DAY}", re.IGNORECASE)
 
 
 def names_day(text: str, now: int) -> bool:
@@ -2826,24 +2873,27 @@ def _offer_small(
     plan: Plan,
     now: int,
     words: str,
-    message: str,
     hints: Sequence[str],
     *,
     is_mine: bool,
+    stays: bool = True,
     health: bool = False,
+    extends: int | None = None,
 ) -> str:
+    """Only its writer sees it before the yes, with `stays` or `is_mine` after it too. `is_mine`: they want it so."""
     try:
         _not_regular(words, now, is_mine)
         title = _storable(plan.title)
-        plan = replace(
-            plan, title=title, occasion=title, steps=tuple(replace(one, text=_storable(one.text)) for one in plan.steps)
-        )
+        occasion = title if extends is None else plan.occasion
+        steps = tuple(replace(one, text=_storable(one.text)) for one in plan.steps)
+        plan = replace(plan, title=title, occasion=occasion, steps=steps)
         if not is_mine and (there := _is_there(conn, member_id, plan, now, private=False)) is not None:
             raise _No(f"{quote(title)} gibt es schon genau so. {NOTHING_CHANGED} Ansehen: {_cmd('zeig', there)}")
         number = _keep(conn, member_id, plan, now, private=True, health=health, gift=False)
         if not is_mine:
-            then = memory.STAYS if stays_private(conn, member_id, message) else memory.BY_YES
-            memory.set_marker(conn, f"guessed-{number}", then)
+            memory.set_marker(conn, f"guessed-{number}", memory.STAYS if stays else memory.BY_YES)
+        if extends is not None:
+            memory.set_marker(conn, f"extends-{number}", str(extends))
         shown = _show_proposal(conn, member_id, number, now)
         if shown is None:
             raise _No(ENTRY_FAILED_TEXT)
@@ -2900,14 +2950,12 @@ def in_a_while(conn: sqlite3.Connection, member_id: int, text: str, now: int) ->
         return None
     is_far = day - today >= 2 * LEAD  # then there is time to ask for an appointment
     step = Step(f"{_ASK_FOR_ONE}{title}" if is_far else title, day - LEAD if is_far else day, False, "open")
-    return _offer_small(
-        conn, member_id, _one_step(title, day, False, step), now, text, text, (), is_mine=True, health=True
-    )
+    return _offer_small(conn, member_id, _one_step(title, day, False, step), now, text, (), is_mine=True, health=True)
 
 
 # ---- what a running plan needs ----
 
-WHICH_PLAN_TEXT: Final = "Wozu gehört das? Schreib: {ways}"
+WHICH_PLAN_TEXT: Final = "Wozu gehört das? Schreib: {ways}. Das lest ihr dann beide."
 
 
 def _shared_plans(conn: sqlite3.Connection, member_id: int, today: date) -> list[tuple[memory.Entry, Plan]]:
@@ -2940,7 +2988,9 @@ def _what_for(conn: sqlite3.Connection, member_id: int, text: str) -> list[tuple
                     continue
                 break
             elif said not in _BEFORE_A_THING:
-                thing = said
+                thing = "" if said in _PLACES else said  # "für die kita" says where, and names no plan
+                if not thing:
+                    break
             end = word.end()
         # "zum Geburtstag" says not whose, and it may be the one of a parent
         if len(thing) >= 4 and (whose or not (thing.startswith("geburtstag") or thinking.PRESENT_DAYS.match(thing))):
@@ -2948,6 +2998,7 @@ def _what_for(conn: sqlite3.Connection, member_id: int, text: str) -> list[tuple
     return found
 
 
+_PLACES: Final = _set("kita kindergarten schule hort krippe")
 _BEFORE_A_THING: Final = _set(
     "den die das der dem unser unsere unseren unserem unserer mein meine meinen meinem meiner"
 )
@@ -2967,39 +3018,56 @@ def _names_plan(title: str, wanted: Iterable[str]) -> bool:
     return all(any(w.endswith(one) or w == f"{one}s" for w in typed) for one in wanted)
 
 
-def step_for_a_plan(conn: sqlite3.Connection, member_id: int, text: str, message: str, now: int) -> str | None:
-    """A need that names a running plan of both ("für mikas geburtstag") as a step of it, or the question which of
-    them. None: it names none, or it may be a present for a parent or a secret, and then nobody else hears of it."""
+def _for_a_plan(conn: sqlite3.Connection, member_id: int, text: str, message: str, now: int) -> str | bool:
+    """A need that names a running plan of both ("für mikas geburtstag") as a step of it, or the question which of them.
+    False: it names none, or moss cannot read it as a step. True: it names one, but may be a present for a parent or a
+    secret, so it stays with its writer."""
     today = _today(now)
+    if _is_health(conn, member_id, text):
+        return False
     plans = _shared_plans(conn, member_id, today)
     for (start, end), wanted in _what_for(conn, member_id, text):
         fits = [(entry, plan) for entry, plan in plans if _names_plan(plan.title, wanted)]
-        fits = [(entry, plan) for entry, plan in fits if _is_open_talk(conn, member_id, entry, plan, message)]
         if not fits:
             continue
+        if not all(_is_open_talk(conn, member_id, entry, plan, message) for entry, plan in fits):
+            return True
         rest = " ".join(f"{text[:start].rstrip()} {text[end:].lstrip()}".split()).strip(" ,.;")
-        need = rest if len(_words(rest)) > 1 else text
+        # for whom a present is stays in the text
+        is_whole = len(_words(rest)) < 2 or thinking.is_about_a_present(thinking.Reader(()).read(text))
+        need = text if is_whole else rest
         if len(fits) > 1:
             ways = " oder ".join(f"{_cmd('dazu', entry.id, text=need)} ({quote(plan.title)})" for entry, plan in fits)
             return _said(member_id, now, WHICH_PLAN_TEXT.format(ways=ways))
+        [(entry, plan)] = fits
         try:
-            more = _addition(conn, member_id, Command("dazu", (fits[0][0].id,), need), now)
-            if not more.step.due_fixed:
-                due = _before(_day_for(more.plan, wanted, today), today)
-                more = replace(more, step=replace(more.step, due_on=due))
-            return _said(member_id, now, _with_step(conn, member_id, more, now))
-        except _No as no:
-            return _said(member_id, now, no.reply)
-    return None
+            more = _addition(conn, member_id, Command("dazu", (entry.id,), need), now)
+        except _No:  # above all a day that moss cannot read
+            return False
+        step = more.step
+        if not step.due_fixed:
+            step = replace(step, due_on=_before(_day_for(plan, wanted, today), today))
+        if step.text in _read_together(conn, member_id, entry, plan):
+            return _said(member_id, now, f"{quote(step.text)} steht schon in {quote(plan.title)}. {NOTHING_CHANGED}")
+        content = replace(_beside(plan, step, today), title=thinking.extension_title(plan.title))
+        hints = [f"{quote(plan.title)} läuft schon. Darum ein eigener Vorschlag:"]
+        hints += [*_too_late(quote(step.text), step.due_on, plan, today), *_no_clock(more.read, now)]
+        return _offer_small(conn, member_id, content, now, need, hints, is_mine=False, stays=False, extends=entry.id)
+    return False
 
 
 def _is_open_talk(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, plan: Plan, message: str) -> bool:
     """May the other parent read this message beside this plan? In doubt no. The birthday of a child is no secret."""
-    folded = thinking._fold(message)
+    folded, beside = thinking._fold(message), message
     if _for_me(message)[1] or asks_for_silence(message) or thinking._SECRET.search(folded):
         return False
-    if _ROUND_BIRTHDAY.search(folded) or _HIM_OR_HER.search(folded):
+    if _HIM_OR_HER.search(folded) or any(_ROUND_BIRTHDAY.search(one) for one in (folded, thinking._fold(plan.title))):
         return False
+    for (start, end), wanted in reversed(_what_for(conn, member_id, message)):
+        if _names_plan(plan.title, wanted):
+            beside = f"{beside[:start]} {beside[end:]}"
+    if thinking.PRESENT_DAYS.search(thinking._fold(beside)) or thinking.is_birthday(beside):
+        return False  # "das ist ja auch sein geburtstag"
     try:
         names, _ = family.for_filter(conn, member_id)
     except ValueError:
@@ -3027,7 +3095,7 @@ _ROUND_BIRTHDAY: Final = re.compile(  # no day of a month has such a number
     r"|(?:vierzig|fuenfzig|sechzig|siebzig|achtzig|neunzig|hundert)sten\b(?! mal))"
 )
 _HIM_OR_HER: Final = re.compile(
-    r"\bfuer (?:ihn|sie)\b|\bwuensch\w* (?:\S+ )?(?:er|sie) sich\b"
+    r"\bfuer (?:ihn|sie|(?:die|meine) frau|(?:den|meinen) mann)\b|\bwuensch\w* (?:\S+ )?(?:er|sie) sich\b"
     r"|\b(?:er|sie) (?:\S+ ){0,2}sich (?:\S+ ){0,3}(?:ge)?wuensch"
     r"|\b(?:hat|hatte) (?:er|sie) sich (?:\S+ ){0,3}gewuenscht\b"
 )
@@ -3056,6 +3124,9 @@ def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged:
         names, _ = family.for_filter(conn, member_id)
     except ValueError:  # nobody can say how the parents are called
         return True
+    texts = tuple(text for text in texts if not _is_for_a_child(conn, member_id, names, text))
+    if not texts:
+        return False
     read = thinking.Reader(names).read(*texts)
     if (
         thinking.is_about_a_present(read)
@@ -3070,6 +3141,17 @@ def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged:
     return any(not who or any(one.name.split()[0] != mine for one in who) for who in read.parents())
 
 
+def _is_for_a_child(conn: sqlite3.Connection, member_id: int, names: Sequence[privacy.Name], text: str) -> bool:
+    """Is it clearly a present for a child of the family ("geschenk für mikas geburtstag")? In doubt no."""
+    kids, folded = "|".join(map(re.escape, _children(conn, member_id))), thinking._fold(text)
+    if not kids or "G" not in thinking.Reader(names).read(text).kinds or _HIM_OR_HER.search(folded):
+        return False
+    rest = re.sub(rf"\bfuer (?:{kids})s?\b(?: \w*geburtstag\b)?", " ", folded)
+    if rest == folded or thinking.PRESENT_DAYS.search(rest) or thinking.is_birthday(rest):
+        return False
+    return thinking._SECRET.search(folded) is None and thinking.gift_for([text], names) is None
+
+
 def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry) -> bool:
     """Do both parents see this proposal after the yes of its writer? What was added since counts too, and an answer to
     a question was only for the writer."""
@@ -3078,7 +3160,13 @@ def _goes_to_both(conn: sqlite3.Connection, member_id: int, found: memory.Entry)
         return False
     if found.id in _answers(member_id) or found.id in keep.answers(conn, member_id):
         return False
-    texts = (plan.title, *(step.text for step in plan.steps), *plan.questions, plan.note or "")
+    new = (*(step.text for step in plan.steps), *plan.questions, plan.note or "")
+    if (link := memory.marker(conn, f"extends-{found.id}")) is not None:
+        first = memory.entry(conn, member_id, int(link))
+        if first is None or first.private or first.health or not isinstance(first.content, Plan):
+            return False
+        return all(_is_open_talk(conn, member_id, first, first.content, one) for one in new if one)
+    texts = (plan.title, *new)
     return not stays_private(conn, member_id, *texts, judged=plan.title)
 
 
@@ -3110,25 +3198,40 @@ _GUESTS: Final = (  # "unsere 2 Kinder" are no guests
     + "|".join(_HOW_MANY)
     + r") (?:\w+ )?(?:kinder|gaeste|leute|personen|erwachsene|familien)\b"
 )
+_IS_OURS: Final = re.compile(r"\bbei uns\b")
 _FROM_TO: Final = re.compile(r"\b\d{1,2}(?: \d\d)? bis \d{1,2}(?: \d\d)? uhr\b")
 _AT_OURS: Final = re.compile(r"(?:ja |also |wir feiern )?bei uns(?: (?:daheim|zuhause|zu hause|im garten))?")
 _IS_COUNTED: Final = re.compile(rf"\b{_GUESTS}")
 _COMES_OR_NOT: Final = re.compile(
-    r"\b(?:kommt|kommen)\b.*\b(?:auch|mit|nicht|doch|dazu)\b|\b(?:kann|koennen) (?:leider |doch |auch )*nicht\b"
+    r"\b(?:kommt|kommen)\b.*\b(?:auch|mit|nicht|doch|dazu)\b"
+    r"|\b(?:kann|koennen) (?:leider |doch |auch )*nicht(?: (?:mit)?kommen| dabei sein)?$"
     r"|\b(?:ab|zu)gesagt\b|\bsag(?:t|en) (?:\w+ )?(?:ab|zu)\b|\bist (?:auch |nicht |doch )*dabei\b"
 )
 
 
 def is_about_a_party(text: str) -> bool:
-    """How many come, from when to when, and where: "8 Kinder, bei uns daheim, 15 bis 18 Uhr". Not "bei uns ist der
-    Strom weg" and not "ich bin von 8 bis 12 Uhr weg"."""
+    """How many come: "8 Kinder, bei uns daheim, 15 bis 18 Uhr". A time counts only beside a place: "bei uns, 15 bis 18
+    Uhr", but not "die Kita hat von 8 bis 12 Uhr auf"."""
     plain = " ".join(_words(text))
-    is_time = _FROM_TO.search(plain) is not None and "ich" not in plain.split()
-    return is_time or _IS_COUNTED.search(plain) is not None or _AT_OURS.fullmatch(plain) is not None
+    is_there = _FROM_TO.search(plain) is not None and _IS_OURS.search(plain) is not None
+    return _IS_COUNTED.search(plain) is not None or (is_there and "ich" not in plain.split())
+
+
+def is_beside_guests(text: str) -> bool:
+    """A part of such a message: "bei uns daheim", "15 bis 18 uhr"."""
+    plain = " ".join(_words(text))
+    return is_about_a_party(text) or _AT_OURS.fullmatch(plain) is not None or _FROM_TO.fullmatch(plain) is not None
+
+
+def _children(conn: sqlite3.Connection, member_id: int) -> set[str]:
+    facts = [one.content for one in memory.entries(conn, member_id, "fact", "active")]
+    kids = [one for one in facts if isinstance(one, Fact) and one.kind == "person" and one.role == "child"]
+    return {key(name.split()[0]) for one in kids for name in (one.name, *one.nicknames) if name.split()}
 
 
 def _is_somebody(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
-    """Does it begin with a person who is no parent ("paul", "oma hilde")? "der klempner" and "das paket" are none."""
+    """Does it begin with a guest ("paul", "oma hilde")? The parents and their children are none, and "der klempner" and
+    "das paket" neither."""
     try:
         names, _ = family.for_filter(conn, member_id)
     except ValueError:
@@ -3137,6 +3240,8 @@ def _is_somebody(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
     if not first or thinking.Reader(names).read(first[0]).parents():
         return False
     typed = key(first[0])
+    if typed in _children(conn, member_id):
+        return False
     return (
         _SOMEBODY.fullmatch(typed) is not None
         or any(typed == w for one in thinking.Reader(names).others for w in one.split())
@@ -3148,7 +3253,8 @@ def tells_news(conn: sqlite3.Connection, member_id: int, text: str) -> bool:
     """Could it be news for a plan: how many come, when and where, or that somebody comes or not?"""
     if is_about_a_party(text):
         return True
-    return _COMES_OR_NOT.search(" ".join(_words(text))) is not None and _is_somebody(conn, member_id, text)
+    clauses = [" ".join(_words(one)) for one in re.split(r"[,;!]|(?<!\d)\.", text)]
+    return any(_COMES_OR_NOT.search(one) for one in clauses) and _is_somebody(conn, member_id, text)
 
 
 _BARE_DAY: Final = re.compile(r"\b(?:am|den|zum) (\d{1,2})\.(?!\s*\d)", re.IGNORECASE)
@@ -3213,6 +3319,9 @@ def ask_where_it_belongs(conn: sqlite3.Connection, member_id: int, text: str, no
     if len(found) != 1:
         return None
     [(number, plan)] = found.items()
+    entry = memory.entry(conn, member_id, number)
+    if entry is None or not _is_open_talk(conn, member_id, entry, plan, text):
+        return None  # after the yes both read it
     end_talk(member_id)
     _state(member_id).here = _Last(now, belongs=(number, " ".join(text.split())))
     _state(member_id).asked = _Asked("other", now)
@@ -3283,12 +3392,10 @@ def _add(conn: sqlite3.Connection, member_id: int, got: Command, now: int) -> st
     return _with_step(conn, member_id, _addition(conn, member_id, got, now), now)
 
 
-def _with_step(conn: sqlite3.Connection, member_id: int, more: _More, now: int) -> str:
-    """A running plan stays as it is, so there the step becomes a proposal."""
-    entry, plan, step, today = more.entry, more.plan, more.step, _today(now)
-    hints = [*_too_late(quote(step.text), step.due_on, plan, today), *_no_clock(more.read, now)]
+def _beside(plan: Plan, step: Step, today: date) -> Plan:
+    """What a plan of its own takes over from the one it belongs to; never the kind of a check-up."""
     last = memory.last_day(plan)
-    alone = replace(  # what a plan of its own takes over; never the kind of a check-up
+    return replace(
         plan,
         kind="occasion" if plan.kind == "checkup" else plan.kind,
         origin="person",
@@ -3298,6 +3405,13 @@ def _with_step(conn: sqlite3.Connection, member_id: int, more: _More, now: int) 
         target_on=plan.target_on if last >= today else step.due_on,
         end_on=plan.end_on if last >= today else None,
     )
+
+
+def _with_step(conn: sqlite3.Connection, member_id: int, more: _More, now: int) -> str:
+    """A running plan stays as it is, so there the step becomes a proposal."""
+    entry, plan, step, today = more.entry, more.plan, more.step, _today(now)
+    hints = [*_too_late(quote(step.text), step.due_on, plan, today), *_no_clock(more.read, now)]
+    alone = _beside(plan, step, today)
     others = _read_together(conn, member_id, entry, plan)
     gift = not entry.private and _gift(
         conn, member_id, lambda names: [thinking.gift_beside(step.text, [plan.title], names, others)]
@@ -4517,7 +4631,11 @@ def _note_answer(
                 f"Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide lesen. "
                 f"Ich habe es nicht notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
             )
-        if gift == "unclear" and again not in named:
+        cleared, is_cleared = _state(member_id).no_present, _is_cleared(conn, member_id, text)
+        if gift == "unclear" and again in named:
+            if is_cleared:
+                cleared.add(entry.id)
+        elif gift == "unclear" and not (is_cleared and entry.id in cleared):
             _note_named(member_id, now, [again])
             raise _No(
                 f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "

@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from functools import cached_property
+from itertools import pairwise
 from typing import TYPE_CHECKING, Final, Literal
 
 from moss import (
@@ -112,14 +113,7 @@ _WHEN: Final = re.compile(
     re.IGNORECASE,
 )
 _HAS_IT: Final = frozenset({"ordered", "there"})
-# Groups of `matching`: with these a thing comes into the house, and these need it to be there.
-_GETS_IT: Final = frozenset("get book arrange bake cook craft lend".split())
-_DOES_MORE: Final = frozenset(
-    "pay send out return bring along clean tidy wash pack sign fill write paint mend read water swap cut".split()
-)
-_DOES_MORE_VERBS: Final = tuple(
-    "beschrift markier anprobier aufbau aufhaeng aufstell einraeum aussortier buegel".split()
-)
+_GETS_IT: Final = frozenset("get book arrange bake cook craft lend".split())  # groups of `matching`
 _BESIDE_DAY: Final = _set("nur erst schon aber noch")  # "nur bis Freitag" is still about the part before
 _SOON: Final = _set("gleich bald nachher demnaechst spaeter sofort")
 _CLOCKS: Final = {
@@ -568,6 +562,7 @@ class _Desk:
 
     def look(self, piece: _Piece, things: Sequence[_Thing]) -> list[_Found]:
         said = matching.read(piece.rest, self.people)
+        things = [one for one in things if not self._is_for_another(piece, one)]
         hits = matching.pick(matching.look(said, [matching.Candidate(one.text, one.title) for one in things]))
         found: list[_Found] = []
         for hit in hits:
@@ -742,7 +737,7 @@ class _Desk:
         "Gummistiefel sind bestellt" is nothing for "Gummistiefel beschriften"."""
         if form not in _HAS_IT:
             return [*found]
-        some = [(one, tuple(thing for thing in one.things if not self.does_more(form, thing))) for one in found]
+        some = [(one, tuple(thing for thing in one.things if not self.does_more(thing))) for one in found]
         return [replace(one, things=things) for one, things in some if things]
 
     def _stays_open(self, piece: _Piece, found: Sequence[_Found]) -> _Result | None:
@@ -754,15 +749,38 @@ class _Desk:
         names = " und ".join(thing.name for thing in clean)
         return _Result(piece.text, lines=(f"Gut. {names} {'bleibt' if len(clean) == 1 else 'bleiben'} offen.",))
 
-    def does_more(self, form: Form | None, thing: _Thing) -> bool:
-        """Is there more to do than to get it? "Jacke kaufen und waschen" waits after an order, and is not done when the
-        jacket is there."""
-        if thing.kind not in ("step", "alarm") or thing.is_waiting:
+    def does_more(self, thing: _Thing) -> bool:
+        """Is there more to do than to get it, or something that moss does not know? "Schuhe besorgen und beschriften"
+        is not done when they are there."""
+        if thing.kind not in ("step", "alarm"):
             return False
-        own = matching._own(matching.Candidate(thing.text), matching._family(self.people)).doings
-        if form == "ordered" and any(one.groups & _GETS_IT for one in own):
+        gets = [bool(groups & _GETS_IT) for groups in matching.groups_in(thing.text)]
+        if thing.is_waiting and not any(gets):  # the parent waits for it: then it is there
             return False
-        return any(one.groups & _DOES_MORE or key(one.verb or "").startswith(_DOES_MORE_VERBS) for one in own)
+        return not all(gets)
+
+    @cached_property
+    def _parents(self) -> set[str]:
+        return {"papa", "mama", *(key(name.split()[0]) for name in chat_plans._names(self.conn, self.me).values())}
+
+    def _receivers(self, text: str) -> set[str]:
+        """Whom it is for: "ein geschenk für jonas geburtstag"."""
+        known = self._parents | {key(name.split()[0]) for names in self.people for name in names if name.split()}
+        typed = _keys(text)
+        after = {typed[n + 1] for n, word in enumerate(typed[:-1]) if word == "fuer"}
+        return {name for name in known if after & {name, f"{name}s"}}
+
+    def _is_for_another(self, piece: _Piece, thing: _Thing) -> bool:
+        """ "geschenk für mika ist da" is not "Geschenk für Lina". A present for a parent is nothing for a step that
+        both of them read."""
+        named, own = self._receivers(piece.text), self._receivers(thing.text)
+        if named & self._parents and not thing.is_private and _GIFT.search(" ".join(_keys(piece.text))):
+            return True
+        typed = _WORD.findall(thing.text)
+        for before, name in pairwise(typed):  # one that moss does not know: "Geschenk für Lina"
+            if key(before) == "fuer" and name[0].isupper() and not matching._is_real(name):
+                own.add(key(name))
+        return bool(named and own) and not named & own
 
     def _is_struck(self, piece: _Piece, thing: _Thing) -> bool:
         own = matching._own(matching.Candidate(thing.text), matching._family(self.people)).doings
@@ -1439,6 +1457,8 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
             in_doubt = False
         elif {*_keys(piece.text)} <= _HARMLESS:
             continue
+        elif kept and kept[-1].no == "denial" and _STILL_TODAY.fullmatch(" ".join(_keys(piece.text))):
+            continue  # "müll vergessen, mach ich heute noch": it stays open
         elif kept and kept[-1].no == "denial" and (then := _goes_on(piece)) is not None:
             both = f"{kept[-1].text}, {piece.text}"
             kept[-1] = replace(kept[-1], text=both, form=then, no=None, when=piece.when, is_loose=True)
@@ -1455,6 +1475,12 @@ def _pieces(desk: _Desk, text: str) -> list[_Piece]:
             if _is_matter(piece.text, said):
                 lost.append(replace(piece, is_lost=True))
     return [*kept, *lost]
+
+
+_STILL_TODAY: Final = re.compile(
+    r"(?:das |den |die )?(?:mach|hol|erledig|bring|besorg|kauf|back)e? ich"
+    r"(?: (?:heute?|noch|gleich|dann|jetzt|sofort|schnell|raus|das))+"
+)
 
 
 def _goes_on(piece: _Piece) -> Form | None:
@@ -2398,7 +2424,7 @@ def _is_new(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> bool:
 def _is_told(desk: _Desk, part: brain.Part) -> bool:
     """ "8 kinder, bei uns daheim, 15 bis 18 uhr" answers a question, and says neither that a step is done nor that it
     falls away."""
-    if part.art not in ("erledigt", "fällt weg") or not part.text or not chat_plans.is_about_a_party(part.text):
+    if part.art not in ("erledigt", "fällt weg") or not part.text or not chat_plans.is_beside_guests(part.text):
         return False
     piece = _read(part.text, desk.now, desk.other_keys)
     return piece.form is None and not matching.read(part.text, desk.people).doings
@@ -2598,7 +2624,7 @@ def _meant(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> _Result |
     if form in _REPORTS and part.text:
         told = _read(part.text, desk.now, desk.other_keys).form
         said = told or form
-        found = [one for one in found if said not in _HAS_IT or not desk.does_more(said, one)]
+        found = [one for one in found if said not in _HAS_IT or not desk.does_more(one)]
         if not found:
             return None
     if form == "asked":  # only a step can wait, a reminder comes later

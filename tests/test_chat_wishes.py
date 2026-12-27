@@ -48,6 +48,9 @@ def test_what_names_something_to_get_or_do_becomes_a_small_plan(home: Any) -> No
          "nordsee im juli wär schön, da müsst ich mal was suchen", day(2, 9), day(2, 9), False),
         ("theaterkarten für den 4.2. besorgen", "theaterkarten besorgen", day(2, 4), day(2, 3), False),
         ("am samstag reifen wechseln", "reifen wechseln", day(2, 6), day(2, 6), False),
+        ("karten für samstag besorgen", "karten besorgen", day(2, 6), day(2, 5), False),
+        ("buch zum 20.3. besorgen", "buch besorgen", day(3, 20), day(2, 20), False),
+        ("buch bis zum 20.3. besorgen", "buch besorgen", day(3, 20), day(3, 20), False),
     ):  # fmt: skip
         h = home()
         said = hears(h, text)
@@ -69,6 +72,13 @@ def test_what_names_something_to_get_or_do_becomes_a_small_plan(home: Any) -> No
         "schwimmbrille hab ich gekauft",
         "kannst du karten besorgen?",
         "jonas muss noch karten besorgen",
+        "oma könnte karten besorgen",
+        "toll dass wir das planen",
+        "hab keine lust zu putzen, kuchen kaufen",
+        "gestern karten besorgen, heute zoo",
+        "schatz, kannst du karten besorgen",
+        "schatz, karten besorgen",
+        "jonas brot holen, ich bleib da",
     ):
         h = home()
         hears(h, text)
@@ -80,6 +90,9 @@ def test_a_plan_with_two_days_is_over_after_the_last_one(home: Any) -> None:  # 
         ("Schließtag am 8. März und Flohmarkt am 13. März", "Kuchen backen", 14),
         ("Elternabend", "Bus für den Ausflug am 11. März bestellen", 12),
         ("Schließtag am 8. März", "Kuchen für 13 Kinder backen", 9),
+        ("Fest", "Pfand bis 1.9. zurückbringen", 9),
+        ("Fest", "Lina hat am 11. März Geburtstag", 9),
+        ("Fest", "Halle unter 0203 11.3. anrufen", 9),
     ):
         h = home()
         number = h.plan(title, day(3, 8), step(work, day(3, 8)))
@@ -104,6 +117,8 @@ def test_ordered_or_there_is_nothing_for_a_step_that_does_more_with_it(home: Any
             "Sandalen besorgen",
             "Turnbeutel waschen",
             "Jacke kaufen und waschen",
+            "Torte verzieren",
+            "Kekse backen und mitbringen",
         )
         h.plan("Ausflug", day(2, 20), *(step(one, day(2, 18)) for one in work))
         return h
@@ -123,9 +138,9 @@ def test_ordered_or_there_is_nothing_for_a_step_that_does_more_with_it(home: Any
     ):
         said, changed = Talk(boots()).heard(text)
         assert len(changed) == 1 and changed[0].startswith(news), (text, said, changed)
-    jacket = "19 „Jacke kaufen und waschen“"
-    assert f"Ist {jacket} bestellt?" in Talk(boots()).say("jacke ist bestellt")
-    assert Talk(boots()).say("jacke ist da") == f"Gut. {jacket} bleibt offen."
+    for text in ("jacke ist bestellt", "jacke ist da", "torte ist da", "kekse sind bestellt"):
+        said, changed = Talk(boots()).heard(text)
+        assert said.startswith("Gut. ") and said.endswith("bleibt offen.") and changed == [], (text, said)
 
 
 def test_the_bin_is_meant_and_today_is_today(home: Any) -> None:  # noqa: F811
@@ -139,6 +154,8 @@ def test_the_bin_is_meant_and_today_is_today(home: Any) -> None:  # noqa: F811
     h = evening()
     assert chat_match.asks_again(Talk(h).say("müll vergessen, morgen um 9 ist friseur"))
     assert f"{tomorrow}{bin_} erinnern?" in Talk(h).say("mach ich morgen früh")
+    said, changed = Talk(evening()).heard("müll vergessen, mach ich heute noch")
+    assert f"{bin_} bleibt offen" in said and "noch einmal" not in said and changed == []
     h = evening()  # about nothing that was said before
     assert bin_ not in hears(h, "mach ich morgen früh")
 
@@ -157,12 +174,20 @@ def test_the_bin_is_meant_and_today_is_today(home: Any) -> None:  # noqa: F811
 
 
 def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: F811
-    def seen(h: Home) -> list[str]:
-        return [f"{one.content.title}: {one.content.steps[0].text}" for one in proposals(h, JONAS)]  # type: ignore[union-attr]
+    def after_yes(h: Home) -> list[str]:
+        """What the other parent then reads of the one proposal, and before the yes nothing."""
+        [made] = proposals(h)
+        assert proposals(h, JONAS) == [] and made.private
+        assert "Eingeplant" in Talk(h).say(f"ja {made.id}")
+        plans = [one.content for one in memory.entries(h.conn, JONAS, "plan", "active") if one.id > made.id]
+        return [one.text for plan in plans if isinstance(plan, Plan) for one in plan.steps]
 
     def two() -> Home:
         h = home()
-        h.plan("Geburtstag von Jonas", day(3, 28), step("Tisch reservieren", day(3, 20)))
+        for title, on in (
+            ("Geburtstag von Jonas", 28), ("Grillfest", 14), ("Party zum 40.", 19), ("Ausflug mit der Kita", 12)
+        ):  # fmt: skip
+            h.plan(title, day(3, on), step("Ort klären", day(3, 10)))
         return h
 
     for text, need in (
@@ -171,28 +196,48 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
             "wir brauchen noch luftballons und girlanden",
         ),
         ("girlanden für mikas geburtstag besorgen", "girlanden besorgen"),
+        ("wir brauchen noch ein geschenk für mikas geburtstag", "wir brauchen noch ein geschenk für mikas geburtstag"),
     ):
         h = two()
-        assert "ja " in hears(h, text)
-        assert seen(h) == [f"Ergänzung: {PARTY}: {need}"], text
+        assert "Noch siehst nur du das. Nach deinem Ja seht ihr es beide." in hears(h, text), text
+        assert proposals(h)[0].content.title == f"Ergänzung: {PARTY}"  # type: ignore[union-attr]
         assert proposals(h)[0].content.steps[0].due_on < day(3, 13)  # type: ignore[union-attr]
+        assert after_yes(h) == [need], text
+    h = two()  # a place is no plan
+    assert "Ergänzung" not in hears(h, text := "ben braucht neue hausschuhe für die kita") and after_yes(h) == [text]
+    said = hears(h := two(), "wir brauchen für mikas geburtstag nächstes jahr eine halle")
+    assert "Tag konnte ich nicht lesen" in said and len(proposals(h)) == 1  # no error
     for text in (
         "nur für mich: ich brauche kerzen für mikas geburtstag",
         "wir brauchen noch wein für jonas geburtstag",
         "ich brauche für mikas geburtstag noch ein geschenk für ihn",
-        "wir brauchen kerzen für pauls geburtstag",
+        "wir brauchen kerzen für mikas geburtstag, bleibt unter uns",
+        "ich brauche eine kette für ihn für das grillfest",
+        "ich brauche noch eine kette für die party",
+        "wir brauchen noch eine torte für das grillfest, das ist ja auch sein geburtstag",
+        "wir brauchen noch eine torte für das grillfest, er hat ja geburtstag",
     ):
         h = two()
         hears(h, text)
-        assert len(proposals(h)) == 1 and seen(h) == [], text
+        assert after_yes(h) == [], text
+    h = two()  # a step for somebody else is no answer
+    h.plan("Geburtstag von Lina", day(3, 21), step("Geschenk für Lina", day(3, 18)))
+    for text in ("ich brauche noch ein geschenk für jonas geburtstag", "geschenk für jonas ist da"):
+        assert "Lina" not in hears(h, text), text
+    assert "Lina" in hears(h, "geschenk für lina ist da") and "Lina" not in hears(h, "geschenk für mika ist da")
+    h = home()
+    h.plan("Kitafest", day(3, 21), step("Geschenk besorgen", day(3, 18)))
+    assert "besorgen" in hears(h, "geschenk ist da") and "besorgen" not in hears(h, "geschenk für jonas ist da")
     h = two()
     h.plan("Geburtstag von Mika bei Oma", day(3, 14), step("Fahrt klären", day(3, 10)))
     said = hears(h, "wir brauchen kerzen für mikas geburtstag")
     assert said.startswith("Wozu gehört das?") and PARTY in said and "bei Oma" in said and proposals(h) == []
 
     for title, text, is_noted in (
-        ("Geburtstag von Lina", "geschenk fehlt noch", True),
-        ("Linas Geburtstag", "mika ist eingeladen. geschenk fehlt noch", True),
+        (PARTY, "geschenk fehlt noch", True),
+        ("Geburtstag von Oma", "mika ist eingeladen. geschenk fehlt noch", True),
+        ("Geburtstag von Bärchen", "geschenk fehlt noch", False),
+        ("Geburtstag von Oma und Vatertag", "geschenk fehlt noch", False),
         ("Geburtstag von Jonas", "geschenk fehlt noch", False),
         ("Geburtstag", "geschenk fehlt noch", False),
         ("Geburtstag von Lina", "geschenk für jonas fehlt noch", False),
@@ -203,6 +248,18 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         assert (said.startswith("Notiert für")) is is_noted and ("Geht es um ein Geschenk" in said) is not is_noted, (
             text
         )
+    h = home()  # asked once for each plan, but always for "ihn"
+    number = h.plan("Geburtstag von Lina", day(3, 21), step("Karte schreiben", day(3, 18)))
+    for text, is_noted in (
+        ("geschenk fehlt noch", False),
+        ("geschenk fehlt noch", True),
+        ("geschenk ist jetzt ein buch", True),
+        ("geschenk für ihn fehlt noch", False),
+        ("geschenk fehlt noch, eine uhr für papa", False),
+        ("geschenk ist da, soll keiner wissen", False),
+        ("gutschein kriegt er auch", False),
+    ):
+        assert Talk(h).say(f"antwort {number}: {text}").startswith("Notiert für") is is_noted, text
 
 
 def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
@@ -227,12 +284,22 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         ("das paket kommt doch nicht", (), False),
         ("unsere 2 kinder schlafen endlich", (), False),
         ("ich bin am computer von 8 bis 12 uhr", (), False),
+        ("die kita hat nur von 8 bis 12 uhr auf", (), False),
+        ("mika kann nicht einschlafen", (), False),
+        ("ben kommt nicht aus dem bett", (), False),
+        ("paul kann nicht schwimmen", (), False),
+        ("paul kann leider nicht", (), True),
+        ("bei uns", (), False),
         ("der wasserhahn im bad tropft", (), False),
     ):
         said = hears(h := party(*more), text)
         assert (where in said) is is_asked and chat_plans._answers(ANNA) == {}, (text, said)
         if is_asked:
             assert "Notiert für „Feier von Mika“" in Talk(h).say("ja"), text
+    round_one = Plan("Party zum 40.", "occasion", "Party", day(2, 20), None, True, "person",
+                     (step("Ort klären", day(2, 10)),), questions=("Wie viele kommen?",))  # fmt: skip
+    (h := home()).put(round_one)  # after the yes both would read what may be a surprise
+    assert "Party" not in hears(h, "es kommen jetzt 8 gäste, bei uns daheim")
     for who in (ANNA, JONAS):
         assert "Feier" not in hears(party(hidden=True), "es sind jetzt 7 kinder", who), who
     t = Talk(party(), UNCLEAR)  # Claude takes it for the step that is done
@@ -265,6 +332,8 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         assert t.claude.calls == [], text
     t = Talk(home(), UNCLEAR, new)  # the double does see what goes out
     assert t.say("der wasserhahn im bad tropft") and t.claude.reads == 2
-    for text in ("war vor 6 monaten beim zahnarzt", "in 3 wochen kein zahnarzt", "ben hat seit 3 wochen husten"):
+    for text in ("war vor 6 monaten beim zahnarzt", "in 3 wochen kein zahnarzt", "ben hat seit 3 wochen husten",
+                 "mika hatte in 3 wochen zweimal fieber", "in 2 wochen schon dreimal beim arzt gewesen",
+                 "in 3 tagen ist die wunde verheilt"):  # fmt: skip
         h = home()
         assert Talk(h).say(text) and proposals(h) == [], text

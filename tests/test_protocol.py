@@ -563,6 +563,30 @@ def test_a_private_reminder_is_nowhere_in_it_whenever_it_became_private(on: Desk
     assert memory.private_reminders(on.conn, M1) == {"die Trommel, das bleibt unter uns"} and "Blumen" not in on.bytes
 
 
+def test_what_goes_for_one_parent_stays_for_the_other_and_a_busy_file_is_not_emptied(on: Desk) -> None:
+    on.say("Protokoll an", member=M2)
+    for member in (M1, M2):  # the same numbers for both
+        for text in ("Wann ist der Termin?", "Wo ist der Bohrer?"):
+            on.now += 60
+            on.say(text, member=member)
+    # the whole of what is private counts, also if each word of it is an everyday one
+    add(on.w, plan("Termin", steps=(step("3 Uhr"),)), private=True)
+    on.say("Danke")
+    assert [note[2] for note in on.notes()[:2]] == [None, "Wo ist der Bohrer?"]
+    assert [note[2] for note in on.notes(M2)] == ["Wann ist der Termin?", "Wo ist der Bohrer?"]
+    for text in ("Was ist mit dem Termin?", "Passt 3 Uhr?"):
+        assert on.noted(text) == LEFT_OUT, text
+    # somebody else writes in it: that is no damage
+    kept = on.notes(), on.notes(M2)
+    busy = sqlite3.connect(on.path, autocommit=True)
+    busy.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        protocol_file.forget_old(on.conn, on.now)
+    busy.execute("ROLLBACK")
+    busy.close()
+    assert (on.notes(), on.notes(M2)) == kept
+
+
 def test_the_file_after_a_wrong_clock_a_wrong_value_and_a_wrong_hand(on: Desk) -> None:
     on.say("Erinnere mich morgen um 9 an die Girlande")
     on.say("melden")

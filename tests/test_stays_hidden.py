@@ -136,8 +136,9 @@ def test_it_has_the_same_number_as_the_name_with_its_title(conn: sqlite3.Connect
     assert "UNBEKANNT_1 anrufen" in text and "Frau UNBEKANNT_1 kommt später" in text
 
 
-def test_a_hidden_day_that_is_the_day_of_the_plan(conn: sqlite3.Connection, asked: Fake) -> None:
-    order = Order("Theater, Silke hat am 20.2. Geburtstag", "person", TARGET, False)
+@pytest.mark.parametrize("day", ["20.2.", "20.02.", "20. Februar"])
+def test_a_hidden_day_that_is_the_day_of_the_plan(conn: sqlite3.Connection, asked: Fake, day: str) -> None:
+    order = Order(f"Theater, Silke hat am {day} Geburtstag", "person", TARGET, False)
     asked.answers.append(answer(step("Karten holen"), fragen=[]))
     number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
     assert number is not None
@@ -835,6 +836,7 @@ def test_an_everyday_word_is_no_name_with_an_ending() -> None:
 def test_no_everyday_word_if_another_name_is_meant() -> None:
     lasse = Name("person", "Lasse Muster", (), "kind", None)
     for names, text in (
+        ([lasse, Name("person", "Lassen", (), "andere", None)], "frag lassen wegen montag"),
         ([lasse, Name("person", "Uwe Lassen", (), "andere", None)], "Drachen steigen lassen"),
         ([Name("Ort", "Kita Linde", (), "", None)], "Linden pflanzen"),
         ([Name("Ort", "Linde", (), "", None), Name("person", "Linde Muster", (), "kind", None)], "linden pflanzen"),

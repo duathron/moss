@@ -170,6 +170,7 @@ def test_who_is_away_and_what_is_closed_without_why_and_whose(conn: sqlite3.Conn
     conn.execute("UPDATE absence SET last_on = '2027-02-20'")
     conn.execute("UPDATE closure SET last_on = '2027-02-20'")
     assert "Abwesend" in (found := text()) and "Geschlossen" in found
+    assert "Betreuung geregelt" in found  # nobody is needed on the Saturday
     active(conn, plan("Kindergeburtstag bei Paul", target_on=TARGET))  # it hides this day, and with it these two lines
     assert "Abwesend" not in (found := text()) and "Geschlossen" not in found
 

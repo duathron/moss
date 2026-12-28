@@ -55,6 +55,11 @@ def entered(w: World) -> list[tuple[str, str, str, int | None, int]]:
     ]
 
 
+def shared_calendar(w: World) -> int:
+    [number] = [one.id for one in store.calendars(w.conn) if one.member_id is None]
+    return number
+
+
 def read_again(w: World, *rows: tuple[str, str], when: datetime = NOW_DT) -> None:
     """The calendar as it is read the next time: these appointments and no other one."""
     [link] = [one for one in store.calendars(w.conn) if one.member_id is None]
@@ -317,9 +322,17 @@ def test_only_what_both_read_keeps_who_goes(live: Live) -> None:
     assert not keep.goes(w.conn, M2)  # on that day only she reads it, and that holds nothing
     read_again(w)
     assert not w.conn.execute("SELECT * FROM who_goes").fetchall()
-    read_again(w, ("02-01", title))
+    read_again(w, ("02-01", title), ("02-10", "Sommerfest"))
     do(w, "zum elternabend geht jonas")
-    [shared] = [one.id for one in store.calendars(w.conn) if one.member_id is None]
+    do(w, "zum sommerfest geht jonas")
+    ids = [one for (one,) in w.conn.execute("SELECT id FROM who_goes ORDER BY id")]
+    keep.goes_told(w.conn, M2, ids[:1])
+    unread = "SELECT id FROM who_goes WHERE for_member = ?"
+    assert w.conn.execute(unread, (M2,)).fetchall() == [(ids[1],)] and len(ids) == 2  # he has read only the first
+    [own, shared] = sorted((one.id for one in store.calendars(w.conn)), key=lambda n: n == shared_calendar(w))
+    w.conn.execute("UPDATE who_goes SET title = 'Yogaabend', day = ? WHERE id = ?", (d("01-27").isoformat(), ids[1]))
+    store.forget_calendar(w.conn, own)
+    assert w.conn.execute("SELECT id FROM who_goes").fetchall() == [(ids[0],)]  # the other one is still read by both
     store.forget_calendar(w.conn, shared)
     assert not w.conn.execute("SELECT * FROM who_goes").fetchall()
 

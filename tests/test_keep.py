@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, World
-from memory_world import DAY, active, add, dump, person, plan, shoes, step, stock
+from memory_world import DAY, active, add, dump, person, plan, set_status, shoes, step, stock
 from test_chat_family import Talk
 from test_store import v7_store
 from test_thinking_runs import all_for_erika
@@ -390,11 +390,23 @@ RULE = "Zu Geburtstagen schenken wir ein Quastenflosserbuch"
 def test_06b_an_offered_rule_goes_with_any_of_its_occasions(t: Talk, which: int) -> None:
     plans, ids = three_occasions(t.conn)
     rule = keep.offer_rule(t.conn, ids, RULE, NOW)
+    # beside it: another offered rule, a yes and a no of each parent
+    other = keep.offer_rule(t.conn, three_occasions(t.conn)[1], "Zu Ostern backen wir", NOW + DAY)
+    active(t.conn, person("Mika", nicknames=()))
+    words = [active(t.conn, Word("Laterne")), active(t.conn, Word("Halma"), by=M2, private=True)]
+    for text, by in (("Mika", M1), ("Trude", M2)):
+        words.append(add(t.conn, Word(text), by=by))
+        set_status(t.conn, words[-1], "rejected", by=by)
+    assert [e.id for e in memory.goes_along(t.conn, M1, plans[which])] == [rule]
     assert "Das lösche ich mit:" in t.say(f"Vergiss {plans[which]}")
     t.say("ja")
     assert memory.entry(t.conn, M1, rule) is None and not in_file(t.w, "Quastenflosserbuch")
-    [offer] = keep.rule_offers(t.conn, NOW)
-    assert (len(offer.steps), offer.entry, offer.is_open, offer.is_accepted) == (2, None, False, False)
+    offers = {one.entry: one for one in keep.rule_offers(t.conn, NOW)}
+    offer = offers.pop(None)
+    assert (len(offer.steps), offer.is_open, offer.is_accepted) == (2, False, False)
+    assert offers.keys() == {other} and len(offers[other].steps) == 3
+    assert memory.entry(t.conn, M1, other) is not None
+    assert t.conn.execute("SELECT entry_id FROM word ORDER BY entry_id").fetchall() == [(n,) for n in sorted(words)]
 
 
 def test_06b_a_confirmed_rule_stays_and_the_question_says_so(t: Talk) -> None:
@@ -521,6 +533,7 @@ def test_07_no_sign_of_the_history_of_a_private_plan(t: Talk) -> None:
 @pytest.mark.parametrize("message", ["Vergiss {}", "gemeinsam {}", "Was weißt du über {}?"])
 def test_18_a_private_thought_of_the_other_is_like_no_number_at_all(t: Talk, message: str) -> None:
     [number] = think(t.conn, "Quastenflosser")
+    think(t.conn, "Angel", member=M2)  # a thought of his own opens none of hers
     before = dump(t.conn)
     said = t.say(message.format(number), member=M2)
     assert said.replace(str(number), "99") == t.say(message.format(99), member=M2)
@@ -528,7 +541,8 @@ def test_18_a_private_thought_of_the_other_is_like_no_number_at_all(t: Talk, mes
     for change_it in (keep.share_thought, keep.keep_thought, keep.thought_became_plan):
         assert change_it(t.conn, M2, number) is False
     assert not yes(t.conn, Gone("thought", number), "forget", member=M2).numbers
-    assert [one.text for one in keep.thoughts(t.conn, M1)] == ["Quastenflosser"] and keep.thoughts(t.conn, M2) == ()
+    assert [one.text for one in keep.thoughts(t.conn, M1)] == ["Quastenflosser"]
+    assert [one.text for one in keep.thoughts(t.conn, M2)] == ["Angel"]
     assert "„Quastenflosser“" in t.say(f"Vergiss {number}")  # its own writer
 
 
@@ -724,6 +738,8 @@ def test_10_an_offer_ends_with_everything_that_happens_to_the_step(w: World) -> 
     steps = steps_of(w.conn, number)
     ids = [one.id or 0 for one in steps]
     trip = away(w.conn, gives=tuple(map(give, steps))).numbers[0]
+    second = yes(w.conn, Journey(d("02-20"), d("02-21"), (), ()), "away").numbers[0]
+    assert yes(w.conn, Gone("absence", second), "forget").ended == ()  # no offer was made because of that one
     assert sorted(keep.offers(w.conn, M2, TODAY)) == ids
     assert sorted(keep.offers(w.conn, M2, d("02-05"))) == ids  # its last day
     assert keep.offers(w.conn, M2, d("02-06")) == {}  # the journey is over

@@ -1508,3 +1508,13 @@ def reopen(conn: sqlite3.Connection, actor: int, step_id: int, now: int) -> memo
         memory._note_changed(conn, actor, step_id)
         memory.end_undo(conn, actor)
         return memory.StepResult("changed", step.text, plan.title)
+
+
+def what_was_missing(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    """As long as it is kept, the newest answer first. Only for its writer."""
+    rows = conn.execute(
+        "SELECT answer FROM settling_question WHERE member_id = ? AND topic = 'missing' AND answer IS NOT NULL "
+        "ORDER BY sunday",
+        (member_id,),
+    )
+    return [answer for (answer,) in rows]

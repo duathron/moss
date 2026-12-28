@@ -1051,6 +1051,7 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     was_offered = receipt.has_offered_to_keep(member_id)
+    for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
@@ -1131,6 +1132,8 @@ def respond(
                 if claimed and said == UNDONE_TEXTS["done"]:
                     said = LAPSED_TEXT
                 reply = f"{said}\n{reply}"
+            elif for_both and (now_asked := {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}):
+                reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
         if first and not is_help_text:

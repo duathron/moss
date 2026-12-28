@@ -1459,9 +1459,9 @@ LOOKS = (ASKS, "zeig Gedanken", "Was weißt du?", "Was weißt du über Emil?", "
 BOTH = ((JONAS, ANNA, "Jonas", "Anna"), (ANNA, JONAS, "Anna", "Jonas"))
 
 
-def tells(h: Home, text: str, who: int, *arts: str) -> str:
+def tells(h: Home, text: str, who: int, *arts: str, first: Any = FED) -> str:
     """This parent says that something is done, and Claude finds it nowhere."""
-    return Talk(h, FED, quoted(*(arts or ("neu", "neu")))).say(text, who)
+    return Talk(h, first, quoted(*(arts or ("neu", "neu")))).say(text, who)
 
 
 def keeps(h: Home, text: str, who: int) -> int:
@@ -1497,6 +1497,9 @@ def test_the_other_parent_reads_what_is_done_only_after_a_yes(home: Any) -> None
             [kept] = keep.thoughts(h.conn, other)
             line = f"{kept.number} „{EMIL}“ (von {{who}}, Di 02.02.2027)."
             assert h.say(ASKS, other) == line.format(who=my_name) and h.say(ASKS, me) == line.format(who="dir")
+            assert h.say("wann kommt das geschenk für emil?", other) == line.format(who=my_name)
+            assert h.say("ist das geschenk da?", other) == line.format(who=my_name)
+            assert "geschenk" not in h.say("ist die Wolle da?", other)
             h.now += timedelta(days=1)
             keeps(h, "Luftballons für Emil sind auch da", other)
             assert h.say(ASKS, me).startswith(line.format(who="dir"))  # the balloons are not the present
@@ -1521,6 +1524,8 @@ def test_a_surprise_health_and_small_talk_get_no_question_for_both(home: Any) ->
             "Tabletten für Emil sind bestellt",
             "essen war lecker",
             "bin fertig",
+            "Tisch für zwei ist reserviert",
+            "Geschenk für Emil ist da, deins auch",
             "Geschenk für Emil hab ich bestellt " + "und die Karte ist auch schon da " * 7,
         ):
             h = home()
@@ -1528,12 +1533,16 @@ def test_a_surprise_health_and_small_talk_get_no_question_for_both(home: Any) ->
             assert "für euch beide" not in said and "auch " + their_name not in said, (text, said)
             h.say("ja", me)
             assert not any(one.is_shared for one in keep.thoughts(h.conn, me)), text
-        for text in ("Geschenk für Ben ist da", "Gutschein für Oma Hilde ist gekauft", "Geschenk für Emil ist da"):
+        for text in ("Geschenk für Ben ist da", "Tisch für zwei Gäste ist da", "Geschenk für Emil ist da"):
             assert "für euch beide" in tells(home(), text, me), text
         h = home()  # another question waits
         number = keeps(h, "Geschenk für Emil ist da", me)
         assert "Einplanen: ja" in h.say(f"plane {number} am Freitag", me)
         assert "für euch beide" not in tells(h, "Wolle ist bestellt", me)
+        h, found = home(), chat_match.Unfound("report", True)
+        for text, is_asked in (("Hustensaft ist gekauft", False), ("Apfelsaft ist gekauft", True)):
+            asked = chat_over.ask_for_both(h.conn, me, text, int(h.now.timestamp()), found)  # health never comes so far
+            assert (asked is not None) is is_asked, text
 
 
 def test_the_other_parent_reads_it_once_in_the_morning(home: Any) -> None:
@@ -1578,6 +1587,67 @@ def test_the_next_sentence_about_the_same_present_belongs_to_it(home: Any) -> No
         keeps(h, EMIL, me)
         keeps(h, "Geschenk für Lina ist bestellt", me)
         assert "für euch beide" not in tells(h, "geschenk ist da", me), their_name
+        for days, sentence, belongs in (
+            (30, "geschenk ist da", True),
+            (31, "geschenk ist da", False),
+            (1, "das andere geschenk ist auch da", False),
+            (1, "das zweite geschenk ist da", False),
+            (1, "noch ein geschenk ist da", False),
+        ):
+            h = home()
+            keeps(h, EMIL, me)
+            h.now += timedelta(days=days)
+            assert ("für euch beide" in tells(h, sentence, me)) is belongs, (days, sentence)
+
+
+def test_what_only_the_writer_may_read_comes_before_the_question_for_both(home: Any) -> None:
+    for me, other, _, their_name in BOTH:
+        for first, art in ((FED, "neu"), (FED, "unklar"), (UNCLEAR, "neu"), (UNCLEAR, "unklar")):
+            h = home()
+            keeps(h, EMIL, me)
+            h.say(f"Kopf leeren: Geschenk für {their_name} abholen", me)
+            h.say("ja", me)
+            said = tells(h, "geschenk ist abgeholt", me, art, first=first)
+            assert "Ist damit dein Gedanke" in said and "für euch beide" not in said, (art, said)
+            assert "gehört wohl zu" in tells(h, "geschenk ist abgeholt", other, art, first=first)  # and no hint
+        h = home()  # nothing is open, so Claude gets no second look
+        nothing_open(h)
+        keeps(h, EMIL, me)
+        h.say("Erinnere mich morgen um 9 an Hotel buchen, nur für mich", me)
+        h.say("ja", me)
+        assert "Erledigt" in tells(h, "Hotel ist gebucht", me)
+        assert "für euch beide" not in tells(h, "Hotel ist bezahlt", me)
+        assert "für euch beide" in tells(h, "Hotel ist bezahlt", other)
+        h.say("nein", other)
+        h.say(f"Kopf leeren: Geschenk für {their_name} abholen", me)
+        h.say("ja", me)
+        said = tells(h, "geschenk ist da, muss noch eingepackt werden", me)
+        assert "dein Gedanke" in said and "für euch beide" not in said, said
+        h = home()  # both steps are done, and the plan still runs
+        keeps(h, EMIL, me)
+        steps = (
+            Step(f"Geschenk für {their_name} bestellen", day(2, 3), False, "member", me),
+            Step("Hotel buchen", day(2, 3), False, "member", me),
+            Step("Karte schreiben", day(2, 10), False, "member", me),
+        )
+        title = f"Geburtstag von {their_name}"
+        h.put(Plan(title, "occasion", "Geburtstag", day(2, 14), None, True, "person", steps), private=True, by=me)
+        h.conn.execute("UPDATE step SET status = 'done' WHERE text = ? OR text = ?", (steps[0].text, steps[1].text))
+        for text in ("geschenk ist da", "Hotel ist bezahlt"):
+            assert "für euch beide" not in tells(h, text, me), text
+        h.say("Kopf leeren: Regal bestellen", me)
+        h.say("ja", me)
+        assert "für euch beide" in tells(h, "Laterne ist bestellt", me)  # one word for doing is no topic
+
+
+def test_a_second_report_says_that_the_first_one_was_not_kept(home: Any) -> None:
+    for me, _, _, _ in BOTH:
+        h = home()
+        assert chat_over.NOT_KEPT_TEXT not in tells(h, EMIL, me)
+        assert tells(h, "Wolle ist bestellt", me).startswith(f"{chat_over.NOT_KEPT_TEXT}\n")
+        assert chat_over.NOT_KEPT_TEXT not in tells(h, "Wolle ist bestellt", me)  # the same one once more
+        h.say("ja", me)
+        assert [one.text for one in keep.thoughts(h.conn, me)] == ["Wolle ist bestellt"]
 
 
 def test_what_is_kept_for_both_can_be_shown_and_forgotten_and_is_no_task(home: Any) -> None:

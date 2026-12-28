@@ -350,24 +350,29 @@ _COUNTS: Final = re.compile(
     r"\b\d+ (?:\w+ ){0,2}(?:schritte?|vorhaben|erinnerungen?|eintraege?|dinge?|sachen?|termine?|vorschlaege?)\b"
     r"|\bweitere\b"
 )
+_COUNTED: Final = re.compile(  # "Deine Erinnerungen: 2", but no day and no clock time
+    r"\b(?:Schritte|Vorhaben|Erinnerungen|Einträge|Dinge|Sachen|Termine|Vorschläge): \d+\b(?![.:]\d| Uhr)"
+)
 _NO_TOPIC: Final = frozenset(
     map(
         chat_plans._stem,
         chat_plans._set(
             """uhr termin tag woche monat jahr januar februar maerz april mai juni juli august september oktober
-            november dezember"""
+            november dezember anrufen"""
         ),
     )
 )
+_NEVER_A_TOPIC: Final = frozenset(map(chat_plans._stem, chat_plans._set("beim sag bleibt")))
+_CLOCK: Final = re.compile(r"\b\d+ uhr\b")  # in `_words`. That is not the clock in "die Uhr abholen"
 _LIST_LINES: Final = 3  # so many line breaks: a list, and what is private can be one of its lines
 _BESIDE: Final = timedelta(days=400)  # so far a parent asks for appointments
 
 
 @dataclass(frozen=True, repr=False)
 class Private:
-    """What only this parent may read. `reminders`: the part of it that was called private, `offered` too, a reminder
-    that waits for its yes. `gathered`: thoughts moss has offered to keep and that wait for a yes. `people`: the words
-    in the names of the family. They are replaced, so a name in common tells nothing."""
+    """What only this parent may read. `reminders`: the saved ones among it that were called private. `offered`: such a
+    one that waits for its yes. `gathered`: thoughts moss has offered to keep and that wait for a yes. `people`: the
+    words in the names of the family. They are replaced, so a name in common tells nothing."""
 
     kept: frozenset[str]
     reminders: frozenset[str]
@@ -404,8 +409,8 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
     kept |= {note.text for notes in noted.values() for note in notes}
     waiting = confirm._open(conn, member_id)[0]
     offered = {waiting[0]} if waiting is not None and waiting[4] else set[str]()
-    reminders = memory.private_reminders(conn, member_id) | offered
-    kept |= reminders
+    reminders = memory.private_reminders(conn, member_id)
+    kept |= reminders | offered
     kept |= {*sundays.what_was_missing(conn, member_id)}
     kept |= {one.text for one in keep.thoughts(conn, member_id) if one.is_own and not one.is_shared}
     days = (today - _BESIDE).isoformat(), (today + _BESIDE).isoformat()
@@ -434,21 +439,27 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
 
 class _Topics:
     """Things of which a text may tell nothing. One word in common is enough: when in doubt it is left out. Words are
-    alike as in `chat_plans._alike`, but looked up: every message goes through all entries."""
+    alike as in `chat_plans._alike`, but looked up: every message goes through all entries. A thing that has only words
+    of `_NO_TOPIC` ("die Uhr abholen") is looked for by these."""
 
     def __init__(self, things: Iterable[str], people: frozenset[str]) -> None:
         self._people = people
         self._whole = {words for words in map(self._words, things) if words}
         self._stems = {stem for words in self._whole for stem in self._stems_of(words)}
+        self._bare = {stem for words in self._whole if not self._stems_of(words) for stem in self._bare_of(words)}
         self._parts = {part for stem in self._stems for part in self._ends(stem)}
 
     def _words(self, text: str) -> str:
         return " ".join(word for word in chat_plans._words(text) if word not in self._people)
 
     @staticmethod
-    def _stems_of(words: str) -> list[str]:
-        found = chat_plans._stems(words)
-        return [stem for stem in found if len(stem) > 2 and stem not in chat_plans._COMMON and stem not in _NO_TOPIC]
+    def _bare_of(words: str) -> list[str]:
+        found = chat_plans._stems(_CLOCK.sub(" ", words))
+        return [one for one in found if len(one) > 2 and one not in chat_plans._COMMON and one not in _NEVER_A_TOPIC]
+
+    @classmethod
+    def _stems_of(cls, words: str) -> list[str]:
+        return [stem for stem in cls._bare_of(words) if stem not in _NO_TOPIC]
 
     @staticmethod
     def _ends(stem: str) -> set[str]:
@@ -458,10 +469,20 @@ class _Topics:
         said = self._words(text)
         if any(words in said and re.search(rf"\b{re.escape(words)}\b", said) for words in self._whole):
             return True
-        stems = self._stems_of(said)
+        bare = self._bare_of(said)
+        if any(chat_plans._alike(stem, one) for stem in bare for one in self._bare):
+            return True
         return any(
-            stem in self._stems or stem in self._parts or not self._stems.isdisjoint(self._ends(stem)) for stem in stems
+            stem in self._stems or stem in self._parts or not self._stems.isdisjoint(self._ends(stem))
+            for stem in bare
+            if stem not in _NO_TOPIC
         )
+
+    def are_all_in(self, text: str) -> bool:
+        """Is the text about every one of these things, not only about one word of them?"""
+        said = self._bare_of(self._words(text))
+        wanted = self._stems | self._bare
+        return self.are_in(text) and all(any(chat_plans._alike(one, stem) for stem in said) for one in wanted)
 
 
 def _tells(text: str, things: Iterable[str], people: frozenset[str]) -> bool:
@@ -554,7 +575,7 @@ def _filtered(
         return None
     if not heard.is_unread and _tells(both, after.gathered, people):
         return None
-    if was.kept and (reply.count("\n") >= _LIST_LINES or _COUNTS.search(folded[1])):
+    if was.kept and (reply.count("\n") >= _LIST_LINES or _COUNTS.search(folded[1]) or _COUNTED.search(reply)):
         return None
     today = datetime.fromtimestamp(now, TZ).date()
     said = frozenset(chat_plans._words(heard.text))
@@ -648,15 +669,24 @@ _compared: dict[tuple[str, int], Private] = {}
 
 def _take_out(file: sqlite3.Connection, key: tuple[str, int], after: Private) -> None:
     """Something has become private later, out of a message that nobody had understood, in the calendar or because the
-    parent says so: the entries that tell of it go. A reported one only for a reminder: the parent has read exactly that
-    text and has said yes, and only "das ist privat" takes that back. That moss had not understood a message stays,
-    without a word of it: these are the ones the protocol is there for."""
+    parent says so: the entries that tell of it go. A reported one goes only for a private reminder that was saved, and
+    only if every topic of that reminder is in it: the parent has read exactly that text and has said yes. An offer,
+    refused or still waiting, takes no reported one. That moss had not understood a message stays, without a word of
+    it: these are the ones the protocol is there for."""
     before, member_id = _compared.get(key), key[1]
-    new = after.kept if before is None or before.people != after.people else after.kept - before.kept
-    topics, called_private = _Topics(new, after.people), _Topics(new & after.reminders, after.people)
-    for entry in protocol_file.entries(file, member_id) if new else ():
-        about = topics if entry.reported_at is None else called_private
-        if not entry.is_left_out and about.are_in(f"{entry.text}\n{_own_words(entry.reply or '')}"):
+    if before is not None and before.people != after.people:
+        before = None
+    new = after.kept if before is None else after.kept - before.kept
+    # not out of `new`: as an offer the text was known before its yes
+    saved = after.reminders if before is None else after.reminders - before.reminders
+    # "heimlich die Kette" is about the necklace
+    things = [_FOR_ONE.sub(" ", " ".join(chat_plans._words(one))) for one in saved]
+    topics, reminders = _Topics(new, after.people), [_Topics([one], after.people) for one in things]
+    for entry in protocol_file.entries(file, member_id) if new or saved else ():
+        if entry.is_left_out:
+            continue
+        told = f"{entry.text}\n{_own_words(entry.reply or '')}"
+        if topics.are_in(told) if entry.reported_at is None else any(one.are_all_in(told) for one in reminders):
             file.execute(
                 "UPDATE note SET by = ?, asked = 0, text = NULL, reply = NULL, reported_at = NULL "
                 "WHERE member_id = ? AND number = ?",

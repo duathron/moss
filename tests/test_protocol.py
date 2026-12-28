@@ -40,6 +40,7 @@ from moss import (
     protocol_file,
     receipt,
     settling,
+    store,
     sundays,
 )
 from moss.brain import Proposal, Reading
@@ -559,11 +560,57 @@ def test_a_private_reminder_is_nowhere_in_it_whenever_it_became_private(on: Desk
     protocol._compared.clear()
     with sqlite3.connect(on.path) as file:
         file.execute(
-            "UPDATE note SET text = 'Wo sind die Blumen?', reply = '' WHERE member_id = ? AND number = 1", (M1,)
+            "UPDATE note SET text = 'Wo sind die Blumen?', reply = '' WHERE member_id = ?1 "
+            "AND (number = 1 OR number = (SELECT max(number) FROM note WHERE member_id = ?1))",
+            (M1,),
         )
     file.close()
     go("ja")
     assert memory.private_reminders(on.conn, M1) == {"die Trommel, das bleibt unter uns"} and "Blumen" not in on.bytes
+
+
+def test_a_reported_entry_goes_only_with_the_saved_reminder_that_it_is_about(on: Desk) -> None:
+    def reported(member: int = M1) -> list[str]:
+        with sqlite3.connect(on.path) as file:
+            sql = "SELECT text FROM note WHERE member_id = ? AND reported_at IS NOT NULL ORDER BY number"
+            found = [text for (text,) in file.execute(sql, (member,))]
+        file.close()
+        return found
+
+    def go(*texts: str, member: int = M1) -> None:
+        for text in texts:
+            on.now += 60
+            on.say(text, member=member)
+
+    on.say("Protokoll an", member=M2)
+    school, flowers, lamp, clock = (
+        "Bis wann ist die Kita am Montag zu?",
+        "Wo sind die Blumen?",
+        "Wo ist die Lampe?",
+        "Hast du die Uhr?",
+    )
+    for text in (school, flowers, lamp, clock):
+        for member in (M1, M2):
+            go(text, "melden", "ja", member=member)
+    go("Wo ist die Kita?")
+    everything = [school, flowers, lamp, clock]
+    assert reported() == reported(M2) == everything and on.notes()[-1][2] == "Wo ist die Kita?"
+    private = "Erinnere mich am 20.3. um 9 an {}, nur für mich"
+    # one word in common, only offered and then saved: the ordinary entry goes, the reported one stays
+    go(private.format("das Gespräch in der Kita"), "nein")
+    assert reported() == everything and "Wo ist die Kita?" not in [note[2] for note in on.notes()]
+    go(private.format("das Gespräch in der Kita"), "ja", private.format("die Uhr an der Lampe"), "ja")
+    assert reported() == [school, flowers, clock]  # "Uhr" is no topic beside "Lampe"
+    # about exactly this: not for an offer, but for its yes, though the text was known before
+    go(private.format("die Blumen"))
+    assert reported() == [school, flowers, clock]
+    go("nein", private.format("die Blumen"), "ja")
+    assert reported() == [school, clock]
+    for thing in ("den Termin mit der Uhr", "das Abholen"):  # not all of it, and nothing that it could be about
+        go(private.format(thing), "ja")
+        assert reported() == [school, clock], thing
+    go(private.format("heimlich die Uhr"), "ja")
+    assert reported() == [school] and reported(M2) == everything
 
 
 def test_what_goes_for_one_parent_stays_for_the_other_and_a_busy_file_is_not_emptied(on: Desk) -> None:
@@ -622,6 +669,7 @@ def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
         return on.notes()[-1]
 
     listed, counted, asked = "Kuchen\nSalat\nLampions\nBecher", "Zu 3 Vorhaben steht etwas da.", "Wo ist der Schimmel?"
+    assert LEFT_OUT not in (entry("Was weißt du?", "Deine Erinnerungen: 2"), entry("Wo ist die Uhr?", "Nichts."))
     assert LEFT_OUT not in (entry("Was fehlt?", listed), entry("Was fehlt?", counted), entry(asked, "Nichts."))
     confirm.gather(on.conn, M1, Gathered("thoughts", ("Schimmel im Keller",)), on.now)
     assert entry(asked, "Nichts.") == LEFT_OUT != entry(asked, "Nichts.", is_unread=True)
@@ -651,6 +699,28 @@ def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
     for word in ("Schreiner", "Töpfern", "Schwimmweste"):
         assert entry(f"Wo ist {word}?", "Nichts.") == LEFT_OUT, word
     assert "Klempner" in entry("Wo ist der Klempner?", "Nichts.")[2]
+    assert entry("Was weißt du?", "Deine Erinnerungen: 2") == LEFT_OUT != entry("Wann?", "Termine: 14 Uhr")
+    # what both read stays: a note for a plan of both, a moved date that both had, and one that both still have
+    memory.add_notes(on.conn, M1, shared, [(None, "Luftballons leihen")], on.now)
+    on.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (77, 'familie', NULL, 5)")
+    for title in ("Zirkus", "Turnier"):
+        on.conn.execute("INSERT INTO appointment VALUES (77, '2027-02-02', NULL, '15:30', ?)", (title,))
+    assert keep.say_date(on.conn, M1, "Zirkus", d("02-02"), on.now, new_on=d("02-04"))
+    on.conn.execute("DELETE FROM appointment WHERE title = 'Zirkus'")
+    [own] = [one.id for one in store.calendars(on.conn) if one.member_id == M1]
+    said_own = "INSERT INTO said_date (calendar_id, title, old_on, state, member_id) VALUES (?, 'Turnier', ?, 'off', ?)"
+    on.conn.execute(said_own, (own, "2027-02-02", M1))
+    for word in ("Luftballons", "Zirkus", "Turnier"):
+        assert word in entry(f"Wo ist {word}?", "Nichts.")[2], word
+    # a private reminder with nothing but an everyday word is looked for by that, but not in every clock time
+    for text in ("die Uhr abholen", "beim Abholen", "sag der Oma nichts", "die Monatskarte, das bleibt unter uns"):
+        sql = "INSERT INTO reminder (member_id, text, due_at, private) VALUES (?, ?, 5000000000, 1)"
+        on.conn.execute(sql, (M1, text))
+    assert entry("Wo ist die Uhr?", "Nichts.") == LEFT_OUT
+    for text in ("Kommst du um 14 Uhr?", "Was ist diesen Monat?", "Bist du beim Bäcker?", "Wer bleibt da?", "Sag was"):
+        assert entry(text, "Nichts.")[2] == text
+    on.conn.execute(sql, (M1, "Lampe suchen und anrufen"))
+    assert entry("Ich muss anrufen", "Nichts.") != LEFT_OUT == entry("Wo ist die Lampe?", "Nichts.")
     # what a message itself offers and what is private, before anything knows of it
     for is_private in (False, True):
         was = protocol.before(on.conn, M1, on.now)

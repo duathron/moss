@@ -18,6 +18,7 @@ from typing import Final
 
 from moss import (
     brain,
+    chat_ask,
     chat_back,
     chat_dates,
     chat_facts,
@@ -28,6 +29,7 @@ from moss import (
     keep,
     matching,
     memory,
+    only_own,
     parse,
     scheduler,
     state,
@@ -52,6 +54,7 @@ NEXT_FOR_BOTH_TEXT: Final = (
     "Das gehört wohl zu {before}. Soll ich {what} auch für euch beide aufheben? Nach deinem Ja liest das auch {name}. "
     "Antworte ja oder nein."
 )
+NOT_KEPT_TEXT: Final = "Den Satz davor habe ich nicht aufgehoben."
 IS_THERE_TEXT: Final = "Das ist schon für euch beide aufgehoben: {name}"
 KEEP_TEXT: Final = (
     "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten. Antworte ja oder nein."
@@ -586,6 +589,7 @@ def ask_for_both(
     """Whether the other parent shall read something done that is about nothing stored. Only the question tells the
     writer so, and nobody else learns of it. None, and nothing is asked: it can be private or a surprise, it is about
     health or small talk, or something else waits for an answer. `only_next`: only if it goes on with such a sentence.
+    Then nobody has looked at the thoughts and plans of the writer yet, and what `chat_match` says of those comes first.
     """
     typed, people = " ".join(chat_plans._one_form(text).split()), _people(conn, member_id)
     rest = [one for one in _not_reported(conn, member_id, text, found) if not is_still_to_do(one)]
@@ -603,10 +607,17 @@ def ask_for_both(
     if _is_asked(conn, member_id, now) or chat_plans._is_health(conn, member_id, typed):
         return None
     everything = keep.thoughts(conn, member_id)
-    before = chat_known.goes_on_from(everything, kept, _day(now))
-    if (only_next and before is None) or not chat_plans.may_offer_both(
-        conn, member_id, typed, goes_on=before is not None
-    ):
+    before = chat_ask.goes_on_from(everything, kept, _day(now))
+    if only_next:
+        if before is None:
+            return None
+        own = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
+        if own != chat_match.NOTHING_TEXT:
+            return "\n".join(filter(None, (own, beside_a_report(conn, member_id, text, now, found))))
+    if not chat_plans.may_offer_both(conn, member_id, typed, goes_on=before is not None):
+        return None
+    alone = only_own.of(conn, member_id, _day(now))
+    if only_own.tells(typed, alone.kept, alone.people):
         return None
     try:
         kept = memory._text(re.sub(r"(?<=[a-zäöüß])\.$", "", kept), MOST_CHARS)  # as it is stored

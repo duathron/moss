@@ -2097,6 +2097,7 @@ def _is_invited(names: Sequence[privacy.Name], text: str, host: str) -> bool:
 _ONE_OF_US: Final = re.compile(  # "sie liebt silber", "ich mache ihr einen antrag", "meine süße"
     r"\b(?:er|sie|ihm|ihr|ihn|ihre\w*|sein(?:e\w*|(?= \w))|suess(?:e[rn]?|i)|schatz\w*|schaetz\w*|liebling\w*"
     r"|(?:aller)?liebste[rnm]?|(?<!am )(?:aller)?beste[rnm]?|schoenste[rnm]?|(?:ehe|traum)(?:frau|mann)|gatt(?:e|en|in)"
+    r"|deine?[rs]|fuer (?:zwei|2)(?= (?:ist|sind|hab\w*|am|um|und)\b|[,.]|$)"
     r"|freundin|verlobte\w*|mein\w* (?:herz\w*|engel|maus|hase|gross\w*|klein\w*|baby|maedchen|prinzessin))\b"
 )
 _THEY: Final = re.compile(  # several, so none of the parents: "8 kinder, sie kommen um 15 uhr"

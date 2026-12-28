@@ -362,7 +362,7 @@ def test_a_fault_costs_no_answer_and_logs_no_text(
     def broken(*_: object, **__: object) -> None:
         raise RuntimeError(f"Fehler bei {ask}")
 
-    for place, name in ((protocol.thinking, "gift_for"), (protocol, "_private")):
+    for place, name in ((protocol.thinking, "gift_for"), (protocol.only_own, "of")):
         with monkeypatch.context() as patch:
             patch.setattr(place, name, broken)
             assert on.say(ask).endswith(good)

@@ -789,11 +789,15 @@ def is_same_thing(a: str, b: str, people: Iterable[Iterable[str]] = ()) -> bool:
     return bool(words_of[0]) and words_of[0] == words_of[1] and (not all(groups) or bool(groups[0] & groups[1]))
 
 
+_ANOTHER: Final = re.compile(r"\b(?:ander(?:e[nrsm]?|s)|zweite[nrsm]?|noch eine?[nrsm]?)\b", re.IGNORECASE)
+
+
 def goes_on(text: str, before: Sequence[str]) -> int | None:
     """ "geschenk ist da" after "geschenk für emil hab ich bestellt": the place of the last earlier text about the same
-    thing. None if the text names somebody itself, or if those before are for different people."""
+    thing. None if the text names somebody itself or says that it is another one, or if those before are for different
+    people."""
     things = {one.key for one in read(text)._things}
-    if _for_whom(text) is not None or read(text).people:
+    if _for_whom(text) is not None or read(text).people or _ANOTHER.search(text) is not None:
         return None
     found = [
         (n, whom)

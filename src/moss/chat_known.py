@@ -24,7 +24,6 @@ from typing import Final, Literal, NamedTuple, get_args
 from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, leakcheck, memory, store
 from moss.cli_text import quote
 from moss.keep import Absence, Closure, Done, SaidDate, Thought
-from moss.matching import goes_on
 from moss.memory import Entry, Fact, Gathered, Goes, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
 
@@ -421,29 +420,6 @@ def _said_by(conn: sqlite3.Connection, member_id: int, one: Thought) -> str:
     who = "dir" if one.is_own else _parent(conn, member_id, keep.other_parent(conn, member_id))
     who = f"von {who}".replace("von der andere", "vom anderen")
     return f"{who}, {chat_plans._WEEKDAYS[one.day.weekday()]} {one.day:%d.%m.%Y}"
-
-
-BELONGS_WITHIN: Final = timedelta(days=30)
-
-
-def goes_on_from(kept: Sequence[Thought], text: str, day: date) -> Thought | None:
-    """What a parent has told for both before, if this sentence of that day goes on with it: "geschenk ist da"."""
-    before = [one for one in kept if one.is_report and timedelta(0) <= day - one.day <= BELONGS_WITHIN]
-    place = goes_on(text, [one.text for one in before])
-    return None if place is None else before[place]
-
-
-def with_the_next(kept: Sequence[Thought], found: Sequence[Thought]) -> list[Thought]:
-    """`found`, and what was told after it about the same thing. What was told for both comes first, the newest on
-    top."""
-    numbers = {one.number for one in found}
-    for n, one in enumerate(kept):
-        if one.is_report and one.number not in numbers:
-            first = goes_on_from(kept[:n], one.text, one.day)
-            if first is not None and first.number in numbers:
-                numbers.add(one.number)
-    some = [one for one in kept if one.number in numbers]
-    return [*reversed([one for one in some if one.is_report]), *(one for one in some if not one.is_report)]
 
 
 def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:

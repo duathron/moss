@@ -29,6 +29,7 @@ from moss import (
     chat_moved,
     chat_plans,
     keep,
+    matching,
     memory,
     parse,
     store,
@@ -36,6 +37,7 @@ from moss import (
 from moss.brain import Engine
 from moss.chat_plans import day_words
 from moss.cli_text import quote
+from moss.keep import Thought
 from moss.memory import Entry, Fact, Plan, Step, Stock
 from moss.scheduler import TZ
 from moss.visible import is_visible
@@ -730,6 +732,8 @@ def _when_text(reader: _Reader, typed: str, query: _Query, *, is_past: bool, is_
     hits = (over or ahead) if is_past else (ahead or over)
     hits = [one for one in hits if not one.is_step] or hits  # "Laterne basteln" is not when the feast is
     if not hits:
+        if said := [one for one in _thoughts(reader, query) if one.is_report]:  # "geschenk kommt morgen"
+            return "\n".join(_cut([chat_known._line(reader.conn, reader.me, one, reader.now) for one in said]))
         return _nothing(reader, typed, query, things, NOTHING_ABOUT_TEXT, is_past=is_past)
     if is_end and any(one.first == one.last for one in hits):
         return None  # when something begins is no answer to when it is over
@@ -864,9 +868,32 @@ def _told(reader: _Reader, query: _Query) -> list[str]:
     return [chat_known._line(reader.conn, reader.me, hit, reader.now) for hit in hits]
 
 
+BELONGS_WITHIN: Final = timedelta(days=30)
+
+
+def goes_on_from(kept: Sequence[Thought], text: str, day: date) -> Thought | None:
+    """What a parent has told for both before, if this sentence of that day goes on with it: "geschenk ist da"."""
+    before = [one for one in kept if one.is_report and timedelta(0) <= day - one.day <= BELONGS_WITHIN]
+    place = matching.goes_on(text, [one.text for one in before])
+    return None if place is None else before[place]
+
+
+def with_the_next(kept: Sequence[Thought], found: Sequence[Thought]) -> list[Thought]:
+    """`found`, and what was told after it about the same thing. What was told for both comes first, the newest on
+    top."""
+    numbers = {one.number for one in found}
+    for n, one in enumerate(kept):
+        if one.is_report and one.number not in numbers:
+            first = goes_on_from(kept[:n], one.text, one.day)
+            if first is not None and first.number in numbers:
+                numbers.add(one.number)
+    some = [one for one in kept if one.number in numbers]
+    return [*reversed([one for one in some if one.is_report]), *(one for one in some if not one.is_report)]
+
+
 def _thoughts(reader: _Reader, query: _Query) -> list[keep.Thought]:
     everything = keep.thoughts(reader.conn, reader.me)
-    return chat_known.with_the_next(everything, [one for one in everything if _is_about(query, one.text)])
+    return with_the_next(everything, [one for one in everything if _is_about(query, one.text)])
 
 
 def _answered(reader: _Reader, query: _Query) -> list[str]:

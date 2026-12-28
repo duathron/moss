@@ -31,6 +31,7 @@ from moss import (
     chat_dates,
     chat_facts,
     chat_forms,
+    chat_known,
     chat_plans,
     confirm,
     family,
@@ -1380,6 +1381,11 @@ class _Desk:
             until = "" if thing.kind == "alarm" else f", bis {day_words(thing.day, self.today)}"
             lines.append(ended(f"Noch offen: {thing.name}{whose}{until}"))
         lines += [f"{o.things[0].name} ist schon erledigt." for o in self.look(piece, self.done_things) if o.is_clean]
+        if not lines:  # what a parent has told for both: "Wolle ist bestellt"
+            told = [one for one in keep.thoughts(self.conn, self.me) if one.is_report]
+            hits = matching.look(matching.read(piece.rest, self.people), [matching.Candidate(one.text) for one in told])
+            told = chat_ask.with_the_next(told, [told[hit.place] for hit in hits if hit.is_clean])
+            lines = [chat_known._line(self.conn, self.me, one, self.now) for one in told]
         return _Result(piece.text, lines=tuple(lines[: confirm.MOST_OPTIONS])) if lines else None
 
 

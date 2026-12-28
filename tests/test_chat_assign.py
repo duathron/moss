@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +16,14 @@ import pytest
 from llm_world import EngineWorld, ScriptedClaude, make_engine
 from privacy_world import person, thing
 from test_chat_match import ANNA, BACK, EVENING, JONAS, UNKNOWN, WHO, Home, day, ts
+from test_notify import Live
 
 from moss import (
     assign_probe,
     brain,
     chat,
     chat_match,
+    chat_over,
     chat_plans,
     claude,
     keep,
@@ -1061,18 +1063,18 @@ def proposed(h: Any, who: int = ANNA) -> list[memory.Entry]:
 
 
 def test_something_done_that_moss_does_not_know_gets_an_honest_answer(home: Any) -> None:
+    question = chat_over.FOR_BOTH_TEXT.format(what="deinen Satz", name="Jonas")
     for text in ("Wolle ist bestellt", "die Reifen sind gewechselt", "Geschenk für Ben hab ich bestellt"):
         for art in ("neu", "unklar"):
             for first in (FED, UNCLEAR):
-                assert hears(home(), text, art, first=first) == chat_match.NOTHING_TEXT, text
+                assert hears(home(), text, art, first=first) == question, text
     # an outage leaves the search by the words
     assert "erledigt" in Talk(home(), FED, Failed("net")).say("Wolle ist bestellt")
     for text in ("ist die Wolle bestellt?", "Wolle ist noch nicht bestellt"):
         assert chat_match.NOTHING_TEXT not in hears(home(), text, "neu", first=FED), text
     said = Talk(home(), FED, quoted("neu", "neu")).say("Wolle ist bestellt. der Wasserhahn im Bad tropft")
-    assert said.startswith(chat_match.NOTHING_TEXT) and said.endswith(
-        "noch einmal allein: „der Wasserhahn im Bad tropft“"
-    )
+    assert said.startswith(chat_over.FOR_BOTH_TEXT.format(what="„Wolle ist bestellt“", name="Jonas")), said
+    assert said.endswith("noch einmal allein: „der Wasserhahn im Bad tropft“")
     h = home()  # nothing is open, so no number is made up
     h.conn.execute("UPDATE entry SET status = 'done', finished_at = 1 WHERE kind = 'plan'")
     assert Talk(h, FED, Failed("net")).say("Wolle ist bestellt") == chat_match.NOTHING_TEXT
@@ -1086,11 +1088,11 @@ def test_only_an_own_thought_is_asked_about_and_goes_after_a_yes(home: Any) -> N
         Talk(h).say("ja", writer)
         t = Talk(h, FED, quoted("neu"))
         said = t.say(text)
-        assert ("dein Gedanke" in said) is is_asked and (said == chat_match.NOTHING_TEXT) is not is_asked
+        assert ("dein Gedanke" in said) is is_asked and ("für euch beide" in said) is not is_asked
         assert not any("neue Stifte" in sent for sent in t.texts)  # Claude never sees a thought
         assert len(keep.thoughts(h.conn, writer)) == 1
         Talk(h, UNCLEAR, quoted("neu")).say("ja")
-        assert len(keep.thoughts(h.conn, writer)) == (0 if is_asked else 1)
+        assert len([one for one in keep.thoughts(h.conn, writer) if one.is_own]) == (0 if is_asked else 1)
     for thought, text, is_asked in (
         ("Sofa verkaufen", "Sofa ist geliefert", False),
         ("Milch und Brot", "Milch ist gekauft", False),
@@ -1448,3 +1450,162 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
             h.last("reminder", 1)
         said = Talk(h, UNCLEAR, quoted("nichts")).say(answer)
         assert "Notiert" not in said and ("Erledigt: „Schuhe" in said) is (case == "rang"), case
+
+
+# ---- something done that moss does not know, for both parents (part W9-14b) --------------------------------------
+
+EMIL, ASKS = "geschenk für emil hab ich bestellt, kommt morgen", "ist das geschenk für emil da?"
+LOOKS = (ASKS, "zeig Gedanken", "Was weißt du?", "Was weißt du über Emil?", "zeig")
+BOTH = ((JONAS, ANNA, "Jonas", "Anna"), (ANNA, JONAS, "Anna", "Jonas"))
+
+
+def tells(h: Home, text: str, who: int, *arts: str) -> str:
+    """This parent says that something is done, and Claude finds it nowhere."""
+    return Talk(h, FED, quoted(*(arts or ("neu", "neu")))).say(text, who)
+
+
+def keeps(h: Home, text: str, who: int) -> int:
+    assert tells(h, text, who).endswith("Antworte ja oder nein."), text
+    before = {one.number for one in keep.thoughts(h.conn, who)}
+    h.say("ja", who)
+    [number] = {one.number for one in keep.thoughts(h.conn, who)} - before
+    return number
+
+
+def nothing_open(h: Home) -> None:
+    h.conn.execute("DELETE FROM reminder")
+    h.conn.execute("UPDATE entry SET status = 'done', finished_at = 1 WHERE kind IN ('plan', 'stock', 'rhythm')")
+
+
+def seen(h: Home, who: int) -> list[str]:
+    return [h.say(look, who) for look in LOOKS]
+
+
+def test_the_other_parent_reads_what_is_done_only_after_a_yes(home: Any) -> None:
+    for me, other, my_name, their_name in BOTH:
+        for answer in ("nein", "zeig", "ja"):
+            h, never = home(), home()
+            nothing = seen(never, other)
+            said = tells(h, EMIL, me)
+            assert said == chat_over.FOR_BOTH_TEXT.format(what="deinen Satz", name=their_name)
+            assert keep.thoughts(h.conn, me) == () and seen(h, other) == nothing
+            h.say(answer, me)
+            if answer != "ja":
+                assert seen(h, other) == nothing == seen(h, other), answer
+                assert keep.thoughts(h.conn, me) == (), answer
+                continue
+            [kept] = keep.thoughts(h.conn, other)
+            line = f"{kept.number} „{EMIL}“ (von {{who}}, Di 02.02.2027)."
+            assert h.say(ASKS, other) == line.format(who=my_name) and h.say(ASKS, me) == line.format(who="dir")
+            h.now += timedelta(days=1)
+            keeps(h, "Luftballons für Emil sind auch da", other)
+            assert h.say(ASKS, me).startswith(line.format(who="dir"))  # the balloons are not the present
+            newest, oldest = h.say("Was ist mit Emil?", me).splitlines()[:2]
+            assert "Luftballons" in newest and f"von {their_name}, Mi 03.02." in newest and "geschenk" in oldest
+
+
+def test_a_surprise_health_and_small_talk_get_no_question_for_both(home: Any) -> None:
+    for me, _, _, their_name in BOTH:
+        for text in (
+            f"Geschenk für {their_name} ist bestellt",
+            f"Geschenk für Emil und {their_name} ist bestellt",
+            f"Geschenk für Emil und {their_name}chen ist bestellt",  # it can mean the other parent
+            f"Schokolade ist gekauft. Geschenk für {their_name} ist auch da",
+            "Geschenk für meine Süße ist bestellt",
+            "Geschenk für sie ist bestellt",
+            "Geschenk ist bestellt",
+            "Überraschung für Emil ist bestellt",
+            "Hotel für unseren Hochzeitstag ist gebucht",
+            f"Geschenk für Emil ist da, sag {their_name} nichts",
+            "Geschenk für Emil ist da, bleibt unter uns",
+            "Tabletten für Emil sind bestellt",
+            "essen war lecker",
+            "bin fertig",
+            "Geschenk für Emil hab ich bestellt " + "und die Karte ist auch schon da " * 7,
+        ):
+            h = home()
+            said = tells(h, text, me)
+            assert "für euch beide" not in said and "auch " + their_name not in said, (text, said)
+            h.say("ja", me)
+            assert not any(one.is_shared for one in keep.thoughts(h.conn, me)), text
+        for text in ("Geschenk für Ben ist da", "Gutschein für Oma Hilde ist gekauft", "Geschenk für Emil ist da"):
+            assert "für euch beide" in tells(home(), text, me), text
+        h = home()  # another question waits
+        number = keeps(h, "Geschenk für Emil ist da", me)
+        assert "Einplanen: ja" in h.say(f"plane {number} am Freitag", me)
+        assert "für euch beide" not in tells(h, "Wolle ist bestellt", me)
+
+
+def test_the_other_parent_reads_it_once_in_the_morning(home: Any) -> None:
+    for me, other, my_name, _ in BOTH:
+        h = home()
+        nothing_open(h)
+        tells(h, "Wolle ist bestellt", me)  # waits, and is over unanswered
+        live = Live(h.w)
+        h.conn = h.w.conn
+        live.go("02-03 06:45")
+        assert not any("Wolle" in text for _, _, text in live.sent)
+        h.now = datetime(2027, 2, 3, 12, tzinfo=scheduler.TZ)
+        receipt.begin(0)
+        numbers = [keeps(h, EMIL, me), keeps(h, "Wolle ist bestellt", me)]
+        live.sent.clear()
+        live.go("02-04 06:45", "02-05 06:45", "02-07 17:00", "02-07 19:00", "02-08 06:45")
+        [said] = [text for who, _, text in live.sent if who == other and "Wolle" in text]
+        assert said.index(f"{my_name} hat am Mi 03.02. geschrieben: „{EMIL}“") < said.index("„Wolle ist bestellt“")
+        assert live.sent[0][:2] == (other, "02-04 06:45")
+        assert not any("Wolle" in text or "Gedanke" in text for who, _, text in live.sent if who == me)
+        assert not any("Gedanke" in text for _, _, text in live.sent)  # it does not count as one that waits
+        assert [one.number for one in keep.thoughts(h.conn, other)] == numbers
+
+
+def test_the_next_sentence_about_the_same_present_belongs_to_it(home: Any) -> None:
+    text = "geschenk ist da, muss noch eingepackt werden"
+    for me, other, my_name, their_name in BOTH:
+        for writer, is_empty in ((me, False), (other, False), (me, True)):
+            h = home()
+            if is_empty:  # nothing is open, so Claude gets no second look
+                nothing_open(h)
+            first = keeps(h, EMIL, me)
+            h.now += timedelta(days=1)
+            said = tells(h, text, writer)
+            assert f"gehört wohl zu {first} „{EMIL}“" in said, said
+            command = re.search(r"plane \d+ am Freitag", h.say("ja", writer))
+            assert command is not None
+            newest, oldest = h.say(ASKS, other).splitlines()
+            assert text in newest and "Mi 03.02.2027" in newest and EMIL in oldest and my_name in oldest
+            assert "eingepackt werden" in h.say(command[0], writer) and "Fr 05.02." in h.say("zeig", writer)
+        h = home()  # two presents: moss does not guess, and does not show it to the other one
+        keeps(h, EMIL, me)
+        keeps(h, "Geschenk für Lina ist bestellt", me)
+        assert "für euch beide" not in tells(h, "geschenk ist da", me), their_name
+
+
+def test_what_is_kept_for_both_can_be_shown_and_forgotten_and_is_no_task(home: Any) -> None:
+    for me, other, my_name, _ in BOTH:
+        h = home()
+        number, second = keeps(h, EMIL, me), keeps(h, "Wolle ist bestellt", me)
+        assert h.say("zeig Gedanken", other).count(f"(von {my_name}, Di 02.02.2027)") == 2
+        shown = h.say(f"zeig {number}", other)
+        assert f"(von {my_name}, Di 02.02.2027)" in shown and "behalte" not in shown
+        assert "schon für euch beide" in h.say(f"behalte {number}", me)
+        assert "schon für euch beide" in tells(h, "Wolle ist bestellt", me) and len(keep.thoughts(h.conn, me)) == 2
+        assert "Gedanke" not in tells(h, "Wolle ist da", other)  # nothing that waits, so nothing to let go of
+        h.say("nein", other)
+        h.say(re.search(r"Vergiss \d+", shown)[0], other)  # type: ignore[index]
+        h.say("ja", other)
+        assert [one.number for one in keep.thoughts(h.conn, me)] == [second]
+        assert memory.marker(h.conn, f"reported-{number}") is None
+
+
+def test_what_is_kept_for_both_never_goes_to_claude(home: Any) -> None:
+    for me, other, _, _ in BOTH:
+        h = home()
+        for text in (EMIL, "Wolle ist bestellt"):
+            keeps(h, text, me)
+        for who in (me, other):
+            for text in ("die Dosen sind besorgt", "denk 9", "Kaugummi und Tapete"):
+                t = Talk(h, FED, quoted("neu"), Failed("net"), Failed("net"))
+                t.say(text, who)
+                sent = "".join(json.dumps(json.loads(call.body), ensure_ascii=False) for call in t.claude.calls)
+                assert "emil" not in sent.casefold() and "Wolle ist bestellt" not in sent, text
+                assert text != "die Dosen sind besorgt" or "Dosen" in sent and "Katzenfutter" in sent

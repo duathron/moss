@@ -43,7 +43,8 @@ FREE_FROM: Final = 6  # `isoweekday` of the first day of the weekend: a closed S
 class Thought:
     """`is_own`: this reader wrote it. `month`: its first day, moss is silent until then. `told`: in how many weekly
     briefings this reader has had it. `word`: it is told when the next date with this word comes, and each time if
-    `is_always`."""
+    `is_always`. `is_report`: something done that its writer has told for both ("Geschenk für Emil hab ich bestellt").
+    It waits for nothing: the other parent reads it once in the morning, and it answers questions."""
 
     number: int
     text: str
@@ -56,6 +57,7 @@ class Thought:
     told: int
     word: str | None = None
     is_always: bool = False
+    is_report: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -254,7 +256,8 @@ def thoughts(conn: sqlite3.Connection, viewer: Viewer) -> tuple[Thought, ...]:
     """In the order of their numbers. Chosen in the database: a damaged private one never reaches the other parent."""
     rows = conn.execute(
         "SELECT id, text, member_id IS :viewer, shared, day, month, origin, state, "
-        "(SELECT count(*) FROM thought_told WHERE thought_id = thought.id AND member_id = :viewer), word, always "
+        "(SELECT count(*) FROM thought_told WHERE thought_id = thought.id AND member_id = :viewer), word, always, "
+        "EXISTS (SELECT 1 FROM app_meta WHERE key = 'reported-' || thought.id) "
         "FROM thought WHERE shared = 1 OR member_id = :viewer ORDER BY id",
         {"viewer": viewer},
     )
@@ -271,8 +274,9 @@ def thoughts(conn: sqlite3.Connection, viewer: Viewer) -> tuple[Thought, ...]:
             told,
             word,
             always > 0,
+            bool(is_report),
         )
-        for n, text, own, shared, day, month, origin, state, told, word, always in rows
+        for n, text, own, shared, day, month, origin, state, told, word, always, is_report in rows
     )
 
 
@@ -306,6 +310,7 @@ def thought_became_plan(conn: sqlite3.Connection, actor: int, number: int) -> bo
         if not _sees_thought(conn, actor, number):
             return False
         conn.execute("DELETE FROM thought WHERE id = ?", (number,))
+        memory.clear_marker(conn, f"reported-{number}")
         memory.end_undo(conn, actor)
         _mark_scrub(conn)
     _scrub(conn)
@@ -333,6 +338,7 @@ def _add_thought(
     *,
     word: str | None = None,
     is_always: bool = False,
+    is_report: bool = False,
 ) -> int:
     number = memory._next_number(conn)
     is_far = member_id is None
@@ -343,7 +349,7 @@ def _add_thought(
             number,
             memory._text(text, 200),
             member_id,
-            is_far,
+            is_far or is_report,
             _iso(_today(now)),
             _iso(month),
             "far" if is_far else "parent",
@@ -352,6 +358,8 @@ def _add_thought(
             is_always,
         ),
     )
+    if is_report:
+        memory.set_marker(conn, f"reported-{number}", "1")
     memory.end_undo(conn, member_id)
     return number
 
@@ -747,7 +755,7 @@ def carry_out(conn: sqlite3.Connection, member_id: int, gathered: Gathered, now:
     with memory._transaction(conn):
         memory.end_undo(conn, member_id)
         if gathered.kind == "thoughts":
-            numbers = tuple(_add_thought(conn, text, member_id, now) for text in content)
+            numbers = tuple(_add_thought(conn, text, member_id, now, is_report=gathered.for_both) for text in content)
             return Done("thoughts", numbers, content)
         if gathered.kind == "later":
             moved, ended, left = _put_off(conn, member_id, content, now)
@@ -928,6 +936,8 @@ def _let_go(conn: sqlite3.Connection, member_id: int, gone: Gone, now: int) -> D
             "AND (:state IS NULL OR (state = :state AND month IS :month)) RETURNING text",
             {"n": gone.number, "member": member_id, "state": gone.state, "month": _iso(gone.month)},
         ).fetchall()
+        if row:
+            memory.clear_marker(conn, f"reported-{gone.number}")
     elif gone.what == "closure":
         row = conn.execute("DELETE FROM closure WHERE id = ? RETURNING name", (gone.number,)).fetchall()
     else:

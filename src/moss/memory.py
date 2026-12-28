@@ -60,6 +60,7 @@ _OTHER_MARKERS: Final = (
     # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
     *("settling-passed-*", "settling-later-*", "settling-head-*", "settling-missing-*", "settling-sunday-*"),
     *("far-tried", "far"),  # the last try of the far view, and the last one that worked
+    "reported-*",  # this thought is something done that a parent has told moss for both, see `keep.Thought.is_report`
 )
 _NUMBER: Final = "[1-9][0-9]*"
 _MARKER_KEY: Final = re.compile(
@@ -330,10 +331,12 @@ class AskedGoes(Goes):
 
 @dataclass(frozen=True, repr=False)
 class Gathered:
-    """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was."""
+    """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was. `for_both`:
+    these `thoughts` are something done, and after the yes the other parent reads them too."""
 
     kind: GatheredKind
     content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | None
+    for_both: bool = False
 
 
 _GATHERED: Final[dict[str, Any]] = {
@@ -1743,9 +1746,14 @@ def _to_choice(rows: list[tuple[Any, ...]]) -> Question:
     return Question("choice", rows[0][9], options=options, size=rows[0][8])
 
 
+_FOR_BOTH: Final = "both"  # around the stored content of `Gathered.for_both`
+
+
 def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, gathered: Gathered) -> bool:
     content = gathered.content
     if question.action != gathered.kind or (question.due_on, question.owner, question.assignee) != (None, None, None):
+        return False
+    if gathered.for_both and gathered.kind != "thoughts":
         return False
     if content is not None:
         if not _fits(content, _GATHERED[gathered.kind]) or not content:
@@ -1755,11 +1763,9 @@ def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, 
         except EntryError:
             return False
     # `astuple` goes all the way down: lists of lists of numbers, days and words
-    stored = (
-        None
-        if content is None
-        else json.dumps(astuple(replace(gathered, content=content))[1], default=date.isoformat, ensure_ascii=False)
-    )
+    plain = astuple(replace(gathered, content=content))[1]
+    whole = {_FOR_BOTH: plain} if gathered.for_both else plain
+    stored = None if content is None else json.dumps(whole, default=date.isoformat, ensure_ascii=False)
     with _transaction(conn):
         _drop_questions(conn, member_id)
         conn.execute(
@@ -1807,12 +1813,14 @@ def _unpacked(value: Any, hint: Any) -> Any:
 def _to_gathered(row: tuple[Any, ...]) -> Question:
     """A damaged content reads like one whose time is over: no yes reaches it, and no message fails because of it."""
     kind, asked_at, stored = row
-    content = None
+    content, for_both = None, False
     if stored is not None:
         with suppress(ValueError, TypeError, RecursionError):
-            read = _unpacked(json.loads(stored), _GATHERED[kind])
+            plain = json.loads(stored)
+            for_both = kind == "thoughts" and isinstance(plain, dict)
+            read = _unpacked(plain.get(_FOR_BOTH) if for_both else plain, _GATHERED[kind])
             content = read if _fits(read, _GATHERED[kind]) else None
-    return Question(kind, asked_at, gathered=Gathered(kind, content))
+    return Question(kind, asked_at, gathered=Gathered(kind, content, for_both))
 
 
 def clear_gathered(conn: sqlite3.Connection, before: int) -> None:

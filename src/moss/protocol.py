@@ -371,8 +371,9 @@ _BESIDE: Final = timedelta(days=400)  # so far a parent asks for appointments
 @dataclass(frozen=True, repr=False)
 class Private:
     """What only this parent may read. `reminders`: the saved ones among it that were called private. `offered`: such a
-    one that waits for its yes. `gathered`: thoughts moss has offered to keep and that wait for a yes. `people`: the
-    words in the names of the family. They are replaced, so a name in common tells nothing."""
+    one that waits for its yes, and what the other parent will read only after a yes. `gathered`: thoughts moss has
+    offered to keep and that wait for a yes. `people`: the words in the names of the family. They are replaced, so a
+    name in common tells nothing."""
 
     kept: frozenset[str]
     reminders: frozenset[str]
@@ -409,6 +410,7 @@ def _private(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
     kept |= {note.text for notes in noted.values() for note in notes}
     waiting = confirm._open(conn, member_id)[0]
     offered = {waiting[0]} if waiting is not None and waiting[4] else set[str]()
+    offered |= {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     reminders = memory.private_reminders(conn, member_id)
     kept |= reminders | offered
     kept |= {*sundays.what_was_missing(conn, member_id)}
@@ -637,6 +639,9 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
         return
     try:
         after = _private(conn, member_id, datetime.fromtimestamp(now, TZ).date())
+        both = {one.text for one in keep.thoughts(conn, member_id) if one.is_report}
+        told = (was.offered & both) - after.kept  # this message is the yes: from now on the other parent reads it too
+        was = replace(was, kept=was.kept - told, offered=was.offered - told)
         # forgotten just now: the next message can name it once more
         _left_out.setdefault(member_id, []).extend((now, thing) for thing in was.kept - after.kept)
         try:

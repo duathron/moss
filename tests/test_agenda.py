@@ -885,9 +885,8 @@ def test_l8_no_content_in_repr_and_log(world: World, caplog: pytest.LogCaptureFi
 
 
 def test_g1_g5_the_gap_belongs_to_one_person(world: World) -> None:
-    todo(world, "meins", "06-11", **MINE)
-    todo(world, "deins", "06-11", **YOURS)
-    todo(world, "offen", "06-11")
+    for text, who in (("meins", MINE), ("deins", YOURS), ("offen", {})):
+        add(world, plan(text, target_on=d("06-11"), steps=(step(text, due_on=d("06-11"), **who),)))
     add(world, stock("Futter", counted_on=d("06-11"), amount=1500))  # empty on the 21st, order on the 11th
     assert brief(daily(world, M1, "06-16", "06-10")) == [
         ("overdue", "meins"),

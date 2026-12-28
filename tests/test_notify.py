@@ -1119,7 +1119,7 @@ def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: L
             2 + seen,
         ]
         last = morning(live, "02-05", member)
-        assert "Raum bezahlen" in last and "Tische leihen" in last  # as before: three more mornings
+        assert "Raum bezahlen" in last and "Tische leihen" in last
         assert ("Kuchen backen" in last) is (member == M1)
         asked = [text for who, _, text in live.sent if who == member and text.startswith(FOLLOWUP)]
         assert [("Gäste einladen" in text, "Spiele planen" in text) for text in asked] == [(True, False), (False, True)]
@@ -1137,6 +1137,36 @@ def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: L
     for member, seen in ((M1, 1), (M2, 0)):
         text = morning(live, "02-07", member)
         assert "Gäste einladen" in text and counted(text) == seen
+
+
+def test_14a_a_deadline_and_a_taken_step_stand_there_every_morning_until_the_plan_is_over(live: Live) -> None:
+    taken, *_ = suggested(
+        live,
+        "Kinderfest",
+        step("Gäste einladen", due_on=d("02-02")),
+        step("Raum bezahlen", due_on=d("02-02"), due_fixed=True),
+        step("Kuchen backen", due_on=d("02-02"), **MINE),
+        step("Deko kaufen", due_on=d("02-02")),
+        step("Kerzen anzünden", due_on=d("02-12"), **MINE),
+        target="02-12",
+    )
+    days = [f"02-{day:02}" for day in range(2, 18)]
+    for day in days:
+        live.go(f"{day} 06:45")
+        if day == "02-07":
+            says(live, M2, f"ich {taken}", "02-07 12:00")
+
+    def named(member: int, text: str) -> list[str]:
+        """Without the question of the 13th, which names all of them."""
+        return [day for day in days if text in morning(live, day, member) and day != "02-13"]
+
+    assert named(M1, "Raum bezahlen") == named(M2, "Raum bezahlen") == named(M1, "Kuchen backen") == days[:11]
+    assert named(M2, "Kuchen backen") == ["02-02"] and named(M1, "Gäste einladen") == ["02-02"]
+    assert named(M2, "Gäste einladen") == ["02-02", *days[6:11]]
+    assert [counted(morning(live, day, M1)) for day in ("02-07", "02-08", "02-12", "02-14")] == [2, 1, 1, 0]
+    assert counted(morning(live, "02-08", M2)) == 1
+    assert "Kinderfest“ war gestern" in morning(live, "02-13", M2)
+    assert named(M1, "Kerzen anzünden") == ["02-12", "02-14", "02-15"]  # at least three more mornings
 
 
 def test_14a_the_number_alone_sends_no_morning_and_ends_with_the_plan(live: Live) -> None:

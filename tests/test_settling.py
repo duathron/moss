@@ -200,7 +200,8 @@ def test_a_yes_is_told_in_the_first_briefing_after_it_whatever_its_time(home: Ho
     home.go("02-03 06:00")
     add(home.w, rhythm("Tonne", first_on=d("02-04"), at=None), yes=at("02-03 06:30"))
     add(home.w, rhythm("Kekse", first_on=d("02-03"), lead_days=0, at=None), yes=at("02-03 08:00"))
-    todo(home.w, "Kerzen", "02-03", yes=at("02-03 06:30"), owner="both")
+    candles = step("Kerzen", due_on=d("02-03"), owner="both")
+    add(home.w, plan("Kerzen", target_on=d("02-03"), steps=(candles,)), yes=at("02-03 06:30"))
     home.through("02-03 06:15", "02-04 12:00")
     told = [
         (who, when, [name for name in ("Tonne", "Kekse", "Kerzen") if name in text]) for who, when, text in home.sent

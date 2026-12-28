@@ -36,7 +36,7 @@ from moss.memory import Entry, Kind, Owner, Plan, Rhythm, Status, Step, Stock
 from moss.scheduler import EVENING, MORNING, TZ
 from moss.store import MIGRATIONS, StoreError, _check_dir, _check_header, _check_owner, _open_file
 
-OVERDUE_DAYS: Final = 3  # so many more mornings name a step after its day, but not a suggestion nobody has taken
+OVERDUE_DAYS: Final = 3  # so many more mornings name a stock, and a step whose plan is over
 UNOWNED_DAYS: Final = 14  # how long before its day the weekly briefing asks who takes an open step
 LATEST: Final = int(datetime(9999, 12, 30, tzinfo=TZ).timestamp())  # `datetime` has no Berlin time much later
 MAX_NEW: Final = 3  # new proposals of moss per person and weekly briefing, and as many from the chat of the other
@@ -86,12 +86,13 @@ def placement(
     own_yes: bool,
     can_wait: bool = False,
     morning: time = MORNING,
-    overdue_days: int = OVERDUE_DAYS,
+    overdue_days: int | None = OVERDUE_DAYS,
 ) -> Placement:
     """Where a step or a stock belongs for one person (E21). It counts from the day of the yes if that came later.
 
     `yes` is Berlin time. `own_yes`: this person said it. `can_wait`: nothing is lost if the other parent reads of it
     in the morning after the yes and not in the same evening. `morning`: when their daily briefing came on that day.
+    `overdue_days`: how many more mornings name it, None: every one.
     """
     yes = _corrected(yes, today)
     due, now = due_on.toordinal(), today.toordinal()
@@ -112,7 +113,8 @@ def placement(
         weekly = "today" if sunday else None
     elif due <= week_end(today):
         weekly = "week"
-    return Placement(age == 0 or (age > 0 and responsible and (age <= overdue_days or untold)), followup, weekly)
+    is_named = overdue_days is None or age <= overdue_days or untold
+    return Placement(age == 0 or (age > 0 and responsible and is_named), followup, weekly)
 
 
 def _terms(rhythm: Rhythm, first: int, last: int) -> list[int]:
@@ -322,6 +324,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             owner, owner_id = _owner(conn, step)
             responsible, wait = owner_id in (None, member_id), waits.get(step.id)
             untaken = is_untaken(conn, head, plan, step, wait)
+            is_ahead = day <= memory.last_day(plan)  # then a deadline or a taken step stands there every morning
             placed = partial(
                 placement,
                 yes=yes,
@@ -331,7 +334,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 responsible=responsible,
                 own_yes=head.decided_by == member_id,
                 can_wait=_can_wait(plan, step, day),
-                overdue_days=0 if untaken else OVERDUE_DAYS,
+                overdue_days=0 if untaken else None if is_ahead else OVERDUE_DAYS,
             )
             place = placed(step.due_on)
             is_asked = wait is not None and _is_asked(wait, day)

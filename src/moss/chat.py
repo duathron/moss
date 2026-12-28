@@ -390,6 +390,18 @@ def _understood_text(
                     said = chat_match.unclear(conn, member_id, text, fresh, engine, understood)
             if isinstance(said, chat_match.Unfound):  # Claude has looked, so the words are not searched once more
                 return _not_found(conn, member_id, text, fresh, understood, said, turn)
+            if (
+                said is None
+                and outcome.intent == "erledigt"
+                and chat_plans.fits_nothing(conn, member_id, text, fresh, outcome)
+            ):
+                looked = chat_match.without_a_look(conn, member_id, text, fresh)
+                if looked is not None and looked.about == "report":
+                    said = _of_a_report(conn, member_id, text, fresh, looked)
+                    said = None if said.startswith(chat_match.NOTHING_TEXT) else said
+                elif looked is not None:  # "geschenk ist da, muss noch eingepackt werden"
+                    asked = partial(chat_over.ask_for_both, conn, member_id, text, fresh, looked, only_next=True)
+                    said = _safely(conn, member_id, asked, None)
             if said is None:
                 said = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
             core = said
@@ -542,6 +554,17 @@ def _taken_up(
     return _safely(conn, member_id, take, None)
 
 
+def _of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, found: chat_match.Unfound) -> str:
+    """Something done that is about nothing stored: the honest answer, or whether to keep it for both parents."""
+    with confirm.undone_on_error(conn, member_id):
+        said = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
+        if said == chat_match.NOTHING_TEXT:
+            asked = partial(chat_over.ask_for_both, conn, member_id, text, now, found)
+            if (question := _safely(conn, member_id, asked, None)) is not None:
+                return question
+        return "\n".join(filter(None, (said, chat_over.beside_a_report(conn, member_id, text, now, found))))
+
+
 def _not_found(
     conn: sqlite3.Connection,
     member_id: int,
@@ -557,9 +580,7 @@ def _not_found(
     if taken is not None and not taken.is_kept:
         return taken.said, None
     if found.about == "report":
-        with confirm.undone_on_error(conn, member_id):
-            said = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
-            return "\n".join(filter(None, (said, chat_over.beside_a_report(conn, member_id, text, now, found)))), None
+        return _of_a_report(conn, member_id, text, now, found), None
     if taken is None:
         return chat_match.NOT_HERE_TEXT if found.new else chat_match.NOT_SURE_TEXT, None
     turn.is_unread = True  # so that nobody hears of this question when it lapses
@@ -928,8 +949,9 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
         if confirm.choice(conn, member_id, now) is not None:
             kind = "choice"
         elif confirm.asked_at(conn, member_id, now):
-            # `about`: the question is only the offer to keep what nobody has understood
-            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if turn.is_unread else ""))
+            # `about`: the question is only the offer to keep what nobody has understood, or what moss does not have
+            is_offer = turn.is_unread or bool(confirm.thoughts_asked_about(conn, member_id, for_both=True))
+            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else ""))
             return
         elif turn.said is not None:
             receipt.note_text(member_id, replace(turn.said, is_kept=turn.is_kept and turn.asks))
@@ -1029,6 +1051,7 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     was_offered = receipt.has_offered_to_keep(member_id)
+    for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
@@ -1101,12 +1124,16 @@ def respond(
             kept = confirm.thoughts_asked_about(conn, member_id)  # with those of before, or only new ones
             is_kept = turn.was.empties_head and {*turn.was.thoughts} <= {*kept}
             is_passed_over = answered.lost == "thoughts" and ((was_offered and not turn.is_unread) or is_kept)
+            if turn.is_protocol and not turn.was.thoughts:  # the protocol brings only those back
+                is_passed_over = False
             if not is_passed_over and (answered.lost != "activate" or not (claimed or word)):
                 # the command may have changed something: "Nichts geändert." above its reply would be wrong
                 said = UNDONE_TEXTS[answered.lost]
                 if claimed and said == UNDONE_TEXTS["done"]:
                     said = LAPSED_TEXT
                 reply = f"{said}\n{reply}"
+            elif for_both and (now_asked := {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}):
+                reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
         if first and not is_help_text:

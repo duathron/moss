@@ -952,11 +952,13 @@ def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable
         everything = {one.id for e in memory.entries(home.conn, M1, "plan", "active") for one in e.content.steps}  # type: ignore[union-attr]
         found = set()
         for block in week.split("\n\n"):
-            left = re.search(r"und (\d+) weitere, alle zeigt: (.*)", block)
+            left = re.search(
+                r"(?:und (\d+) weitere, a|offen: (\d+) Schritte, .*\. A)lle (?:offenen )?zeigt: (.*)", block
+            )
             if left is not None:
-                more = numbers(home.say(left[2])) - numbers(week)
-                assert len(more) >= int(left[1]), left[2]
+                more = numbers(home.say(left[3])) - numbers(week)
+                assert len(more) >= int(left[1] or left[2]), left[3]
                 found |= more
-                seen.add(left[2])
+                seen.add(left[3])
         assert found | numbers(week) >= everything
     assert seen == {"Was ist offen?", "Was ist überfällig?", "Was steht nächste Woche an?"}

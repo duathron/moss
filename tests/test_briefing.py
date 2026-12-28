@@ -284,6 +284,7 @@ def test_w2_the_day_is_never_cut(world: World) -> None:
         add(world, rhythm(f"Rhythmus {n}", first_on=d("02-02"), lead_days=0))
     text = daily(world, M1, "02-02")
     assert all(f"Überfällig: {n} „" in text for n in late) and all(f"Fällig: {n} „" in text for n in today)
+    assert text.index("Fällig: ") < text.index("Überfällig: ")  # what is due today is not below a list that is cut
     assert text.count("„Rhythmus ") == 12
     shown = [n for n in guessed if f"Noch offen: {n} „" in text]
     assert shown == guessed[: len(shown)] and len(shown) < 12
@@ -618,5 +619,6 @@ def test_a_morning_beyond_the_most_keeps_three_of_each(world: World) -> None:
     few, many = (daily(world, M1, "02-02", appointments=dates[:n]) for n in (3, 140))
     assert briefing.MOST - 150 < len(few) <= briefing.MOST and few.count("„Termin ") == 3 and "(„" not in few
     assert (many.count("Überfällig: "), many.count("Fällig: "), many.count("„Termin ")) == (3, 3, 140)
+    assert many.index("Fällig: ") < many.index("Überfällig: ")
     assert "\nund 27 weitere überfällig, alle zeigt: Was ist überfällig?\n" in many
     assert "\nund 27 weitere fällig, alle zeigt: Was ist offen?\n" in many

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final, get_args
 
-from moss import agenda, briefing, chat_facts, chat_known, chat_plans, confirm, keep, memory, parse, thinking
+from moss import agenda, briefing, chat_facts, chat_known, chat_over, chat_plans, confirm, keep, memory, parse, thinking
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import quote
@@ -52,6 +52,8 @@ BECOMES_TEXT: Final = "Mit dem Ja wird aus dem Gedanken {n} dieses Vorhaben."
 NOT_ALL_TEXT: Final = "{n} bleibt als Gedanke stehen, weil nicht alles davon im Vorschlag steht."
 STAYS_TEXT: Final = "{n} bleibt als Gedanke bei euch beiden stehen."
 NO_MONTH_TEXT: Final = "{n} wartet auf {word}, nicht auf einen Monat. {nothing}"
+FOR_BOTH_TEXT: Final = "Aufgehoben für euch beide: {names}. Weg damit: Vergiss {n}"
+KEPT_ALREADY_TEXT: Final = "{names} ist schon für euch beide aufgehoben."
 NO_THOUGHTS_TEXT: Final = "Gerade habe ich keinen Gedanken. Neue: Kopf leeren: …"
 SUNDAY_TEXT: Final = "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken."
 
@@ -187,6 +189,10 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
         line = f"Erinnerung {quote(reminder.text)}, {day(due.date())} um {due:%H:%M} Uhr"
         found.append(_Known(reminder.text, line, quote(reminder.text), due.date()))
     for thought in keep.thoughts(conn, member_id):
+        if thought.is_report:  # what is done is no reason to let go of something like it
+            line = chat_known._short(conn, member_id, thought, now)
+            found.append(_Known(thought.text, line, str(thought.number), is_sure=False))
+            continue
         n, sleeps, state = thought.number, _sleeps(thought), ", schon als Gedanke da"
         if sleeps:
             way = "festhalten" if thought.state == "offered" else "wieder aufnehmen"
@@ -312,6 +318,8 @@ def _due_line(hits: Sequence[_Known], tomorrow: date) -> str | None:
 def _show(thought: Thought, today: date, line: str) -> str:
     """The line of `Was weißt du?`, and what can be done with it."""
     n, lines = thought.number, [line]
+    if thought.is_report:
+        return f"{line}\nPlanen: plane {n} am … Weg damit: Vergiss {n}."
     if thought.month is not None and thought.month > today:
         lines.append(f"Ich spreche es {_in_month(thought.month, today)} wieder an.")
     keeps = [] if thought.word is not None and not _sleeps(thought) else [f"Aufheben: behalte {n}."]
@@ -381,6 +389,8 @@ def _keep(conn: sqlite3.Connection, member_id: int, thoughts: Sequence[Thought],
         is_ours = words[0] in _BEFORE_A_MONTH or words[0] in _MONTHS
         if not is_ours:
             return None
+    if (report := next((one for one in thoughts if one.is_report), None)) is not None:
+        return KEPT_ALREADY_TEXT.format(names=f"{report.number} {quote(report.text)}")
     waiting = next((one for one in thoughts if one.word is not None), None)
     if words and waiting is not None and waiting.word is not None:
         return NO_MONTH_TEXT.format(n=waiting.number, word=quote(waiting.word), nothing=chat_plans.NOTHING_CHANGED)
@@ -551,7 +561,12 @@ def claim(
     text = chat_plans._start(text)
     if _ALL_THOUGHTS.fullmatch(" ".join(text.split()).rstrip(" .!?")):
         thoughts = keep.thoughts(conn, member_id)
-        named = (", ".join(filter(None, (_line(one), at_word(one)))) + _state(one) for one in thoughts)
+        named = (
+            chat_known._short(conn, member_id, one, now)
+            if one.is_report
+            else ", ".join(filter(None, (_line(one), at_word(one)))) + _state(one)
+            for one in thoughts
+        )
         return "\n".join(named) or NO_THOUGHTS_TEXT
     emptied = _EMPTY_HEAD.fullmatch(text)
     if emptied is not None:
@@ -572,7 +587,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     awake = [
         one
         for one in thoughts
-        if one.state == "kept" and one.word is None and one.number not in planned
+        if one.state == "kept" and one.word is None and not one.is_report and one.number not in planned
         if one.month is None or one.month <= sunday
         if one.told <= TIMES_TOLD
     ]
@@ -598,5 +613,9 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
     first = done.numbers[0]
     names = ", ".join(f"{n} {quote(text)}" for n, text in zip(done.numbers, done.texts, strict=True))
+    if any(one.is_report for one in keep.thoughts(conn, member_id) if one.number == first):
+        is_open = any(map(chat_over.is_still_to_do, done.texts))
+        plan = f". Planen: plane {first} am Freitag" if is_open else ""
+        return f"{FOR_BOTH_TEXT.format(names=names, n=first)}{plan}"
     where = f"Nur du siehst {'das' if len(done.numbers) == 1 else 'sie'}. {SUNDAY_TEXT}"
     return f"Festgehalten: {names}. {where} Teilen: gemeinsam {first}. Planen: plane {first} am Freitag."

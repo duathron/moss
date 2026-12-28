@@ -62,6 +62,15 @@ FAILED_TEXT: Final = (
     "Ich konnte dein Briefing nicht zusammenstellen, ein Eintrag lässt sich nicht lesen. "
     "Erinnerungen mit Uhrzeit kommen weiter. Schau heute bitte selbst in den Kalender."
 )
+# that question shows more than these, so the line says which ones it counts
+COUNTED_TEXT: Final = (
+    "Von früher noch offen: {n}, von mir vorgeschlagen, von niemandem übernommen. Alle offenen zeigt: Was ist offen?"
+)
+SOON_TEXTS: Final = (
+    "Für {title} ({day}) ist von früher noch 1 Schritt offen, niemand hat ihn übernommen. Ansehen: zeig {plan}",
+    "Für {title} ({day}) sind von früher noch {n} Schritte offen, niemand hat sie übernommen. Ansehen: zeig {plan}",
+)
+MOST_SOON: Final = 3  # plans with such a line, the steps of all others stay in the number of `COUNTED_TEXT`
 USEFUL_TEXT: Final = "War letzte Woche etwas Nützliches von mir dabei? Antworte: nützlich oder nichts dabei."
 
 
@@ -328,9 +337,9 @@ def _by_time(found: Appointment) -> tuple[date, time]:
 
 def _morning_steps(rows: Sequence[tuple[str, _Row]], left: Mapping[str, int]) -> list[str]:
     """One line for each step, and a plan with several of the same kind is named once above them. `left`: how many of a
-    kind are only counted."""
-    lines = []
-    for word in sorted(dict.fromkeys(word for word, _ in rows), key=lambda one: one != _OVERDUE):
+    kind are only counted. A morning that is too long begins with what is due today."""
+    lines, first = [], ("Fällig", _OVERDUE) if left else (_OVERDUE,)
+    for word in sorted(dict.fromkeys(word for word, _ in rows), key=lambda one: (*first, one).index(one)):
         of_word = [row for one, row in rows if one == word]
         for plan in dict.fromkeys(row.plan for row in of_word):
             same = [row for row in of_word if row.plan == plan]
@@ -342,6 +351,34 @@ def _morning_steps(rows: Sequence[tuple[str, _Row]], left: Mapping[str, int]) ->
             rest = "Was ist überfällig?" if word == _OVERDUE else "Was ist offen?"
             lines.append(f"und {left[word]} weitere {word[0].lower()}{word[1:]}, alle zeigt: {rest}")
     return lines
+
+
+def counted_text(n: int) -> str:
+    """One line for the suggestions that nobody has taken and that were named on their day, or ""."""
+    return COUNTED_TEXT.format(n="1 Schritt" if n == 1 else f"{n} Schritte") if n else ""
+
+
+def _only_counted(
+    conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date
+) -> tuple[list[Item], list[str], str]:
+    """The items that are named, a line for each plan that is today or tomorrow, and the line for all other steps."""
+    steps: dict[int, list[Item]] = {}
+    plans = _plans(conn, member_id, [item for item in items if item.block == "soon"])
+    for item in items:
+        if item.block == "soon" and item.number in plans:
+            steps.setdefault(plans[item.number][0], []).append(item)
+    found = []
+    for number, some in steps.items():
+        at = memory.find_step(conn, member_id, some[0].number)
+        if at is not None:
+            found.append((at[1].target_on, number, at[1].target_fixed, plans[some[0].number][1], len(some)))
+    lines, told = [], 0
+    for on, number, is_fixed, title, n in sorted(found)[:MOST_SOON]:
+        day = ("" if is_fixed else "etwa ") + ("heute" if on == today else "morgen")
+        lines.append(SOON_TEXTS[n > 1].format(title=title, day=day, n=n, plan=number))
+        told += n
+    others = sum(item.block in ("counted", "soon") for item in items) - told
+    return [item for item in items if item.block not in ("counted", "soon")], lines, counted_text(others)
 
 
 def daily_text(
@@ -358,15 +395,17 @@ def daily_text(
     beside: Beside = lambda found: "",
     usually: Usually = lambda item: "",
 ) -> str:
-    """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`.
+    """The morning. The caller sends nothing if there is no item but "counted" ones, no appointment and nothing in
+    `unread` or `visits`.
 
     `extra`: the new blocks (`more.daily`). The caller knows whether they are worth a message.
     `last`: a question that stands below everything else.
     What waits only since a day that moss has guessed is counted if the morning gets too long, and beyond `MOST` also
     what is due or overdue, down to `LEAST_OVER` of each.
     """
-    if (unread or visits or extra or last) and not items and not appointments:
-        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, visits, last)))
+    items, soon, counted = _only_counted(conn, member_id, items, today)
+    if (unread or visits or extra or last) and not items and not appointments and not soon:
+        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, counted, visits, last)))
     plans = _plans(conn, member_id, items)
     steps: list[tuple[str, Item, _Row]] = []
     for item in items:
@@ -377,7 +416,8 @@ def daily_text(
         since = f", {_since(conn, member_id, item, today)}" if item.block == "overdue" else ""
         after = f"{since}, {_whose(conn, member_id, item, today)}{usually(item)}"
         steps.append((word, item, _step_row(conn, member_id, item, after, plans)))
-    others = [f"Termin: {_of_the_morning(found, today, beside)}" for found in sorted(appointments, key=_by_time)]
+    others = [*soon]
+    others += [f"Termin: {_of_the_morning(found, today, beside)}" for found in sorted(appointments, key=_by_time)]
     for item in items:
         if item.block == "rhythm":
             others.append(_rhythm_line(conn, member_id, item, today) + usually(item))
@@ -386,7 +426,7 @@ def daily_text(
         elif item.block == "stock":
             end = "" if item.ordered is not None else "."  # a command can be copied as it stands
             others.append(f"Vorrat: {_stock_line(item, today)}{usually(item)}{end}")
-    others += [*extra, *filter(None, (unread,))]
+    others += [*extra, *filter(None, (unread, counted))]
 
     left = Counter[str]()
 
@@ -848,6 +888,7 @@ def weekly_text(
     def of(block: str) -> list[Item]:
         return [item for item in items if item.block == block]
 
+    items, soon, counted = _only_counted(conn, member_id, items, today)
     plans = _plans(conn, member_id, items)
 
     def row(item: Item, when: str, whose: str) -> _Row:
@@ -871,6 +912,7 @@ def weekly_text(
     due = [
         _Block("Überfällig:", tuple(late), "Was ist überfällig?"),
         _Block("Noch offen:", tuple(still), "Was ist offen?"),
+        _Block("", tuple(_Row(line, is_kept=True) for line in (*soon, counted) if line)),
         _Block("Diese Woche:", week, f"Was steht {'nächste' if is_sunday else 'diese'} Woche an?", is_by_day=True),
         _Block("Wer übernimmt das?", tuple(unowned), "Was ist offen?"),
         monday,

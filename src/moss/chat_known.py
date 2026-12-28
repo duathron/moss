@@ -403,7 +403,7 @@ def _short(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     if isinstance(hit, OwnReminder):
         return f"Erinnerung {hit.id} {quote(hit.text)}"
     if not isinstance(hit, Entry):
-        kind = " (Gedanke)" if isinstance(hit, Thought) else ""
+        kind = " (Gedanke)" if isinstance(hit, Thought) and not hit.is_report else ""
         return f"{hit.number} {_name(conn, member_id, hit)}{kind}"
     text = f"{hit.id} {quote(memory.label(hit.content))}{_whose(conn, member_id, hit)}"
     if isinstance(hit.content, Word):
@@ -415,8 +415,17 @@ def _short(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     return text
 
 
+def _said_by(conn: sqlite3.Connection, member_id: int, one: Thought) -> str:
+    """ "von Anna, Do 04.03.2027": "morgen" in the sentence is the day after that one."""
+    who = "dir" if one.is_own else _parent(conn, member_id, keep.other_parent(conn, member_id))
+    who = f"von {who}".replace("von der andere", "vom anderen")
+    return f"{who}, {chat_plans._WEEKDAYS[one.day.weekday()]} {one.day:%d.%m.%Y}"
+
+
 def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     """As it stands in a list and in the question."""
+    if isinstance(kept, Thought) and kept.is_report:
+        return f"{quote(kept.text)} ({_said_by(conn, member_id, kept)})"
     if isinstance(kept, Thought):
         return quote(kept.text) + ("" if kept.is_own or kept.origin == "far" else " vom anderen Elternteil")
     days = f"am {kept.first_on:%d.%m.%Y}"

@@ -4,6 +4,8 @@
   other parent never learns of it. In doubt moss does not ask: a question below a "danke" is worse than none.
 - A need ("mika braucht neue hausschuhe") becomes a small proposal, or with a time of day a reminder, in the parent's
   own words. Only a sentence that says so does that, and the other parent sees it after the yes at the earliest.
+- What is done and about nothing stored moss offers to keep for both parents ("Geschenk für Emil hab ich bestellt").
+  Nothing is stored and nobody else learns of it before the yes. In doubt whether it is a surprise moss does not ask.
 - What moss says by itself here never asks for a yes or no: an old "ja" must not reach it.
 """
 
@@ -16,15 +18,18 @@ from typing import Final
 
 from moss import (
     brain,
+    chat_ask,
     chat_back,
     chat_dates,
     chat_facts,
+    chat_known,
     chat_match,
     chat_plans,
     confirm,
     keep,
     matching,
     memory,
+    only_own,
     parse,
     scheduler,
     state,
@@ -41,6 +46,16 @@ from moss.scheduler import TZ
 MOST_CHARS: Final = 200  # of a thought
 LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
 
+FOR_BOTH_TEXT: Final = (
+    "Dazu finde ich bei dir nichts. Soll ich {what} für euch beide aufheben? Nach deinem Ja liest das auch {name}. "
+    "Antworte ja oder nein."
+)
+NEXT_FOR_BOTH_TEXT: Final = (
+    "Das gehört wohl zu {before}. Soll ich {what} auch für euch beide aufheben? Nach deinem Ja liest das auch {name}. "
+    "Antworte ja oder nein."
+)
+NOT_KEPT_TEXT: Final = "Den Satz davor habe ich nicht aufgehoben."
+IS_THERE_TEXT: Final = "Das ist schon für euch beide aufgehoben: {name}"
 KEEP_TEXT: Final = (
     "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten. Antworte ja oder nein."
 )
@@ -554,13 +569,87 @@ def matters(text: str, found: chat_match.Unfound | None) -> list[str]:
     return [one for one in (*some, *lost) if not _is_empty(one)]
 
 
+def is_still_to_do(text: str) -> bool:
+    return _STILL.search(" ".join(chat_plans._words(text))) is not None
+
+
+def _tells_of_something_done(text: str, now: int, found: chat_match.Unfound) -> bool:
+    if found.about == "report":
+        return True
+    pieces = (chat_match._read(one, now, ()) for one in _CLAUSES.split(text) if chat_plans._words(one))
+    return found.about == "other" and any(one.form in chat_match._REPORTS and one.no is None for one in pieces)
+
+
+_SUBJECT: Final = re.compile(r"[A-ZÄÖÜ]\w+ (?:ist|sind|hab\w*) ")
+
+
+def ask_for_both(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, found: chat_match.Unfound, *, only_next: bool = False
+) -> str | None:
+    """Whether the other parent shall read something done that is about nothing stored. Only the question tells the
+    writer so, and nobody else learns of it. None, and nothing is asked: it can be private or a surprise, it is about
+    health or small talk, or something else waits for an answer. `only_next`: only if it goes on with such a sentence.
+    Then nobody has looked at the thoughts and plans of the writer yet, and what `chat_match` says of those comes first.
+    """
+    typed, people = " ".join(chat_plans._one_form(text).split()), _people(conn, member_id)
+    rest = [one for one in _not_reported(conn, member_id, text, found) if not is_still_to_do(one)]
+    kept = " ".join(one for one in _sentences(typed) if one not in rest and not _is_empty(one))
+    words_, other = chat_plans._words(kept), keep.other_parent(conn, member_id)
+    if chat_plans._is_long(text) or not words_ or len(kept) > MOST_CHARS or other is None:
+        return None
+    if found.is_small_talk or words_[0].isdigit() or _is_question(words_, kept) or _is_half(words_, kept):
+        return None
+    said = matching.read(kept, people)
+    # "Wolle ist bestellt": the capital alone could be the one of the sentence
+    is_subject = _SUBJECT.match(kept) is not None and words_[0] in {*map(key, said.things)} - _SMALL_TALK
+    if not _tells_of_something_done(kept, now, found) or not (is_subject or _has_a_thing(kept, said)):
+        return None
+    if _is_asked(conn, member_id, now) or chat_plans._is_health(conn, member_id, typed):
+        return None
+    everything = keep.thoughts(conn, member_id)
+    before = chat_ask.goes_on_from(everything, kept, _day(now))
+    if only_next:
+        if before is None:
+            return None
+        own = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
+        if own != chat_match.NOTHING_TEXT:
+            return "\n".join(filter(None, (own, beside_a_report(conn, member_id, text, now, found))))
+    if not chat_plans.may_offer_both(conn, member_id, typed, goes_on=before is not None):
+        return None
+    alone = only_own.of(conn, member_id, _day(now))
+    if only_own.tells(typed, alone.kept, alone.people):
+        return None
+    try:
+        kept = memory._text(re.sub(r"(?<=[a-zäöüß])\.$", "", kept), MOST_CHARS)  # as it is stored
+    except memory.EntryError:  # a sign that cannot be stored
+        return None
+    more = _once_more([one for one in rest if one not in kept])
+    for one in everything:
+        if one.is_report and one.day == _day(now) and one.text.casefold() == kept.casefold():
+            is_there = IS_THERE_TEXT.format(name=chat_known._short(conn, member_id, one, now))
+            return "\n".join(filter(None, (is_there, more)))
+    if not confirm.gather(conn, member_id, Gathered("thoughts", (kept,), for_both=True), now):
+        return None
+    question = (FOR_BOTH_TEXT if before is None else NEXT_FOR_BOTH_TEXT).format(
+        what="deinen Satz" if not rest else quote(kept),
+        name=chat_match._called(conn, member_id, other),
+        before="" if before is None else chat_known._short(conn, member_id, before, now),
+    )
+    return "\n".join(filter(None, (question, more)))
+
+
+def _not_reported(conn: sqlite3.Connection, member_id: int, text: str, found: chat_match.Unfound) -> list[str]:
+    """What stands beside something done, if there is more than one thing in the message."""
+    people, rest = _people(conn, member_id), matters(text, found)
+    if len(rest) < 2:
+        return []
+    return [one for one in rest if not _is_report(matching.read(one, people), chat_plans._WORD.findall(one))]
+
+
 def beside_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, found: chat_match.Unfound) -> str:
     """What stood beside something done that moss does not know, below the answer to that."""
-    people, rest = _people(conn, member_id), matters(text, found)
-    if len(rest) > 1:
-        rest = [one for one in rest if not _is_report(matching.read(one, people), chat_plans._WORD.findall(one))]
-        return _once_more(rest, is_asked=bool(confirm.asked_at(conn, member_id, now)))
-    return ""
+    rest = _not_reported(conn, member_id, text, found)
+    return _once_more(rest, is_asked=bool(confirm.asked_at(conn, member_id, now)))
 
 
 def take_up(
@@ -596,6 +685,8 @@ def take_up(
         planned = chat_plans.small_plan(conn, member_id, need, now, message=typed)
         if planned is not None:
             return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+    if may_plan and found is not None and (asked := ask_for_both(conn, member_id, text, now, found, only_next=True)):
+        return Taken(asked)
     if may_plan and found is not None and (wish := _wish(parts, found.new, people, names, now)) is not None:
         planned = chat_plans.small_plan(
             conn, member_id, wish.text, now, message=typed, occasion=wish.occasion, is_wish=True

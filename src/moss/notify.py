@@ -549,9 +549,11 @@ class Round:
                 extra.sent()
                 self._pass_due = True  # it may have asked about words
 
-        has_news = bool(items or dates or unread or question or extra.sends)
+        is_due = any(item.block != "counted" for item in items)
+        has_news = bool(is_due or dates or unread or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
-            text = text if has_news or extra.blocks or extra.last else settling.NOTHING_DUE_TEXT
+            if not (has_news or extra.blocks or extra.last):
+                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, briefing.counted_text(len(items)))))
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):

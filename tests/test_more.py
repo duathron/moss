@@ -175,7 +175,10 @@ def test_14_an_error_costs_only_its_block(
     when: str,
     start: Any,
 ) -> None:
-    active(live.w.conn, plan(steps=(step("Leim kaufen", due_on=d("02-02")), step("Laterne", due_on=d("02-08")))))
+    active(
+        live.w.conn,
+        plan(steps=(step("Leim kaufen", due_on=d("02-02"), owner="both"), step("Laterne", due_on=d("02-08")))),
+    )
     if name == "weekly":
         monkeypatch.setattr(chat_open, "weekly", part("Offen", 1))
     monkeypatch.setattr(module, name, fails)

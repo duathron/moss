@@ -70,6 +70,9 @@ class Desk(Home):
     def noted(self, text: str, **more: Any) -> tuple[Any, ...]:
         """The entry of this message. A minute later than the last one: no question of another case waits."""
         self.now += 3600
+        return self.noted_at_once(text, **more)
+
+    def noted_at_once(self, text: str, **more: Any) -> tuple[Any, ...]:
         before = len(self.notes())
         self.say(text, **more)
         notes = self.notes()
@@ -359,7 +362,7 @@ def test_a_fault_costs_no_answer_and_logs_no_text(
     def broken(*_: object, **__: object) -> None:
         raise RuntimeError(f"Fehler bei {ask}")
 
-    for place, name in ((protocol.thinking, "gift_for"), (protocol, "_private")):
+    for place, name in ((protocol.thinking, "gift_for"), (protocol.only_own, "of")):
         with monkeypatch.context() as patch:
             patch.setattr(place, name, broken)
             assert on.say(ask).endswith(good)
@@ -905,3 +908,15 @@ def test_a_place_in_a_message_is_not_cut_at_a_word_of_moss_in_the_answer(on: Des
     assert place in said  # moss itself says it
     note = on.notes()[-1]
     assert place not in f"{note[2]}{note[3]}"
+
+
+def test_a_sentence_for_both_is_private_until_the_yes(on: Desk) -> None:
+    for text, answer in (("Holz ist bestellt", "ja"), ("Wolle ist da", "nein"), ("Farbe ist gekauft", None)):
+        done, thing = ScriptedClaude(Reading("erledigt", None, text.split()[0])), text.split()[0]
+        said = on.noted(text, claude=done)
+        assert (said, len(done.calls)) == (LEFT_OUT, 1) and thing not in on.bytes, text
+        if answer is not None:
+            on.noted_at_once(answer)
+            assert (text in str(on.notes()[-1])) is (answer == "ja") is (thing in on.bytes), answer
+    for thing, is_private in (("die Wolle", True), ("die Farbe", True), ("das Holz", False)):
+        assert (on.noted_at_once(f"Wo ist {thing}?") == LEFT_OUT) is is_private, thing

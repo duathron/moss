@@ -29,6 +29,7 @@ from moss import (
     chat_moved,
     chat_plans,
     keep,
+    matching,
     memory,
     parse,
     store,
@@ -36,6 +37,7 @@ from moss import (
 from moss.brain import Engine
 from moss.chat_plans import day_words
 from moss.cli_text import quote
+from moss.keep import Thought
 from moss.memory import Entry, Fact, Plan, Step, Stock
 from moss.scheduler import TZ
 from moss.visible import is_visible
@@ -730,6 +732,8 @@ def _when_text(reader: _Reader, typed: str, query: _Query, *, is_past: bool, is_
     hits = (over or ahead) if is_past else (ahead or over)
     hits = [one for one in hits if not one.is_step] or hits  # "Laterne basteln" is not when the feast is
     if not hits:
+        if said := [one for one in _thoughts(reader, query) if one.is_report]:  # "geschenk kommt morgen"
+            return "\n".join(_cut([chat_known._line(reader.conn, reader.me, one, reader.now) for one in said]))
         return _nothing(reader, typed, query, things, NOTHING_ABOUT_TEXT, is_past=is_past)
     if is_end and any(one.first == one.last for one in hits):
         return None  # when something begins is no answer to when it is over
@@ -860,8 +864,36 @@ def _told(reader: _Reader, query: _Query) -> list[str]:
     hits: list[Entry | keep.Thought] = [
         e for e in reader.facts if isinstance(e.content, Fact) and _is_about(query, reader._names_of(e.id))
     ]
-    hits += [one for one in keep.thoughts(reader.conn, reader.me) if _is_about(query, one.text)]
+    hits += _thoughts(reader, query)
     return [chat_known._line(reader.conn, reader.me, hit, reader.now) for hit in hits]
+
+
+BELONGS_WITHIN: Final = timedelta(days=30)
+
+
+def goes_on_from(kept: Sequence[Thought], text: str, day: date) -> Thought | None:
+    """What a parent has told for both before, if this sentence of that day goes on with it: "geschenk ist da"."""
+    before = [one for one in kept if one.is_report and timedelta(0) <= day - one.day <= BELONGS_WITHIN]
+    place = matching.goes_on(text, [one.text for one in before])
+    return None if place is None else before[place]
+
+
+def with_the_next(kept: Sequence[Thought], found: Sequence[Thought]) -> list[Thought]:
+    """`found`, and what was told after it about the same thing. What was told for both comes first, the newest on
+    top."""
+    numbers = {one.number for one in found}
+    for n, one in enumerate(kept):
+        if one.is_report and one.number not in numbers:
+            first = goes_on_from(kept[:n], one.text, one.day)
+            if first is not None and first.number in numbers:
+                numbers.add(one.number)
+    some = [one for one in kept if one.number in numbers]
+    return [*reversed([one for one in some if one.is_report]), *(one for one in some if not one.is_report)]
+
+
+def _thoughts(reader: _Reader, query: _Query) -> list[keep.Thought]:
+    everything = keep.thoughts(reader.conn, reader.me)
+    return with_the_next(everything, [one for one in everything if _is_about(query, one.text)])
 
 
 def _answered(reader: _Reader, query: _Query) -> list[str]:
@@ -946,7 +978,7 @@ def _ready_text(
     steps = [one for one in everything if one.is_step or (one.is_reminder and not one.is_over(reader.here))]
     steps = [one for one in steps if one.is_current or one.until is None or one.until >= reader.today]
     steps = [one for one in steps if _is_about(subject, one.about, one.beside)]
-    thoughts = [one for one in keep.thoughts(reader.conn, reader.me) if _is_about(subject, one.text)]
+    thoughts = _thoughts(reader, subject)
     told = [e for e in reader.facts if isinstance(e.content, Fact) and e.content.kind == "circumstance"]
     told = [e for e in told if _is_about(subject, reader._names_of(e.id))]
     answers = _answered(reader, subject)
@@ -968,10 +1000,12 @@ def _ready_text(
         else:
             missing = [NOTHING_OF_IT_TEXT.format(name=wanted.shown)]
     steps.sort(key=lambda one: (not one.is_current, _by_day(one)))
-    lines = _cut([_dated(reader, one) for one in (ahead or over[:1])], MOST_FIRST)
+    lines = [chat_known._line(reader.conn, reader.me, one, reader.now) for one in thoughts if one.is_report]
+    lines += _cut([_dated(reader, one) for one in (ahead or over[:1])], MOST_FIRST)
     lines += [_dated(reader, one) for one in plans if not any(one.about in step.beside for step in steps)]
     lines += [_dated(reader, one) for one in steps]
-    lines += [*(chat_known._line(reader.conn, reader.me, one, reader.now) for one in (*told, *thoughts)), *answers]
+    noted = [one for one in thoughts if not one.is_report]
+    lines += [*(chat_known._line(reader.conn, reader.me, one, reader.now) for one in (*told, *noted)), *answers]
     if not (steps or thoughts or told or answers):
         missing = missing or [NOTHING_READY_TEXT]
     if missing and look:

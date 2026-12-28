@@ -21,7 +21,7 @@ from thinking_world import question
 from thinking_world import step as new_step
 
 from moss import __main__ as main
-from moss import chat_forms, chat_plans, keep, memory, protocol, store
+from moss import chat_forms, chat_plans, keep, memory, only_own, store
 from moss.keep import Moved
 from moss.memory import SHARED
 from moss.notify import Round
@@ -818,7 +818,7 @@ def test_what_is_kept_for_one_parent_never_shows_to_the_other(say: Chat, claude:
     claude.answers.append({"text": "Kommt!", "luecken": []})
     say(f"vorbereiten {number}: Einladung")
     assert HALL in claude.text and "Laden" not in claude.text
-    assert "Swarovski Laden" in protocol._private(say.conn, M1, TODAY).kept
+    assert "Swarovski Laden" in only_own.of(say.conn, M1, TODAY).kept
     memory.keep_answers(say.conn, M1, number, [("Wo?", "Im Garten")], NOW)
     assert told(say.conn, number) == told(say.conn, number, M2) == [("Wo?", "Im Garten")]
 

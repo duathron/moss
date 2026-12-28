@@ -87,11 +87,16 @@ def test_the_question_alone_is_worth_a_briefing(live: Live) -> None:
 
 
 def test_a_step_long_overdue_comes_back_in_the_morning(live: Live) -> None:
-    old, plain = one(live.w, "Fliesen", "01-10", **MINE), one(live.w, "Farbe", "01-10", **MINE)
-    say(live.w, f"{old} {CRAFT} 22.1.")
+    """For three mornings if its plan is over, and for every one if it is still ahead."""
+    old, plain = (one(live.w, text, "01-10", "01-10", **MINE) for text in ("Fliesen", "Farbe"))
+    ahead = one(live.w, "Leiter", "01-10", **MINE)
+    live.w.conn.execute("UPDATE plan SET target_fixed = 0 WHERE target_on < '2027-02-01'")  # nobody asks after it
+    for number in (old, ahead):
+        say(live.w, f"{number} {CRAFT} 22.1.")
     told(live, "01-21 06:45", "01-22 06:45")
     found = [told(live, f"01-{day} 06:45") for day in (23, 26, 27)]
     assert [bool(lines(said, old)) for said in found] == [True, True, False]
+    assert all(lines(said, ahead) for said in found)
     assert not any(lines(said, plain) for said in found)  # null control: counted from the old day
 
 
@@ -178,7 +183,8 @@ def test_a_deadline_is_told_with_whom_it_waits_for(live: Live) -> None:
 
 
 def test_a_deadline_long_over_comes_back_after_its_question(live: Live) -> None:
-    due, plain = (one(live.w, text, "01-14", due_fixed=True, **MINE) for text in ("Antrag", "Beitrag"))
+    due, plain = (one(live.w, text, "01-14", "01-14", due_fixed=True, **MINE) for text in ("Antrag", "Beitrag"))
+    live.w.conn.execute("UPDATE plan SET target_fixed = 0 WHERE target_on < '2027-02-01'")  # nobody asks after it
     say(live.w, f"{due} {CRAFT} 22.1.")
     found = [told(live, f"01-{day} 06:45") for day in (18, 22, 23, 26, 27)]
     assert [bool(lines(said, due)) for said in found] == [False, True, True, True, False]

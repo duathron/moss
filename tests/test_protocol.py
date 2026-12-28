@@ -509,6 +509,60 @@ def test_what_was_forgotten_or_becomes_private_later(on: Desk) -> None:
     assert "Töpfern" not in on.bytes and "Paket" in on.bytes  # reported: the parent has said yes to exactly that
 
 
+def test_a_private_reminder_is_nowhere_in_it_whenever_it_became_private(on: Desk) -> None:
+    def go(*texts: str) -> None:
+        for text in texts:
+            on.now += 60
+            on.say(text)
+
+    def is_in(word: str) -> bool:
+        """In the file, and still a day later: does a new message about it get in?"""
+        there, on.now = word in on.bytes, on.now + 2 * DAY
+        protocol._left_out.clear()
+        return there or on.noted(f"Was weißt du über {word}?") != LEFT_OUT
+
+    on.say("Protokoll an", member=M2)
+    on.say("Was ist mit den Blumen?", member=M2)
+    # reported, saved, and only then private. The one beside it is not
+    for thing in ("das Paket", "die Blumen"):
+        go(f"Erinnere mich am 20.3. um 9 an {thing}", "melden", "ja")
+    for thing in ("das Paket", "die Blumen"):
+        go(f"Erinnere mich am 20.3. um 9 an {thing}", "ja")
+    assert "Blumen" in protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC))
+    go("das ist privat")
+    reported = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC))
+    assert "Paket" in reported and "Blumen" not in reported
+    assert not any("Blumen" in f"{note[2:]}" for note in on.notes()) and "Blumen" in on.notes(M2)[0][2]
+    assert is_in("Paket")
+    on.conn.execute("UPDATE reminder SET done_at = ?, outcome = 'sent' WHERE text = 'die Blumen'", (on.now,))
+    on.say("Protokoll aus", member=M2)
+    assert not is_in("Blumen")
+    # it was offered only, or it is for the other parent
+    go("Erinnere mich am 20.3. um 9 an die Kette")
+    assert "Kette" in on.bytes
+    go("das ist privat")
+    assert "Kette" not in on.bytes
+    go("nein")
+    [jonas] = [one.id for one in memory.entries(on.conn, M1, "fact", "active") if "Jonas" in memory.label(one.content)]
+    on.conn.execute("INSERT INTO person_member VALUES (?, ?)", (jonas, M2))
+    go("Erinnere Jonas am 20.3. um 9 an die Trommel, das bleibt unter uns", "ja")
+    assert on.conn.execute("SELECT member_id FROM reminder WHERE private AND from_member = ?", (M1,)).fetchall() == [
+        (M2,)
+    ]
+    assert not is_in("Trommel")
+    # moss was started anew, an old line is still there, and the next message forgets the reminder
+    [number] = [one.id for one in memory.own_reminders(on.conn, M1) if one.private]
+    go(f"Vergiss Erinnerung {number}")
+    protocol._compared.clear()
+    with sqlite3.connect(on.path) as file:
+        file.execute(
+            "UPDATE note SET text = 'Wo sind die Blumen?', reply = '' WHERE member_id = ? AND number = 1", (M1,)
+        )
+    file.close()
+    go("ja")
+    assert memory.private_reminders(on.conn, M1) == {"die Trommel, das bleibt unter uns"} and "Blumen" not in on.bytes
+
+
 def test_the_file_after_a_wrong_clock_a_wrong_value_and_a_wrong_hand(on: Desk) -> None:
     on.say("Erinnere mich morgen um 9 an die Girlande")
     on.say("melden")
@@ -557,6 +611,19 @@ def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
     health = plan("Sandalen abholen")
     assert memory.propose(on.conn, health, created_by=M1, private=False, health=True, now=on.now) is not None
     assert entry("Anfänger", "Nichts.") == entry("Die Sandalen", "Nichts.") == LEFT_OUT
+    # why a step of it waits, what is noted for it, and an own appointment that was moved and has left the calendar
+    shared = add(on.w, plan("Sommerfest", steps=(step("Girlande suchen"),)))
+    for word in ("Schreiner", "Töpfern", "Schwimmweste"):
+        assert word in entry(f"Wo ist {word}?", "Nichts.")[2]
+    for number, reason in ((secret, "der Schreiner"), (shared, "der Klempner")):
+        assert keep.set_wait(on.conn, M1, number + 1, d("02-10"), reason, on.now), (number, reason)
+    appointment(on, "Töpfern", "2027-02-02")
+    assert keep.say_date(on.conn, M1, "Töpfern", d("02-02"), on.now, new_on=d("02-04"))
+    on.conn.execute("DELETE FROM appointment")
+    memory.add_notes(on.conn, M1, secret, [(None, "Schwimmweste leihen")], on.now)
+    for word in ("Schreiner", "Töpfern", "Schwimmweste"):
+        assert entry(f"Wo ist {word}?", "Nichts.") == LEFT_OUT, word
+    assert "Klempner" in entry("Wo ist der Klempner?", "Nichts.")[2]
     # a message about health: the next one can be about the same without a word for it
     assert "Zwieback" in entry("Zwieback kaufen", "Nichts.")[2]
     entry("Mika hat Fieber, Zwieback kaufen", "Nichts.")

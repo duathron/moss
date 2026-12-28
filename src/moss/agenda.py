@@ -324,7 +324,9 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             owner, owner_id = _owner(conn, step)
             responsible, wait = owner_id in (None, member_id), waits.get(step.id)
             untaken = is_untaken(conn, head, plan, step, wait)
-            is_ahead = day <= memory.last_day(plan)  # then a deadline or a taken step stands there every morning
+            # until then a deadline or a taken step stands there every morning. A check-up is possible for months, so
+            # what is about health does only once somebody has taken it
+            is_kept = day <= memory.last_day(plan) and not (head.health and owner == "open")
             placed = partial(
                 placement,
                 yes=yes,
@@ -334,7 +336,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 responsible=responsible,
                 own_yes=head.decided_by == member_id,
                 can_wait=_can_wait(plan, step, day),
-                overdue_days=0 if untaken else None if is_ahead else OVERDUE_DAYS,
+                overdue_days=0 if untaken else None if is_kept else OVERDUE_DAYS,
             )
             place = placed(step.due_on)
             is_asked = wait is not None and _is_asked(wait, day)

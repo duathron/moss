@@ -1150,6 +1150,8 @@ def test_14a_a_deadline_and_a_taken_step_stand_there_every_morning_until_the_pla
         step("Kerzen anzünden", due_on=d("02-12"), **MINE),
         target="02-12",
     )
+    exam = (step("Termin machen", due_on=d("02-02")), step("Heft suchen", due_on=d("02-02"), **MINE))
+    add(live.w, plan("U7", kind="checkup", occasion="U7", target_on=d("02-12"), steps=exam))
     days = [f"02-{day:02}" for day in range(2, 18)]
     for day in days:
         live.go(f"{day} 06:45")
@@ -1161,6 +1163,8 @@ def test_14a_a_deadline_and_a_taken_step_stand_there_every_morning_until_the_pla
         return [day for day in days if text in morning(live, day, member) and day != "02-13"]
 
     assert named(M1, "Raum bezahlen") == named(M2, "Raum bezahlen") == named(M1, "Kuchen backen") == days[:11]
+    assert named(M1, "Termin machen") == named(M2, "Termin machen") == days[:4]  # health, and nobody has taken it
+    assert named(M1, "Heft suchen") == days[:11]
     assert named(M2, "Kuchen backen") == ["02-02"] and named(M1, "Gäste einladen") == ["02-02"]
     assert named(M2, "Gäste einladen") == ["02-02", *days[6:11]]
     assert [counted(morning(live, day, M1)) for day in ("02-07", "02-08", "02-12", "02-14")] == [2, 1, 1, 0]

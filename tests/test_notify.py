@@ -1095,7 +1095,7 @@ def counted(text: str) -> int:
 
 
 def soon(text: str) -> list[tuple[str, str, str]]:
-    """Of each line about a plan that is today or tomorrow: its title, the day and how many steps are open."""
+    """Of each line about a plan that is near: its title, the day and how many steps are open."""
     return re.findall(r"^Für „(.+)“ \((.+)\) (?:ist|sind) von früher noch (\d+) Schritte? offen, niemand", text, re.M)
 
 
@@ -1258,6 +1258,38 @@ def test_14a_the_week_names_those_of_the_day_and_counts_the_older_ones(live: Liv
         assert all(f"{word}“" in week for word in ("Raum bezahlen", "Spiele planen", "Kuchen backen"))
         assert ("Musik" in week, f"ich {old}" in week) == (False, False)
         assert says(live, member, "Was ist offen?", "02-07 18:30").count("niemand hat es übernommen") == n + 3
+
+
+@pytest.mark.parametrize(("evening", "guess"), [("02-07", "etwa Mi 10.02."), ("02-10", "etwa heute")])
+def test_16_the_week_names_the_plans_of_its_days_and_the_mornings_as_before(
+    live: Live, evening: str, guess: str
+) -> None:
+    """On Sunday and caught up on Wednesday. Three plans at most, the next ones first, every step counted once."""
+    old = {"due_on": d("02-02")}
+    suggested(live, "Flohmarkt", step("Kisten packen", **old), target="02-15")  # the day after this week
+    suggested(live, "Kinderfest", step("Gäste einladen", **old), step("Deko kaufen", **old), target="02-14")
+    suggested(live, "Fasching", step("Hut", **old), target="02-13", private=True)
+    steps = (step("Karte", **old),)
+    add(live.w, plan("Ausflug", occasion="Feier", target_on=d("02-10"), target_fixed=False, steps=steps))
+    suggested(live, "Überraschung", step("Musik aussuchen", **old), target="02-12", private=True)
+    for member in (M1, M2):
+        memory.set_marker(live.w.conn, f"weekly-{member}", "2027-01-31")
+    live.go(f"{evening} 18:00")
+    trip, own = ("Ausflug", guess, "1"), ("Überraschung", "Fr 12.02.", "1")
+    hat, feast = ("Fasching", "Sa 13.02.", "1"), ("Kinderfest", "So 14.02.", "2")
+    for member, named, left in ((M1, [trip, own, hat], 3), (M2, [trip, feast], 1)):
+        [week] = [text for who, _, text in live.sent if who == member and text.startswith(WEEK)]
+        assert soon(week) == named and counted(week) == left, week
+        assert "Es steht nichts an" not in week  # nothing else is there
+    if evening == "02-07":
+        live.go("02-08 06:45", "02-09 06:45")
+        for member, left in ((M1, 5), (M2, 3)):
+            text = morning(live, "02-08", member)
+            assert soon(text) == [] and counted(text) == left + 1
+            text = morning(live, "02-09", member)
+            assert soon(text) == [("Ausflug", "etwa morgen", "1")] and counted(text) == left
+    heard = "\n".join(text for who, _, text in live.sent if who == M2)
+    assert not any(word in heard for word in ("Überraschung", "Musik", "Fasching", "Hut"))
 
 
 def test_14a_what_a_parent_has_said_and_what_is_about_health_stays_by_name(live: Live) -> None:

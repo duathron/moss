@@ -553,7 +553,7 @@ class Round:
         has_news = bool(is_due or dates or unread or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
             if not (has_news or extra.blocks or extra.last):
-                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, briefing.counted_text(items))))
+                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, briefing.counted_text(len(items)))))
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):

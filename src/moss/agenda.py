@@ -207,6 +207,7 @@ Block = Literal[
     "overdue",
     "today",
     "counted",  # `is_untaken` and older than today: only their number is told, and no briefing goes out for them
+    "soon",  # the same, but the day of the plan is today or tomorrow: a number for each plan, and worth a briefing
     "rhythm",
     "missed",
     "week",
@@ -228,6 +229,7 @@ class Item:
     about (with `until` a period). A check-up whose child was forgotten has `checkup` without `child`.
     `wait`: the step rests, until moss has asked about it. `asks`: moss asks this person today.
     `counted_to`: only of a step that `is_untaken`, the last day of its plan. Once it was named it is only counted.
+    `is_soon`: the plan of a step is today or tomorrow, a longer one begins then.
     `ordered` and `used_up`: since when a stock is. An ordered one has in `on` the day to ask whether it is there.
     """
 
@@ -252,6 +254,7 @@ class Item:
     ordered: date | None = None
     used_up: date | None = None
     counted_to: date | None = None
+    is_soon: bool = False
 
 
 def _read(conn: Connection, member_id: int, kind: Kind, status: Status) -> tuple[Entry, ...]:
@@ -291,10 +294,12 @@ def _can_wait(plan: Plan, step: Step, day: date) -> bool:
 def _in_own_words(conn: Connection, head: Entry, plan: Plan, step: Step) -> bool:
     """Did a parent write this step, and not moss? Nothing in the store says so, but every way to such a step leaves
     a plan of its own form: a need is the end of its title, "plane Fest am 14.3.: Ort buchen" has the title as its
-    occasion and the day of the plan for the step, and `dazu` makes an addition with this one step."""
+    occasion and the day of the plan for the step, and `dazu` makes an addition with this one step. An order without
+    steps gets one from the code (`chat_plans.PREPARE`): it is that very order."""
     if plan.origin != "person":
         return False
-    if plan.title.endswith(step.text) or (plan.title == plan.occasion and step.due_on == plan.target_on):
+    is_order = step.due_on == plan.target_on or step.text == f"Vorbereiten: {plan.title}"
+    if plan.title.endswith(step.text) or (plan.title == plan.occasion and is_order):
         return True
     return len(plan.steps) == 1 and memory.marker(conn, f"extends-{head.id}") is not None
 
@@ -325,8 +330,9 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
             responsible, wait = owner_id in (None, member_id), waits.get(step.id)
             untaken = is_untaken(conn, head, plan, step, wait)
             # until then a deadline or a taken step stands there every morning. A check-up is possible for months, so
-            # what is about health does only once somebody has taken it
-            is_kept = day <= memory.last_day(plan) and not (head.health and owner == "open")
+            # its steps do only once somebody has taken them, and so does any guessed one about health
+            is_vague = plan.kind == "checkup" or (head.health and not step.due_fixed)
+            is_kept = day <= memory.last_day(plan) and not (is_vague and owner == "open")
             placed = partial(
                 placement,
                 yes=yes,
@@ -367,6 +373,7 @@ def _steps(conn: Connection, member_id: int, day: date, last_daily: date | None)
                 wait=wait if wait is not None and (day < wait.until or is_asked) else None,
                 asks=is_asked and responsible,
                 counted_to=memory.last_day(plan) if untaken else None,
+                is_soon=0 <= (plan.target_on - day).days <= 1,
             )
             found.append((place, item))
     return found
@@ -417,9 +424,12 @@ def _stocks(conn: Connection, member_id: int, day: date, last_daily: date | None
     return sorted(found, key=lambda pair: _by_day(pair[1]))
 
 
-def _is_counted(item: Item, day: date) -> bool:
-    """Not once the plan is over: then `chat_over` asks about all that is left of it, unless its day was a guess."""
-    return item.counted_to is not None and item.block == "overdue" and day <= item.counted_to
+def _counted(item: Item, day: date) -> list[Item]:
+    """The step as one that is only counted, if it is one. Not once the plan is over: then `chat_over` asks about all
+    that is left of it, unless its day was a guess."""
+    if item.counted_to is None or item.block != "overdue" or day > item.counted_to:
+        return []
+    return [replace(item, block="soon" if item.is_soon else "counted")]
 
 
 def daily(conn: Connection, member_id: int, day: date, *, last_daily: date | None) -> tuple[Item, ...]:
@@ -427,10 +437,7 @@ def daily(conn: Connection, member_id: int, day: date, *, last_daily: date | Non
     for this person."""
     steps = []
     for place, item in _steps(conn, member_id, day, last_daily):
-        if place.daily:
-            steps.append(item)
-        elif _is_counted(item, day):
-            steps.append(replace(item, block="counted"))
+        steps += [item] if place.daily else _counted(item, day)
     coming, missed, done = [], [], keep.done_on(conn, member_id)
     for rhythm, yes, item in _rhythms(conn, member_id, day):
         morning = scheduler.morning_on(conn, member_id, yes.date())
@@ -472,8 +479,7 @@ def weekly(
         if place.weekly == "week":
             week.append(replace(item, block="week"))
         elif item.counted_to is not None and item.block == "overdue":
-            if _is_counted(item, day):
-                open_now.append(replace(item, block="counted"))
+            open_now += _counted(item, day)
         elif place.weekly is not None:
             open_now.append(item)
         elif item.on is None or (item.wait is not None and not item.fixed and day < item.wait.until):
@@ -603,6 +609,7 @@ BLOCK_NAMES: Final[dict[Block, str]] = {
     "overdue": "überfällig",
     "today": "heute",
     "counted": "nur gezählt",
+    "soon": "nur gezählt, bald",
     "rhythm": "Rhythmus",
     "missed": "verpasst",
     "week": "diese Woche",

@@ -1094,6 +1094,11 @@ def counted(text: str) -> int:
     return int(found[0]) if found else 0
 
 
+def soon(text: str) -> list[tuple[str, str, str]]:
+    """Of each line about a plan that is today or tomorrow: its title, the day and how many steps are open."""
+    return re.findall(r"^Für „(.+)“ \((.+)\) (?:ist|sind) von früher noch (\d+) Schritte? offen, niemand", text, re.M)
+
+
 def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: Live) -> None:
     """The number is the one of the steps that the named question shows as free, without those with another reason to
     stand there: taken, a deadline, not a suggestion."""
@@ -1118,7 +1123,8 @@ def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: L
             2 + seen,
             2 + seen,
         ]
-        last = morning(live, "02-05", member)
+        short, last = morning(live, "02-03", member), morning(live, "02-05", member)
+        assert short.index("Raum bezahlen") < short.index("Spiele planen")  # nothing is left out: first what is late
         assert "Raum bezahlen" in last and "Tische leihen" in last
         assert ("Kuchen backen" in last) is (member == M1)
         asked = [text for who, _, text in live.sent if who == member and text.startswith(FOLLOWUP)]
@@ -1167,7 +1173,7 @@ def test_14a_a_deadline_and_a_taken_step_stand_there_every_morning_until_the_pla
     assert named(M1, "Heft suchen") == days[:11]
     assert named(M2, "Kuchen backen") == ["02-02"] and named(M1, "Gäste einladen") == ["02-02"]
     assert named(M2, "Gäste einladen") == ["02-02", *days[6:11]]
-    assert [counted(morning(live, day, M1)) for day in ("02-07", "02-08", "02-12", "02-14")] == [2, 1, 1, 0]
+    assert [counted(morning(live, day, M1)) for day in ("02-07", "02-08", "02-10", "02-12", "02-14")] == [2, 1, 1, 0, 0]
     assert counted(morning(live, "02-08", M2)) == 1
     assert "Kinderfest“ war gestern" in morning(live, "02-13", M2)
     assert named(M1, "Kerzen anzünden") == ["02-12", "02-14", "02-15"]  # at least three more mornings
@@ -1176,17 +1182,52 @@ def test_14a_a_deadline_and_a_taken_step_stand_there_every_morning_until_the_pla
 def test_14a_the_number_alone_sends_no_morning_and_ends_with_the_plan(live: Live) -> None:
     suggested(
         live, "Kinderfest", step("Gäste einladen", due_on=d("02-02")), step("Spiele planen", due_on=d("02-02")),
-        target="02-05",
+        target="02-07",
     )  # fmt: skip
     live.go("02-02 06:45", "02-03 06:45")
     assert live.to(M1, DAY) == live.to(M2, DAY) == ["02-02 06:45"]
     todo(live.w, "Kerzen", "02-04", **MINE)
-    live.go("02-04 06:45", "02-05 06:45", "02-06 06:45", "02-07 06:45")
-    assert [counted(morning(live, day, M1)) for day in ("02-04", "02-05", "02-06", "02-07")] == [2, 2, 0, 0]
-    assert "„Kinderfest“ war gestern" in morning(live, "02-06", M1) and "Gäste" in morning(live, "02-06", M2)
-    assert "Kerzen" in morning(live, "02-07", M1) and live.to(M2, DAY) == [
-        "02-02 06:45", "02-04 06:45", "02-06 06:45",
+    days = ("02-04", "02-05", "02-06", "02-07", "02-08", "02-09")
+    live.go(*(f"{day} 06:45" for day in days))
+    assert [counted(morning(live, day, M1)) for day in days] == [2, 2, 0, 0, 0, 0]
+    for member in (M1, M2):  # on its last two days the plan is worth a morning, also when nothing else is there
+        assert [soon(morning(live, day, member)) for day in days] == [
+            [], [], [("Kinderfest", "morgen", "2")], [("Kinderfest", "heute", "2")], [], [],
+        ]  # fmt: skip
+    assert "„Kinderfest“ war gestern" in morning(live, "02-08", M1) and "Gäste" in morning(live, "02-08", M2)
+    assert "Kerzen" in morning(live, "02-09", M1) and live.to(M2, DAY) == [
+        "02-02 06:45", "02-04 06:45", "02-06 06:45", "02-07 06:45", "02-08 06:45",
     ]  # fmt: skip
+
+
+def test_14a_the_last_two_days_name_the_plan_and_a_command_that_works(live: Live) -> None:
+    """Three plans at most, the first day of a longer one, and nothing about what the other parent keeps private."""
+    early = {"due_on": d("02-02")}
+    trip = plan("Fasching", occasion="Feier", target_on=d("02-07"), end_on=d("02-09"), steps=(step("Hut", **early),))
+    add(live.w, trip)
+    suggested(live, "Flohmarkt", step("Kisten packen", **early), step("Preise kleben", **early), target="02-08")
+    suggested(live, "Überraschung", step("Musik aussuchen", **early), target="02-08", private=True)
+    guess = plan("Ausflug", occasion="Feier", target_on=d("02-08"), target_fixed=False, steps=(step("Karte", **early),))
+    add(live.w, guess)
+    live.go("02-05 06:45", "02-06 06:45", "02-07 06:45", "02-07 18:00", "02-08 06:45", "02-09 06:45")
+    fair, own = ("Flohmarkt", "morgen", "2"), ("Überraschung", "morgen", "1")
+    for member, others, left in ((M1, [fair, own], 1), (M2, [fair, ("Ausflug", "etwa morgen", "1")], 0)):
+        assert not morning(live, "02-05", member)
+        first = morning(live, "02-06", member)
+        assert soon(first) == [("Fasching", "morgen", "1")] and counted(first) == (4 if member == M1 else 3)
+        [week] = [text for who, _, text in live.sent if who == member and text.startswith(WEEK)]
+        for text in (morning(live, "02-07", member), week):
+            assert soon(text) == [("Fasching", "heute", "1"), *others] and counted(text) == left
+            assert not any(word in text for word in ("Hut", "Kisten", "Preise", "Musik", "Karte"))
+        found = re.findall(r"^Für „(.+)“ .+ Ansehen: (.+)$", week, re.M)
+        assert len(found) == 3
+        words = {"Fasching": "Hut", "Flohmarkt": "Preise", "Überraschung": "Musik", "Ausflug": "Karte"}
+        for title, command in found:
+            shown = says(live, member, command, "02-07 19:00")
+            assert title in shown and words[title] in shown, (command, shown)
+        assert counted(morning(live, "02-09", member)) == 1  # the longer one has begun and is not over
+    heard = "\n".join(text for who, _, text in live.sent if who == M2)
+    assert "Überraschung" not in heard and "Musik" not in heard
 
 
 def test_14a_a_late_yes_is_named_in_the_first_morning_that_knows_of_it(live: Live) -> None:
@@ -1232,13 +1273,25 @@ def test_14a_what_a_parent_has_said_and_what_is_about_health_stays_by_name(live:
     said = [chat_plans.small_plan(conn, M1, need, now, message=need, is_wish=True) or ""]  # after Claude has read it
     said.append(says(live, M1, f"dazu {number[0].id}: Luftballons kaufen", "02-01 12:01"))
     said.append(says(live, M1, "plane Flohmarkt vom 8.2. bis 10.2.: Kisten packen, Preise kleben", "02-01 12:02"))
+    said.append(says(live, M1, "plane Kuchen backen am 20.2.", "02-01 12:02"))
     for reply in said:
         offered = re.search(r"ja (\d+)", reply)
         assert offered is not None, reply
         says(live, M1, f"ja {offered[1]}", "02-01 12:03")
-    add(live.w, plan("U7", kind="checkup", occasion="U7", steps=(step("Termin machen", due_on=d("02-08")),)))
+    exam = (step("Termin machen", due_on=d("02-08")), step("Bogen abgeben", due_on=d("02-08"), due_fixed=True))
+    add(live.w, plan("U7", kind="checkup", occasion="U7", target_on=d("02-20"), steps=exam))
+    jab = (step("Impfpass einreichen", due_on=d("02-08"), due_fixed=True), step("Arzt suchen", due_on=d("02-08")))
+    add(live.w, plan("Impfung", occasion="Impfung", target_on=d("02-20"), steps=jab), health=True)
     conn.execute("UPDATE step SET due_on = '2027-02-08' WHERE due_fixed = 0 AND text NOT LIKE 'Gäste%'")
     live.go("02-08 06:45", "02-09 06:45", "02-10 06:45")
-    text, own = morning(live, "02-10", M1), ("planetarium besorgen", "Luftballons kaufen", "Preise kleben")
+    text, own = (
+        morning(live, "02-10", M1),
+        ("planetarium besorgen", "Luftballons kaufen", "Preise kleben", "Vorbereiten: Kuchen backen"),
+    )
     assert all(f"{one}“" in text for one in (*own, "Tische leihen", "Termin machen")), text
     assert "Deko" in morning(live, "02-08", M1) and "Deko" not in text and counted(text) == 1
+    # after the three mornings: a deadline stays also when it is about health, but not the one of a check-up
+    live.go("02-11 06:45", "02-12 06:45")
+    text = morning(live, "02-12", M1)
+    words = ("Impfpass einreichen", "Kuchen backen", "Bogen abgeben", "Termin machen", "Arzt suchen")
+    assert [word in text for word in words] == [True, True, False, False, False]

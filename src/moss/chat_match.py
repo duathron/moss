@@ -2397,6 +2397,14 @@ def unclear(
     return Unfound(_about(desk, text, understood.intent), new, is_small_talk, tuple(left), idle)
 
 
+def without_a_look(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Unfound | None:
+    """Claude takes it for something done, and nothing at all is open that it could be about: then there is no second
+    look."""
+    desk = _Desk(conn, member_id, now)
+    is_empty = memory.lists_intact(conn) and not desk.open_things
+    return Unfound(_about(desk, text, "erledigt"), ()) if is_empty else None
+
+
 @dataclass(frozen=True, repr=False)
 class Unfound:
     """Claude has answered, and nothing stored is meant. `about`: a report, a change, or neither. `new`: what Claude
@@ -2426,7 +2434,7 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
     after a yes. The thoughts are compared here and nowhere else, and only the own ones."""
     desk = _Desk(conn, member_id, now)
     pieces = [piece for piece in _pieces(desk, text) if not piece.is_lost]
-    mine = [one for one in keep.thoughts(conn, member_id) if one.is_own]
+    mine = [one for one in keep.thoughts(conn, member_id) if one.is_own and not one.is_report]
     found, ended = {}, set[int]()
     for piece in pieces:
         said = matching.read(piece.rest, desk.people)
@@ -2720,8 +2728,8 @@ def _meant(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> _Result |
 
 
 def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
-    """What the other parent has reported. A step that was opened again, or given back, is told as it is now; one that
-    was dropped or deleted is not told."""
+    """What the other parent has reported, and what they have told for both. A step that was opened again, or given
+    back, is told as it is now; one that was dropped or deleted is not told."""
     if not memory.lists_intact(conn):
         return None
     lines = []
@@ -2749,6 +2757,17 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
         else:
             continue
         lines.append(Line(text, n))
+    told = [one for one in keep.thoughts(conn, member_id) if one.is_report and not one.is_own and not one.told]
+    for sentence in told:
+        who = _upper(_called(conn, member_id, keep.other_parent(conn, member_id) or 0))
+        text = f"{who} hat am {day_words(sentence.day, today)} geschrieben: {quote(sentence.text)}"
+        lines.append(Line(text, sentence.number))
     if not lines:
         return None
-    return Part(None, tuple(lines), sends=True, sent=lambda shown: keep.reports_told(conn, member_id, shown))
+
+    def sent(shown: tuple[int, ...]) -> None:  # a step and a sentence never have the same number
+        numbers = {one.number for one in told}
+        keep.reports_told(conn, member_id, [n for n in shown if n not in numbers])
+        keep.told(conn, member_id, [n for n in shown if n in numbers], today)
+
+    return Part(None, tuple(lines), sends=True, sent=sent)

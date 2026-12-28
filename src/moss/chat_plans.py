@@ -3260,6 +3260,41 @@ def stays_private(conn: sqlite3.Connection, member_id: int, *texts: str, judged:
     return any(not who or any(one.name.split()[0] != mine for one in who) for who in read.parents())
 
 
+_A_PRESENT: Final = re.compile(r"\b\w*(?:geschenk|gutschein|praesent)\w*")
+_KIN: Final = re.compile(r"\w*kindergeburtstags?|neffen?|nichten?|cousin\w*|enkel\w*")
+
+
+def _is_a_guest(reader: thinking.Reader, who: str) -> bool:
+    """Is it somebody but a parent: whom moss knows, "oma", or a name that no list has? What begins like the name of a
+    parent ("annchen") is none."""
+    forms = {who, who.removesuffix("s")}
+    if re.fullmatch(thinking._PARENT_WORDS, who) or any(one[:3] == who[:3] for one in reader.theirs):
+        return False
+    known = {word for name in reader.others for word in name.split()}
+    return bool(forms & known) or any(one.fullmatch(who) for one in (_SOMEBODY, _KIN)) or _is_no_word(who)
+
+
+def may_offer_both(conn: sqlite3.Connection, member_id: int, text: str, *, goes_on: bool = False) -> bool:
+    """May moss ask whether the other parent shall read this? Not if it can be a secret or a present for them. It is
+    asked, so unlike `stays_private` this lets a present for a guest whom moss does not know through: "Geschenk für
+    Emil". `goes_on`: it is about a present that both know of, so it need not say for whom."""
+    folded = thinking._fold(text)
+    if is_to_keep(text, called(conn, member_id)) or _ONE_OF_US.search(_THEY.sub(" ", folded)):
+        return False
+    if not stays_private(conn, member_id, text):
+        return True
+    try:
+        reader = thinking.Reader(family.for_filter(conn, member_id)[0])
+    except ValueError:
+        return False
+    whom = [found["who"] for found in _BEHIND_FOR.finditer(folded)]
+    whom += [who for who in re.findall(r"\bund (\w+)", folded) if _is_no_word(who)]  # "für Emil und Annchen"
+    if not all(_is_a_guest(reader, who) for who in whom) or not (whom or goes_on):
+        return False
+    rest = re.sub(rf"{_BEHIND_FOR.pattern}(?: (?:zum )?\w*geburtstag)?", " ", folded)
+    return not stays_private(conn, member_id, _A_PRESENT.sub(" ", rest))
+
+
 def _is_for_a_child(conn: sqlite3.Connection, member_id: int, names: Sequence[privacy.Name], text: str) -> bool:
     """Is it clearly a present for a child of the family ("geschenk für mikas geburtstag")? In doubt no."""
     kids, folded = "|".join(map(re.escape, _children(conn, member_id))), thinking._fold(text)
@@ -5301,6 +5336,16 @@ def _with_number(intent: str) -> str:
     return _cmd("streiche" if intent == "streichen" else "erledigt", 7)
 
 
+def _named_in(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str:
+    parents = _parents(conn, member_id)
+    return _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, parents)
+
+
+def fits_nothing(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> bool:
+    """Is there nothing with these words, also in no proposal?"""
+    return _named_in(conn, member_id, text, now, wish) == NO_MATCH_TEXT
+
+
 def handle(
     conn: sqlite3.Connection,
     member_id: int,
@@ -5320,8 +5365,7 @@ def handle(
             return _said(member_id, now, understood(conn, member_id, text, now, engine, send_now))
         except _No as no:
             return _said(member_id, now, no.reply)
-    parents = _parents(conn, member_id)
-    said = _by_words(conn, member_id, wish.intent, wish.text or text, wish.when or "", now, parents)
+    said = _named_in(conn, member_id, text, now, wish)
     if said == NO_MATCH_TEXT:  # that nothing is open there would be untrue: Claude may not see everything
         is_open = any(memory.entries(conn, member_id, "plan", status) for status in ("active", "proposed"))
         said = NOT_ASSIGNED_TEXT.format(_with_number(wish.intent)) if is_open else NOTHING_TEXT

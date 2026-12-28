@@ -14,6 +14,7 @@ from typing import Final, Literal
 
 from moss import words
 from moss.chat_plans import (
+    _BEHIND_FOR,
     _COMMON,
     _EMPTY_WORDS,
     _PLACES,
@@ -786,3 +787,22 @@ def is_same_thing(a: str, b: str, people: Iterable[Iterable[str]] = ()) -> bool:
         return False  # the second and the third "Rate"
     groups = [frozenset().union(*(d.groups for d in own.doings)) for own in (one, other)]
     return bool(words_of[0]) and words_of[0] == words_of[1] and (not all(groups) or bool(groups[0] & groups[1]))
+
+
+def goes_on(text: str, before: Sequence[str]) -> int | None:
+    """ "geschenk ist da" after "geschenk für emil hab ich bestellt": the place of the last earlier text about the same
+    thing. None if the text names somebody itself, or if those before are for different people."""
+    things = {one.key for one in read(text)._things}
+    if _for_whom(text) is not None or read(text).people:
+        return None
+    found = [
+        (n, whom)
+        for n, one in enumerate(before)
+        if (whom := _for_whom(one)) is not None and things & {thing.key for thing in read(one)._things}
+    ]
+    return found[-1][0] if len({whom for _, whom in found}) == 1 else None
+
+
+def _for_whom(text: str) -> str | None:
+    found = _BEHIND_FOR.search(" ".join(map(key, _WORD.findall(text))))
+    return None if found is None else found["who"].removesuffix("s")

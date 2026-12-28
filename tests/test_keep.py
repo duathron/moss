@@ -624,11 +624,11 @@ def test_08_all_of_it_or_nothing(w: World, monkeypatch: pytest.MonkeyPatch) -> N
     texts = ("Eins", "Zwei", "Drei", "Vier")
     real, asked = keep._add_thought, []
 
-    def third_fails(*args: Any) -> int:
+    def third_fails(*args: Any, **more: Any) -> int:
         asked.append(args)
         if len(asked) == 3:
             raise RuntimeError
-        return real(*args)
+        return real(*args, **more)
 
     with monkeypatch.context() as m:
         m.setattr(keep, "_add_thought", third_fails)

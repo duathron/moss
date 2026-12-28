@@ -860,8 +860,13 @@ def _told(reader: _Reader, query: _Query) -> list[str]:
     hits: list[Entry | keep.Thought] = [
         e for e in reader.facts if isinstance(e.content, Fact) and _is_about(query, reader._names_of(e.id))
     ]
-    hits += [one for one in keep.thoughts(reader.conn, reader.me) if _is_about(query, one.text)]
+    hits += _thoughts(reader, query)
     return [chat_known._line(reader.conn, reader.me, hit, reader.now) for hit in hits]
+
+
+def _thoughts(reader: _Reader, query: _Query) -> list[keep.Thought]:
+    everything = keep.thoughts(reader.conn, reader.me)
+    return chat_known.with_the_next(everything, [one for one in everything if _is_about(query, one.text)])
 
 
 def _answered(reader: _Reader, query: _Query) -> list[str]:
@@ -946,7 +951,7 @@ def _ready_text(
     steps = [one for one in everything if one.is_step or (one.is_reminder and not one.is_over(reader.here))]
     steps = [one for one in steps if one.is_current or one.until is None or one.until >= reader.today]
     steps = [one for one in steps if _is_about(subject, one.about, one.beside)]
-    thoughts = [one for one in keep.thoughts(reader.conn, reader.me) if _is_about(subject, one.text)]
+    thoughts = _thoughts(reader, subject)
     told = [e for e in reader.facts if isinstance(e.content, Fact) and e.content.kind == "circumstance"]
     told = [e for e in told if _is_about(subject, reader._names_of(e.id))]
     answers = _answered(reader, subject)
@@ -968,10 +973,12 @@ def _ready_text(
         else:
             missing = [NOTHING_OF_IT_TEXT.format(name=wanted.shown)]
     steps.sort(key=lambda one: (not one.is_current, _by_day(one)))
-    lines = _cut([_dated(reader, one) for one in (ahead or over[:1])], MOST_FIRST)
+    lines = [chat_known._line(reader.conn, reader.me, one, reader.now) for one in thoughts if one.is_report]
+    lines += _cut([_dated(reader, one) for one in (ahead or over[:1])], MOST_FIRST)
     lines += [_dated(reader, one) for one in plans if not any(one.about in step.beside for step in steps)]
     lines += [_dated(reader, one) for one in steps]
-    lines += [*(chat_known._line(reader.conn, reader.me, one, reader.now) for one in (*told, *thoughts)), *answers]
+    noted = [one for one in thoughts if not one.is_report]
+    lines += [*(chat_known._line(reader.conn, reader.me, one, reader.now) for one in (*told, *noted)), *answers]
     if not (steps or thoughts or told or answers):
         missing = missing or [NOTHING_READY_TEXT]
     if missing and look:

@@ -757,7 +757,8 @@ def carry_out(conn: sqlite3.Connection, member_id: int, gathered: Gathered, now:
         if gathered.kind == "care":
             return _take_care(conn, content)
         if gathered.kind == "goes":
-            if not set_goes(conn, member_id, content, now):
+            is_same = goes_there(conn, member_id, content.title, content.day) == content.over
+            if not is_same or not set_goes(conn, member_id, content, now):
                 return Done("goes", left=((content.day, content.title),))
             return Done("goes", texts=(content.title,), days=(content.day,))
         return _let_go(conn, member_id, content, now)
@@ -1219,6 +1220,14 @@ def goes(conn: sqlite3.Connection, member_id: int) -> tuple[SaidGoes, ...]:
         for title, day, on, *rest in rows
         if (day, title) in there
     )
+
+
+def goes_there(conn: sqlite3.Connection, member_id: int, title: str, day: date) -> Goes | None:
+    """Only what was said, not by whom. None: nobody is entered."""
+    one = next((one for one in goes(conn, member_id) if (one.title, one.day) == (title, day)), None)
+    if one is None or one.who == "nobody":
+        return None
+    return Goes(one.title, one.day, one.agreed_on, one.how, one.who, one.member_id, one.stays)
 
 
 def set_goes(conn: sqlite3.Connection, actor: int, what: Goes, now: int) -> bool:

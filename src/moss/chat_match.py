@@ -1813,18 +1813,40 @@ def _short(desk: _Desk, text: str) -> _Short | None:
 _BARE_HAVE: Final = re.compile(r"(?:(?:ja|ok|okay) )?(?:das )?(?:hab|habe|haben) (?:ich|wir)")
 
 
+def _is_bare_have(text: str) -> bool:
+    return "?" not in text and _BARE_HAVE.fullmatch(" ".join(_keys(_one_form(text)))) is not None
+
+
 def _have(desk: _Desk, text: str) -> _Short | None:
     """ "hab ich", "haben wir": done, but only right after one reminder. After anything else it can mean much."""
-    if "?" in text or _BARE_HAVE.fullmatch(" ".join(_keys(_one_form(text)))) is None:
+    if not _is_bare_have(text):
         return None
     last = receipt.last_text(desk.conn, desk.me, desk.now)
     if last is None or not last.is_alarm:
         return None
-    rang = [one for one in _waiting(desk, last) if one.kind == "alarm"]
-    it = [one for one in rang if one.number == last.number]
-    if not it or any(one.due_at == it[0].due_at for one in rang if one != it[0]):
+    if [one.number for one in _came_with(desk, last)] != [last.number]:
         return None  # settled already, or two of them came at once
     return _Short("done")
+
+
+def _came_with(desk: _Desk, last: receipt.LastText) -> list[_Thing]:
+    """The reminder of the last message and those that arrived together with it."""
+    numbers = receipt.came_with(desk.conn, desk.me, last.number, desk.now)
+    return [one for one in _waiting(desk, last) if one.kind == "alarm" and one.number in numbers]
+
+
+_NAMES: Final = {"daily": "step", "weekly": "step", "followup": "step", "rhythm": "rhythm"}
+
+
+def _which_have(desk: _Desk) -> str:
+    """ "hab ich" that `_have` has left: moss asks about what its last message has named, and guesses nothing else."""
+    last = receipt.last_text(desk.conn, desk.me, desk.now)
+    if last is not None and last.is_alarm:
+        named = _came_with(desk, last)
+    else:
+        named = [one for one in _waiting(desk, last) if last is not None and one.kind == _NAMES.get(last.kind)]
+    asked = _say(desk, _of(desk, _Piece("", "", "done"), named)) if named else None
+    return asked or NOT_SURE_TEXT
 
 
 def _waiting(desk: _Desk, last: receipt.LastText | None) -> list[_Thing]:
@@ -2352,6 +2374,8 @@ def unclear(
     `Unfound` if Claude has answered and it is about nothing of that: then nobody searches by the words any more. None
     if no second look was possible: then the parent gets the same answer as without it. Nothing changes without a yes.
     """
+    if _is_bare_have(text) and memory.lists_intact(conn):
+        return _which_have(_Desk(conn, member_id, now))
     looked = None if engine is None else look_again(conn, member_id, text, now, engine, understood)
     if looked is None:
         return None

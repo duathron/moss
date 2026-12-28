@@ -322,11 +322,18 @@ class Goes:
 
 
 @dataclass(frozen=True, repr=False)
+class AskedGoes(Goes):
+    """`over`: what stood there when moss asked: the other parent may say something else before the yes."""
+
+    over: Goes | None = None
+
+
+@dataclass(frozen=True, repr=False)
 class Gathered:
     """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was."""
 
     kind: GatheredKind
-    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | Goes | None
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | None
 
 
 _GATHERED: Final[dict[str, Any]] = {
@@ -335,7 +342,7 @@ _GATHERED: Final[dict[str, Any]] = {
     "away": Journey,
     "care": Care,
     "forget": Gone,
-    "goes": Goes,
+    "goes": AskedGoes,
 }
 
 

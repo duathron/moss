@@ -17,7 +17,21 @@ from llm_world import EngineWorld, ScriptedClaude, make_engine
 from privacy_world import person, thing
 from test_chat_match import ANNA, BACK, EVENING, JONAS, UNKNOWN, WHO, Home, day, ts
 
-from moss import assign_probe, brain, chat, chat_match, chat_plans, claude, keep, memory, privacy, receipt, store, words
+from moss import (
+    assign_probe,
+    brain,
+    chat,
+    chat_match,
+    chat_plans,
+    claude,
+    keep,
+    memory,
+    privacy,
+    receipt,
+    scheduler,
+    store,
+    words,
+)
 from moss.__main__ import ahead
 from moss.brain import Reading
 from moss.channel import Inbound
@@ -1171,17 +1185,41 @@ def test_hab_ich_is_the_one_reminder_that_was_the_last_message(home: Any) -> Non
         said, changed = Talk(h).heard(text)
         assert "Erledigt: „Schuhe für Mika kaufen“" in said and len(changed) == 1, text
         assert "wieder offen" in Talk(h).say("zurück")
-    for kind, text in (("daily", "hab ich"), ("reminder", "hab ich?"), ("reminder", "hab ich vergessen")):
+    for text in ("hab ich?", "hab ich vergessen"):
         h = home()
-        h.last(*((kind, 1) if kind == "reminder" else (kind,)))
+        h.last("reminder", 1)
         assert UNKNOWN in hears(h, text, "unklar"), text
-    h = home()  # two came at once
-    at = int(h.now.timestamp()) - 60
-    h.alarm(21, ANNA, "Wäsche", at)
-    h.alarm(22, ANNA, "Müll", at)
-    h.conn.execute("UPDATE reminder SET outcome = 'sent', done_at = due_at WHERE id IN (21, 22)")
-    h.last("reminder", 22)
-    assert UNKNOWN in hears(h, "hab ich", "unklar")
+    for late in (0, 3600):  # two came at once, also if moss was off when they were due
+        h = home()
+        at = int(h.now.timestamp())
+        scheduler.tick(h.conn, at - 600, "cli", None, lambda _: None)  # the nudge for the shoes
+        h.alarm(21, ANNA, "Wäsche", at - 60 - late)
+        h.alarm(22, ANNA, "Müll", at - 60)
+        scheduler.tick(h.conn, at, "cli", None, lambda _: None)
+        said, changed = Talk(h, UNCLEAR, quoted("unklar")).heard("hab ich")
+        assert "„Wäsche“" in said and "„Müll“" in said and "Schuhe" not in said and not changed, late
+    h = home()  # due at the same time, but the first one came a round earlier
+    at = int(h.now.timestamp())
+    for number, text in ((21, "Wäsche"), (22, "Müll")):
+        h.alarm(number, ANNA, text, at - 60)
+        scheduler.tick(h.conn, at - 30 + number, "cli", None, lambda _: None)
+    assert "Erledigt: „Müll“" in Talk(h).say("hab ich")
+
+
+def test_hab_ich_is_never_about_what_the_last_message_has_not_named(home: Any) -> None:
+    """Claude would name the cake: it is asked about nothing here, so no tired yes can tick it."""
+    for kind in ("info", "changed"):
+        h = home()
+        h.last(kind)
+        talk = Talk(h, UNCLEAR, quoted("erledigt"))
+        assert talk.say("hab ich") == chat_match.NOT_SURE_TEXT, kind
+    for kind, is_named in (("daily", True), ("followup", True), ("info", False)):
+        h = home()
+        h.plan("Turnfest", day(2, 9), Step("Halle schmücken", day(2, 2), False, "member", ANNA))
+        h.last(kind)
+        said = hears(h, "hab ich", "erledigt")
+        assert ("„Halle schmücken“" in said) is is_named and "Kuchen" not in said, kind
+        assert h.changed_by(lambda h=h: h.say("ja"))[1][:1] == (["Halle: done"] if is_named else []), kind
 
 
 def test_two_times_in_one_sentence_are_no_single_reminder(home: Any) -> None:

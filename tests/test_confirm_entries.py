@@ -663,6 +663,7 @@ def test_t26_no_repr_shows_a_content(w: World) -> None:
     )
     seen += [journey, *journey.moves, memory.Give(1, TODAY, True, TODAY, M2), care, *care.closings, *care.days]
     seen += [*care.closings[0].sections, memory.Gone("thought", 1), memory.Gathered("thoughts", (MARK,))]
+    seen += [memory.AskedGoes(MARK, TODAY, TODAY, "go", "both", over=memory.Goes(MARK, TODAY, TODAY, "go", "both"))]
     seen += [memory.Goes(MARK, TODAY, TODAY, "go", "both"), keep.SaidGoes(MARK, TODAY, TODAY, "go", "both")]
     seen += [memory.Option("done", step_id=1, due_on=TODAY), memory.Undo("move", step_id=1, old_on=TODAY)]
     seen.append(memory.Note(1, MARK, MARK, NOW, False))

@@ -6,6 +6,7 @@ counter-example beside it: something nearly the same that must end the other way
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -30,6 +31,7 @@ from moss import (
     memory,
     only_own,
     privacy,
+    protocol_file,
     receipt,
     scheduler,
     store,
@@ -1684,6 +1686,24 @@ def test_a_need_that_was_for_both_after_the_yes_is_no_secret(home: Any) -> None:
         h.say(f"antwort {number}: die blaue aus dem Sportladen", me)
         h.say(f"nein {number}", me)
         assert "für euch beide" not in tells(h, "schwimmbrille hab ich gekauft", me)
+
+
+def test_the_protocol_leaves_out_a_declined_need_that_both_would_have_seen(home: Any) -> None:
+    for me in (ANNA, JONAS):
+        for what in ("Schwimmbrille", "Laterne"):
+            h = home()
+            nothing_open(h)
+            h.say("Protokoll an", me)
+            Talk(h, UNCLEAR, quoted("neu")).say(f"Mika braucht eine neue {what}", me)
+            [entry] = [one for one in memory.entries(h.conn, me, "plan", "proposed") if one.private]
+            for text in (f"nein {entry.id}", "Was ist heute?"):
+                assert what in h.say(text, me) or "heute" in text
+            with sqlite3.connect(protocol_file.path_of(h.w.path)) as file:
+                notes = file.execute(
+                    "SELECT text, reply FROM note WHERE member_id = ? ORDER BY number", (me,)
+                ).fetchall()
+            file.close()
+            assert notes[-1][0] == "Was ist heute?" and what.lower() not in str(notes).lower(), notes
 
 
 def test_a_second_report_says_that_the_first_one_was_not_kept(home: Any) -> None:

@@ -1087,30 +1087,44 @@ def _is_health(names: Sequence[Name], *texts: str) -> bool:
 
 
 _DAY_WORDS: Final = frozenset(["wann", "tag", "termin", "datum", "wochentag"])
-_ABOUT_THE_DAY: Final = _DAY_WORDS | frozenset(  # all other words of a question that asks only for the day of a plan
-    """an am zu auf fuer von mit und welchem welcher welchen welches der die das den dem ein eine einen euer eure euren
-    eurer eurem ihr euch es wollt moechtet werdet wir sollt soll sollen wird ist sind habt gibt steht findet passt schon
-    bereits genau denn eigentlich noch lieber besten fest feststeht festgelegt geplant vorgesehen statt stattfinden sein
-    feiern feiert gefeiert feier party""".split()
+_ABOUT_THE_DAY: Final = _DAY_WORDS | frozenset(  # all other words of a question that asks only for the day of a feast
+    """an am um zu auf fuer von mit und welchem welcher welchen welches der die das den dem ein eine einen euer eure
+    euren eurer eurem ihr euch es wollt moechtet werdet wir sollt soll sollen wird werden ist sind habt gibt steht
+    findet passt schon bereits genau denn eigentlich noch lieber besten fest feststeht festgelegt geplant
+    vorgesehen statt stattfinden sein feiern feiert gefeiert feier party""".split()
 )
 
 
-def _without_the_day(text: str, invented: date | None, plan: Sequence[str], today: date) -> str:
+_FEAST_ITSELF: Final = re.compile(r"(?:kinder)?geburtstag(?:s(?:feier|party|fest))?s?|feier|party")
+
+
+def _is_the_feast(title: str, names: Sequence[Name]) -> bool:
+    """Is the plan the feast itself, so that its day is that of the feast? Only if the title says nothing else beside
+    names, small words and the day: "Kindergeburtstag von Mika feiern", not "Raum für den Kindergeburtstag mieten"."""
+    called = {_fold(word) for name in names for form in _called(name) for word in form} | _KIN | _RELATED
+    words = _tokens(_fold(_WHEN.sub(" ", _CLOCK.sub(" ", _DATE.sub(" ", title)))))
+    left = [word for word in words if word[0].isalpha() and not {word, word.removesuffix("s")} & called]
+    feasts = [word for word in left if _FEAST_ITSELF.fullmatch(word)]
+    return bool(feasts) and set(left) <= _ABOUT_THE_DAY | set(feasts)
+
+
+def _without_the_day(text: str, invented: date | None, feast: str, today: date) -> str:
     """What is left of a question if moss knows the day of the plan and Claude did not: "An welchem Tag wollt ihr
     feiern?" goes, with the day that Claude proposes beside it. In doubt a question stays: "Bis wann sollen die Gäste
-    zusagen?", "An welchem Tag kommt Oma?", and of a plan to bake a cake the one for the day of the feast. `plan`: how
-    it is called.
-    """
-    is_errand = any(_PURCHASE.search(_fold(one)) for one in plan)
-    ours = {word.removesuffix("s") for one in plan for word in _tokens(_fold(one))}
+    zusagen?", "An welchem Tag kommt Oma?". `feast`: how the plan is called, empty if it is not the feast itself; then
+    moss does not know the day of the feast."""
+    ours = {word.removesuffix("s") for word in _tokens(_fold(feast))}
+    sentences = _SENTENCE_END.split(text)
     left, asks = [], False
-    for sentence in _SENTENCE_END.split(text):
+    for sentence in sentences:
         words = {word for word in _tokens(_fold(sentence)) if word[0].isalnum()}
-        others = {w for w in words - _ABOUT_THE_DAY if not any(o.endswith(w.removesuffix("s")) for o in ours)}
-        if sentence.endswith("?") and words & _DAY_WORDS and not others and not is_errand:
+        others = {word for word in words - _ABOUT_THE_DAY if not _FEAST_ITSELF.fullmatch(word)}
+        if feast and sentence.endswith("?") and words & _DAY_WORDS and {w.removesuffix("s") for w in others} <= ours:
             asks = True
         elif invented is None or invented not in days_in(sentence, today):
             left.append(sentence)
+    if len(left) == len(sentences):
+        return text
     if asks:  # what stands beside it is often only the proposal: "Zum Beispiel am 17. April."
         left = [one for one in left if not days_in(one, today)]
     return " ".join(left) if any("?" in one for one in left) else ""
@@ -1212,10 +1226,12 @@ def read_plan(
 
     asked: list[tuple[str, str, Receivers]] = []
     answered: list[Receivers] = []  # moss knows it, so this one is not missing
+    called = subject.title or subject.order or subject.occasion or ""  # never as Claude calls it now
+    feast = called if _is_the_feast(called, names) else ""
     for raw, mark in zip(back["fragen"], of_questions, strict=True):
         text = _stored(raw["text"], 3000)
         if text is not None and is_kept_back:
-            text = _without_the_day(text, invented, (title, occasion, subject.title), today)
+            text = _without_the_day(text, invented, feast, today)
             if not text:
                 answered.append(mark)
                 continue

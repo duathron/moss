@@ -320,3 +320,39 @@ def test_only_what_both_read_keeps_who_goes(live: Live) -> None:
     [shared] = [one.id for one in store.calendars(w.conn) if one.member_id is None]
     store.forget_calendar(w.conn, shared)
     assert not w.conn.execute("SELECT * FROM who_goes").fetchall()
+
+
+def test_an_offered_sentence_with_a_day_that_no_longer_holds_changes_nothing(live: Live) -> None:
+    w = live.w
+    do(w, "zum elternabend geht jonas")
+    steps = (step("Elternabend vorbereiten", due_on=d("01-22"), **MINE),)
+    number = add(w, plan("Turnfest", target_on=d("02-20"), steps=steps), yes=at("01-15 08:00"))
+    [no] = offers(told(live, M2, "01-16 07:30"))
+    read_again(w, ("02-01", "Elternabend Kita"))
+    kept = entered(w)
+    for text in (no, "Elternabend Kita am 26.01. mach ich"):
+        reply = say(w, text, member=M2, when=at("01-16 08:00"))
+        assert "Der nächste Termin ist am Mo 01.02. Es hat sich nichts geändert." in reply, text
+    [one] = memory.entry(w.conn, M1, number).content.steps
+    assert (one.due_on, one.member_id) == (d("01-22"), M1) and entered(w) == kept
+    # a step with exactly these words is meant, on any day that is not the one of the appointment
+    steps = (step("Elternabend Kita", due_on=d("01-22"), **MINE),)
+    number = add(w, plan("Turnfest", target_on=d("02-20"), steps=steps), yes=at("01-15 08:00"))
+    say(w, "Elternabend Kita am 26.01. mach ich", when=at("01-16 08:00"))
+    assert memory.entry(w.conn, M1, number).content.steps[0].due_on == d("01-26")
+
+
+@pytest.mark.parametrize(
+    ("before", "asks"),
+    [("zum elternabend geh ich", "elternabend mach ich nicht"), (None, EVENING)],
+    ids=["take away", "enter"],
+)
+def test_a_waiting_yes_does_not_touch_what_the_other_has_said_since(live: Live, before: str | None, asks: str) -> None:
+    w = live.w
+    do(w, *filter(None, [before]))
+    assert "Soll ich das" in say(w, asks)
+    say(w, "zum elternabend geh ich", member=M2)
+    say(w, "ja", member=M2)
+    reply = say(w, "ja")
+    assert reply.startswith("Bei mir steht jetzt: „Elternabend Kita“, Mo 25.01.: Jonas geht hin.\nNicht angefasst")
+    assert entered(w) == [("01-25", "go", "one", M2, 0)]

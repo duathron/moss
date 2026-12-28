@@ -5,7 +5,8 @@
 - It is stored after a yes (`keep.set_goes`), for one day: the next one if the appointment comes every week. "Ich geh
   doch nicht" takes it away after a yes too, and `zurück` takes that back.
 - moss names sentences that can be sent as they stand. Only `offer` makes them and only `_offered` reads them, before
-  everything else: with the whole title and its day no step can be meant. There a "nicht" counts at once.
+  everything else: with the whole title and its day no step can be meant. There a "nicht" counts at once. If only the
+  day does not fit, moss names the right one: the calendar may have moved the appointment since.
 - The other parent reads it once in the morning if it says something about them, with the sentence that undoes it.
 - Who takes, brings or fetches a child without an appointment is nothing moss can keep. It says so (`cannot`).
 - Nothing here goes to Claude, neither what is stored nor a sentence that was read here.
@@ -14,7 +15,7 @@
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Final, Literal, NamedTuple
 
@@ -25,7 +26,7 @@ from moss.chat_dates import _Thing
 from moss.chat_plans import day_words, key
 from moss.cli_text import BACK_HINT, GATHERED_TEXT, YES_NO_TEXT, quote
 from moss.keep import Done, SaidGoes
-from moss.memory import Fact, Gathered, Goes
+from moss.memory import AskedGoes, Fact, Gathered, Goes
 from moss.scheduler import TZ
 
 EVERY_TEXT: Final = "Für jede Woche kann ich mir das noch nicht merken, nur für einen Tag."
@@ -286,8 +287,18 @@ _OFFERED: Final = re.compile(
 )
 
 
-def _offered(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> tuple[Appointment, _Who, bool] | None:
-    """The sentences of `offer`: the appointment, who, and "nicht"."""
+class _Offered(NamedTuple):
+    """`dates`: all with this title. `found`: the one on `day`, if there is one."""
+
+    who: _Who
+    is_not: bool
+    day: date
+    dates: list[Appointment]
+    found: Appointment | None
+
+
+def _offered(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> _Offered | None:
+    """The sentences of `offer`. None: there is no appointment with the whole title."""
     m = _OFFERED.fullmatch(" ".join(chat_plans._one_form(text).split()).rstrip(" .!"))
     if m is None or (m["me"] is None and m["name"] is None and (m["both"] is None) == (m["no"] is None)):
         return None
@@ -300,16 +311,19 @@ def _offered(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> t
             return None
         who = "me" if name in family.me else "other"
     day, words = chat_plans.read_day(m["day"], now), chat_plans._words(m["title"])
-    found = [
-        (_now_on(conn, member_id, one) != day.day, one)
-        for one in (_dates(conn, member_id, now) if words and isinstance(day, chat_plans.Day) else ())
-        if chat_plans._words(chat_plans._one_form(one.title)) == words
-        if day.day in (one.day, _now_on(conn, member_id, one))
-    ]
-    if not found:
+    if not words or not isinstance(day, chat_plans.Day):
         return None
-    one = min(found, key=lambda pair: pair[0])[1]
-    return None if chat_plans._is_health(conn, member_id, one.title) else (one, who, m["no"] is not None)
+    dates = [
+        one
+        for one in _dates(conn, member_id, now)
+        if chat_plans._words(chat_plans._one_form(one.title)) == words
+        if not chat_plans._is_health(conn, member_id, one.title)
+    ]
+    if not dates:
+        return None
+    on_day = [one for one in dates if day.day in (one.day, _now_on(conn, member_id, one))]
+    found = min(on_day, key=lambda one: _now_on(conn, member_id, one) != day.day, default=None)
+    return _Offered(who, m["no"] is not None, day.day, dates, found)
 
 
 def offer(conn: sqlite3.Connection, member_id: int, found: Appointment, end: str, now: int) -> str:
@@ -317,7 +331,9 @@ def offer(conn: sqlite3.Connection, member_id: int, found: Appointment, end: str
     for day in (_now_on(conn, member_id, found), found.day):
         text = f"{found.title} am {chat_plans._typed_day(day, now)} {end}"
         read = _offered(conn, member_id, text, now)
-        if read is not None and (read[0].title, read[0].day) == (found.title, found.day):
+        if read is None or read.found is None:
+            continue
+        if (read.found.title, read.found.day) == (found.title, found.day):
             return text
     return ""
 
@@ -404,7 +420,13 @@ def claim_offered(
     read = _offered(conn, member_id, text, now)
     if read is None:
         return None
-    found, who, is_not = read
+    who, is_not, day, dates, found = read
+    if found is None:
+        words = chat_plans._words(chat_plans._one_form(dates[0].title))
+        if any(chat_plans._words(chat_plans._one_form(one)) == words for one in _open_steps(conn, member_id)):
+            return None  # a step with exactly these words may be done on any day
+        now_on = tuple(replace(one, day=_now_on(conn, member_id, one)) for one in dates)
+        return chat_dates._not_there([_Thing(dates[0].title, now_on)], (day,), now)
     if not is_not:
         return _ask_about(conn, member_id, found, _Said(who, "do", (), (), ()), now)
     new = _without(conn, member_id, found, who)
@@ -447,8 +469,7 @@ def _ask_about(conn: sqlite3.Connection, member_id: int, found: Appointment, sai
     before = "" if old is None else chat_known.goes_text(conn, member_id, old)
     if old is not None and (before, old.by, old.agreed_on) == (says, member_id, day):
         return f"Das steht schon so bei mir. {_ended(f'{place}: {says}')}"
-    if not confirm.gather(conn, member_id, Gathered("goes", what), now):
-        raise RuntimeError("nothing to ask about")
+    _gather(conn, member_id, what, now)
     lines = [_ended(f"{place}: {says}")]
     if sum(one.title == found.title for one in _dates(conn, member_id, now)) > 1:
         lines[0] += " Nur für diesen Tag."
@@ -462,10 +483,23 @@ def _ask_about(conn: sqlite3.Connection, member_id: int, found: Appointment, sai
     return "\n".join(lines)
 
 
+def _gather(conn: sqlite3.Connection, member_id: int, what: Goes, now: int) -> None:
+    """The yes counts only as long as nothing else stands there than now."""
+    over = keep.goes_there(conn, member_id, what.title, what.day)
+    asked = AskedGoes(what.title, what.day, what.agreed_on, what.how, what.who, what.member_id, what.stays, over)
+    if not confirm.gather(conn, member_id, Gathered("goes", asked), now):
+        raise RuntimeError("nothing to ask about")
+
+
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
-    """After the yes."""
+    """After the yes. If something else stands there meanwhile, it says what."""
     if not done.days:
-        return ""
+        there = [Appointment(one[0], one[1]) for one in done.left if isinstance(one, tuple)]
+        if not there or (there[0].day.isoformat(), there[0].title) not in store.goes_dates(conn):
+            return ""  # the appointment itself is not there any more
+        day, today = _now_on(conn, member_id, there[0]), datetime.fromtimestamp(now, TZ).date()
+        says = chat_known.who_goes(conn, member_id, there[0].title, there[0].day, today, moved_to=day)
+        return f"Bei mir steht jetzt: {_ended(f'{_place(conn, member_id, there[0], now)}: {says or NOBODY_TEXT}')}"
     return _changed(conn, member_id, Appointment(done.days[0], done.texts[0]), now)
 
 
@@ -510,8 +544,7 @@ def _not_any_more(
     if len(fitting) > 1:
         return _which(conn, member_id, [one for one, _ in fitting], _end(conn, member_id, said.who, is_not=True), now)
     [(found, new)] = fitting
-    if not confirm.gather(conn, member_id, Gathered("goes", new), now):
-        raise RuntimeError("nothing to ask about")
+    _gather(conn, member_id, new, now)
     today, day = datetime.fromtimestamp(now, TZ).date(), _now_on(conn, member_id, found)
     was = chat_known.who_goes(conn, member_id, found.title, found.day, today, moved_to=day)
     left = chat_known.goes_text(conn, member_id, new)
@@ -552,6 +585,11 @@ _AROUND: Final = chat_plans._set(
 )
 
 
+def _open_steps(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    plans = (entry.content for entry in memory.entries(conn, member_id, "plan", "active"))
+    return [s.text for plan in plans if isinstance(plan, memory.Plan) for s in plan.steps if s.status == "open"]
+
+
 def cannot(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
     """ "Ich nehm Ben ab halb 11", "Bringen und Holen mach ich": the children, but no appointment. In `more.last`, right
     before Claude, who could only take it for something that is stored. None: it is something else, or there is a step
@@ -571,8 +609,7 @@ def cannot(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str
         return None
     if does & _TAKES and not nouns:
         return CANNOT_TEXT
-    plans = (entry.content for entry in memory.entries(conn, member_id, "plan", "active"))
-    texts = [s.text for plan in plans if isinstance(plan, memory.Plan) for s in plan.steps if s.status == "open"]
+    texts = _open_steps(conn, member_id)
     texts += [one.text for one in memory.own_reminders(conn, member_id) if not one.done]
     for there in ({*chat_plans._words(one)} for one in texts):
         if any("hol" in word or "bring" in word for word in there) and (not children or children & there):

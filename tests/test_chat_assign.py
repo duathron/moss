@@ -6,6 +6,7 @@ counter-example beside it: something nearly the same that must end the other way
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -28,7 +29,9 @@ from moss import (
     claude,
     keep,
     memory,
+    only_own,
     privacy,
+    protocol_file,
     receipt,
     scheduler,
     store,
@@ -1638,6 +1641,69 @@ def test_what_only_the_writer_may_read_comes_before_the_question_for_both(home: 
         h.say("Kopf leeren: Regal bestellen", me)
         h.say("ja", me)
         assert "für euch beide" in tells(h, "Laterne ist bestellt", me)  # one word for doing is no topic
+
+
+def test_a_need_that_was_for_both_after_the_yes_is_no_secret(home: Any) -> None:
+    def need(h: Home, text: str, who: int, end: str) -> int:
+        said = Talk(h, UNCLEAR, quoted("neu")).say(text, who)
+        assert ("Nach deinem Ja seht ihr es beide." in said) is ("Mika" in text), said
+        [entry] = [one for one in memory.entries(h.conn, who, "plan", "proposed") if one.private]
+        if end:
+            h.say(f"{end} {entry.id}", who)
+        return entry.id
+
+    def blocks(h: Home, who: int, what: str) -> tuple[bool, bool]:
+        """For the protocol, and for the question whether to keep something for both."""
+        found = (only_own.of(h.conn, who, h.now.date(), with_what_both_would_see=both) for both in (True, False))
+        in_protocol, in_question = (any(what in one for one in private.kept) for private in found)
+        return in_protocol, in_question
+
+    for me, other, _, their_name in BOTH:
+        for what, done in (("Schwimmbrille", "schwimmbrille hab ich gekauft"), ("Laterne", "laterne ist besorgt")):
+            for end in ("", "nein"):
+                h, never = home(), home()
+                for one in (h, never):
+                    nothing_open(one)
+                need(h, f"Mika braucht eine neue {what}", me, end)
+                assert blocks(h, me, what) == (True, False) and seen(h, other) == seen(never, other)
+                said = tells(h, done, me)
+                if not end:  # its own proposal still waits, so moss names that
+                    assert "gehört zu einem Vorschlag" in said and "für euch beide" not in said, said
+                    continue
+                assert said == chat_over.FOR_BOTH_TEXT.format(what="deinen Satz", name=their_name)
+                assert seen(h, other) == seen(never, other)  # nothing before the yes
+                h.say("ja", me)
+                assert what.lower() in h.say("zeig Gedanken", other).lower()
+            for end in ("", "nein", "ja"):  # this one stays with its writer
+                h = home()
+                nothing_open(h)
+                need(h, f"{their_name} braucht eine neue {what}", me, end)
+                assert blocks(h, me, what) == (True, True), end
+                assert "für euch beide" not in tells(h, done, me), (what, end)
+        h = home()  # an answer was only for the writer, also after the no
+        nothing_open(h)
+        number = need(h, "Mika braucht eine neue Schwimmbrille", me, "")
+        h.say(f"antwort {number}: die blaue aus dem Sportladen", me)
+        h.say(f"nein {number}", me)
+        assert "für euch beide" not in tells(h, "schwimmbrille hab ich gekauft", me)
+
+
+def test_the_protocol_leaves_out_a_declined_need_that_both_would_have_seen(home: Any) -> None:
+    for me in (ANNA, JONAS):
+        for what in ("Schwimmbrille", "Laterne"):
+            h = home()
+            nothing_open(h)
+            h.say("Protokoll an", me)
+            Talk(h, UNCLEAR, quoted("neu")).say(f"Mika braucht eine neue {what}", me)
+            [entry] = [one for one in memory.entries(h.conn, me, "plan", "proposed") if one.private]
+            for text in (f"nein {entry.id}", "Was ist heute?"):
+                assert what in h.say(text, me) or "heute" in text
+            with sqlite3.connect(protocol_file.path_of(h.w.path)) as file:
+                notes = file.execute(
+                    "SELECT text, reply FROM note WHERE member_id = ? ORDER BY number", (me,)
+                ).fetchall()
+            file.close()
+            assert notes[-1][0] == "Was ist heute?" and what.lower() not in str(notes).lower(), notes
 
 
 def test_a_second_report_says_that_the_first_one_was_not_kept(home: Any) -> None:

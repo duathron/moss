@@ -1086,14 +1086,72 @@ def _is_health(names: Sequence[Name], *texts: str) -> bool:
     return privacy.is_health("\n".join(texts), names)
 
 
+_DAY_WORDS: Final = frozenset(["wann", "tag", "termin", "datum", "wochentag"])
+_ABOUT_THE_DAY: Final = _DAY_WORDS | frozenset(  # all other words of a question that asks only for the day of a feast
+    """an am um zu auf fuer von mit und welchem welcher welchen welches der die das den dem ein eine einen euer eure
+    euren eurer eurem ihr euch es wollt moechtet werdet wir sollt soll sollen wird werden ist sind habt gibt steht
+    findet passt schon bereits genau denn eigentlich noch lieber besten fest feststeht festgelegt geplant
+    vorgesehen statt stattfinden sein feiern feiert gefeiert feier party""".split()
+)
+
+
+_FEAST_ITSELF: Final = re.compile(r"(?:kinder)?geburtstag(?:s(?:feier|party|fest))?s?|feier|party")
+
+
+def _is_the_feast(title: str, names: Sequence[Name]) -> bool:
+    """Is the plan the feast itself, so that its day is that of the feast? Only if the title says nothing else beside
+    names, small words and the day: "Kindergeburtstag von Mika feiern", not "Raum für den Kindergeburtstag mieten"."""
+    called = {_fold(word) for name in names for form in _called(name) for word in form} | _KIN | _RELATED
+    words = _tokens(_fold(_WHEN.sub(" ", _CLOCK.sub(" ", _DATE.sub(" ", title)))))
+    left = [word for word in words if word[0].isalpha() and not {word, word.removesuffix("s")} & called]
+    feasts = [word for word in left if _FEAST_ITSELF.fullmatch(word)]
+    return bool(feasts) and set(left) <= _ABOUT_THE_DAY | set(feasts)
+
+
+def _without_the_day(text: str, invented: date | None, feast: str, today: date) -> str:
+    """What is left of a question if moss knows the day of the plan and Claude did not: "An welchem Tag wollt ihr
+    feiern?" goes, with the day that Claude proposes beside it. In doubt a question stays: "Bis wann sollen die Gäste
+    zusagen?", "An welchem Tag kommt Oma?". `feast`: how the plan is called, empty if it is not the feast itself; then
+    moss does not know the day of the feast."""
+    ours = {word.removesuffix("s") for word in _tokens(_fold(feast))}
+    sentences = _SENTENCE_END.split(text)
+    left, asks = [], False
+    for sentence in sentences:
+        words = {word for word in _tokens(_fold(sentence)) if word[0].isalnum()}
+        others = {word for word in words - _ABOUT_THE_DAY if not _FEAST_ITSELF.fullmatch(word)}
+        if feast and sentence.endswith("?") and words & _DAY_WORDS and {w.removesuffix("s") for w in others} <= ours:
+            asks = True
+        elif invented is None or invented not in days_in(sentence, today):
+            left.append(sentence)
+    if len(left) == len(sentences):
+        return text
+    if asks:  # what stands beside it is often only the proposal: "Zum Beispiel am 17. April."
+        left = [one for one in left if not days_in(one, today)]
+    return " ".join(left) if any("?" in one for one in left) else ""
+
+
+def _invented_day(sheet: _Sheet, back: Mapping[str, Any]) -> date | None:
+    """The day that Claude gives a plan, if no text of the request names it."""
+    day = back["zieltag"]
+    is_named = isinstance(day, date) and any(day in days_in(piece.text, sheet.today) for piece in sheet.pieces)
+    return day if isinstance(day, date) and not is_named else None
+
+
 def read_plan(
-    back: Mapping[str, Any], subject: Subject, names: Sequence[Name], today: date, *, is_told: bool = True
+    back: Mapping[str, Any],
+    subject: Subject,
+    names: Sequence[Name],
+    today: date,
+    *,
+    is_told: bool = True,
+    invented: date | None = None,
 ) -> Thought | None:
     """The plan in an answer of "durchdenken" (from `bring_back`), or None if none is left that may be stored.
 
     A bad step or question, and one about health, is dropped and counted; health in the title or the occasion costs the
     plan, in "warum jetzt" only that. The day and the occasion of the subject stay, whatever Claude says. `is_told`:
-    Claude knew the day of the plan. A part about a present is never counted: the number would tell of it.
+    Claude knew the day of the plan. If not, but the plan has one, then nothing asks for it or names the `invented` one.
+    A part about a present is never counted: the number would tell of it.
 
     Every part is judged before one is dropped: a present that falls away still makes the run secret.
     """
@@ -1111,9 +1169,13 @@ def read_plan(
         )
         end = max((day for day in (typed, written) if day is not None), default=None)
         asks_for_end = end != typed  # in a letter it can be one: "Anmeldung vom 1.3. bis 12.3."
+    is_kept_back = not is_told and subject.day is not None
+    invented = invented if is_kept_back and invented != target else None
+    if invented is not None and invented in days_in(title, today):
+        title = occasion
     head = (title, occasion, day_text(target, end))
     why_now = _stored(back["warum_jetzt"]["text"], 500) or ""
-    if _is_health(names, *head, why_now):
+    if _is_health(names, *head, why_now) or invented in days_in(why_now, today):
         why_now = ""
     given = given_days(subject, today)
     reader = Reader(names)
@@ -1141,7 +1203,8 @@ def read_plan(
         named_day = day
         if guessed or day not in given:  # a day that a parent or a letter names is never moved
             day = _not_too_late(day, target, end or target, is_told or guessed or raw.get("known", False), today)
-        if _step_fits(text, day, end or target, today) and not _is_health(names, *head, text, day_text(day)):
+        fits = _step_fits(text, day, end or target, today) and invented not in days_in(text, today)
+        if fits and not _is_health(names, *head, text, day_text(day)):
             is_fixed = day in given and day == named_day and not guessed
             step = Step(memory._text(text, 200), day, is_fixed, "open")
             fitting.append(((_key_text(text), day), (step, raw["ersetzt"], guessed), mark))
@@ -1162,8 +1225,16 @@ def read_plan(
     ]
 
     asked: list[tuple[str, str, Receivers]] = []
+    answered: list[Receivers] = []  # moss knows it, so this one is not missing
+    called = subject.title or subject.order or subject.occasion or ""  # never as Claude calls it now
+    feast = called if _is_the_feast(called, names) else ""
     for raw, mark in zip(back["fragen"], of_questions, strict=True):
         text = _stored(raw["text"], 3000)
+        if text is not None and is_kept_back:
+            text = _without_the_day(text, invented, feast, today)
+            if not text:
+                answered.append(mark)
+                continue
         if text is not None and not _is_health(names, *head, text):
             asked.append((_key_text(text), text, mark))
     every = _once(asked)
@@ -1171,7 +1242,7 @@ def read_plan(
     questions = every[: min(MOST_QUESTIONS, memory.MAX_QUESTIONS - len(own))]
     while len("\n".join(text for text, _ in (*questions, *own))) > 3000:
         questions.pop()
-    dropped_questions = _shared(of_questions) - _shared(mark for _, _, mark in asked)
+    dropped_questions = _shared(of_questions) - _shared(answered) - _shared(mark for _, _, mark in asked)
     dropped_questions += _shared(mark for _, mark in every[len(questions) :])
     questions += own
 
@@ -2746,7 +2817,7 @@ def think(
         return Result(back)
     # without a day of its own the plan has the one that Claude proposes
     is_told = order.day is None or is_shown or birthday is not None
-    thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told)
+    thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told, invented=_invented_day(sheet, back[1]))
     if thought is None:
         return Result("answer")
     thought = _with_lead(conn, thought, today, [text])
@@ -3002,7 +3073,8 @@ def refine(
         may_move = running is None and is_shown
         days = _with_known_days(raw, plan.target_on, may_move, old_days, lambda n: sheet.means(sent, n), named, today)
         days |= {"zieltag": plan.target_on} if running else {}
-        thought = read_plan(days, subject, sheet.names, today, is_told=is_told)
+        invented = _invented_day(sheet, raw)
+        thought = read_plan(days, subject, sheet.names, today, is_told=is_told, invented=invented)
     if thought is None:
         return Result("answer")
     again = _entry(conn, asked_by, number)  # the parents can write while Claude thinks
@@ -4049,7 +4121,8 @@ def think_pick(
         if isinstance(pick, Event)
         else _with_known_days(back[1], pick.day, is_shown, {}, lambda _: None, (), today)
     )
-    thought = read_plan(raw, subject, names, today, is_told=is_shown or birthday is not None)
+    is_told, invented = is_shown or birthday is not None, _invented_day(sheet, raw)
+    thought = read_plan(raw, subject, names, today, is_told=is_told, invented=invented)
     if thought is None:
         return without("answer")
     thought = _with_lead(conn, thought, today)

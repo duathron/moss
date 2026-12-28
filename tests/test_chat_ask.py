@@ -547,3 +547,25 @@ def test_3_11_no_text_of_a_parent_in_the_log(family: Family, caplog: pytest.LogC
     with caplog.at_level(logging.DEBUG):
         family.say("Was ist mit Schnurbelwutz?")
     assert "Schnurbelwutz" not in caplog.text and cli_text.UNKNOWN_TEXT not in caplog.text
+
+
+def test_what_is_ordered_is_not_to_order(empty: Family) -> None:
+    for name in ("Katzenfutter", "Windeln"):  # both are used up
+        active(empty.conn, stock(name, amount=10, counted_on=date(2027, 1, 1)))
+    questions = ("Was ist heute?", "Was steht an?", "gestern nix geschafft. was hab ich verpasst")
+    for me in (M1, M2):
+        for question in questions:
+            said = empty.say(question, me=me)
+            assert "„Katzenfutter“ bestellen" in said and "„Windeln“ bestellen" in said, said
+    empty.say("Katzenfutter ist bestellt", me=M2)
+    for me in (M1, M2):
+        for question in questions:
+            said = empty.say(question, me=me)
+            assert "Katzenfutter" not in said and "„Windeln“ bestellen" in said, said
+        said = empty.say("Was steht nächste Woche an?", me=me)  # a briefing asks after seven days
+        assert "Fr 22.01.: „Katzenfutter“: ist es da?" in said, said
+    empty.at = NOW_DT + timedelta(days=9)
+    for me in (M1, M2):
+        for question in questions:
+            said = empty.say(question, me=me)
+            assert "„Katzenfutter“: ist es da?" in said and "„Katzenfutter“ bestellen" not in said, said

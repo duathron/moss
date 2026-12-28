@@ -1149,6 +1149,9 @@ def reject(conn: sqlite3.Connection, member_id: int, entry_id: int, now: int) ->
                 "UPDATE entry SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
                 (member_id, now, entry_id),
             )
+            is_said = "SELECT 1 FROM plan_answer WHERE entry_id = :n UNION SELECT 1 FROM plan_note WHERE entry_id = :n"
+            if marker(conn, f"guessed-{entry_id}") == BY_YES and conn.execute(is_said, {"n": entry_id}).fetchone():
+                set_marker(conn, f"guessed-{entry_id}", STAYS)  # an answer was only for the writer
             _drop_answers(conn, entry_id)  # nobody can read them any more
         else:
             _delete(conn, [entry_id])

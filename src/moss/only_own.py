@@ -43,7 +43,8 @@ class Private:
     people: frozenset[str]
 
 
-def of(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
+def of(conn: sqlite3.Connection, member_id: int, today: date, *, with_what_both_would_see: bool = True) -> Private:
+    """`with_what_both_would_see`: also a proposal that only waits, or waited, for a yes that shows it to both."""
     kept: set[str] = set()
     alone: set[int] = set()
     steps: set[int] = set()  # of the plans in `alone`
@@ -56,6 +57,8 @@ def of(conn: sqlite3.Connection, member_id: int, today: date) -> Private:
                 content = entry.content
                 if isinstance(content, Word):
                     words.append(content)
+                elif not with_what_both_would_see and chat_plans._goes_to_both(conn, member_id, entry):
+                    continue
                 elif entry.private or entry.health:
                     alone.add(entry.id)
                     kept.add(memory.label(content))

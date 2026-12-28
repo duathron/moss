@@ -656,3 +656,81 @@ def test_back_takes_a_moved_step_of_a_proposal_back(conn: sqlite3.Connection, fa
     say(f"verschiebe {content(conn, now_at).steps[0].id} auf 9.2.")
     late = open_plans(conn)
     assert "liegt wieder" not in say("zurück", delay=memory.UNDO_SECONDS + 1) and open_plans(conn) == late
+
+
+INVENTED = "An welchem Tag wollt ihr feiern? Vorgeschlagen ist Samstag, der 13. März, nach den Ferien."
+REAL = ("Bis wann sollen die Gäste zusagen?", "An welchem Tag kommt Oma?")
+
+
+def invents(*asked: str, title: str, **more: Any) -> dict[str, Any]:
+    """Claude does not know the day, plans for 13 March and asks for it."""
+    steps = (step(text="Kuchen backen", tag="2027-03-12"), step(text="Am 13. März den Tisch decken", tag="2027-03-13"))
+    why = "Samstag, der 13. März passt gut."
+    asks = [question(text) for text in (INVENTED, *asked)]
+    return answer(*steps, titel=title, anlass="Feier", zieltag="2027-03-13", fragen=asks, warum_jetzt=why, **more)
+
+
+def test_nobody_is_asked_for_a_day_that_moss_knows(conn: sqlite3.Connection, fake: Fake) -> None:
+    say = Chat(conn)
+    for me, name in ((M1, "Kindergeburtstag"), (M2, "Geburtstagsfeier")):
+        fake.answers = [invents(*REAL, title=f"{name} am 13.3."), invents("Wo?", title=name)]
+        said = say(f"plane {name} am 6.2.", me=me)
+        assert "6.2." not in fake.text and "06.02." not in fake.text  # Claude is not told the day, as before
+        [number] = open_plans(conn, me)
+        assert (
+            "13. März" not in said
+            and "13.3." not in said
+            and "wollt ihr feiern" not in said
+            and said.startswith("Ein Schritt passte nicht hinein.")
+        ), said
+        assert content(conn, number, me).questions == REAL
+        [baked] = content(conn, number, me).steps
+        assert baked.due_on == date(2027, 2, 5)  # meant to be before the feast, so the day before it
+        say(f"antwort {number}: Es kommen acht Kinder", me=me)
+        assert "wollt ihr feiern" not in say("fertig", me=me)
+        [number] = open_plans(conn, me)
+        assert content(conn, number, me).questions == (*REAL, "Wo?")
+        say(f"ja {number}", me=me)  # and what is added to a plan that runs
+        plates = [step(text="Teller zählen", tag="2027-03-12")]
+        fake.answers = [invents("Wer hilft?", title=name) | {"schritte": plates}]
+        say(f"antwort {number}: Es kommen neun Kinder", me=me)
+        said = say("fertig", me=me)
+        assert "Ergänzung" in said and "Wer hilft?" in said and "13. März" not in said and "wollt ihr" not in said, said
+        say(f"nein {open_plans(conn, me)[0]}", me=me)
+        # Sunday
+        fake.answers = [invents("Wo?", title=name)]
+        made = thinking.think_pick(conn, DOOR, Event(IDA + timedelta(days=1 if me == M1 else 2), None, name), (), NOW)
+        assert content(conn, made.number).questions == ("Wo?",) and (made.why_now, made.dropped_questions) == ("", 0)
+        set_status(conn, made.number or 0, "rejected")
+
+
+def test_a_question_for_a_day_stays_if_moss_does_not_know_it(conn: sqlite3.Connection, fake: Fake) -> None:
+    say = Chat(conn)
+    for me, name in ((M1, "Kindergeburtstag"), (M2, "Geburtstagsfeier")):
+        fake.answers = [invents(title=name)]  # nobody has said a day, so that of Claude is the day of the plan
+        assert INVENTED in say(f"plane {name}", me=me)
+        say(f"nein {open_plans(conn, me)[0]}", me=me)
+    fake.answers = [invents(title="Theater")]  # Claude knew the day and asks all the same
+    assert "wollt ihr feiern" in say("plane Theater am 20.2.")
+
+
+@pytest.mark.parametrize(
+    ("asked", "left"),
+    [
+        (INVENTED, ""),
+        ("Wann feiert ihr Mikas Geburtstag?", ""),
+        ("Passt euch Samstag, der 13. März?", ""),
+        ("Welcher Termin passt euch? Ich schlage den 20. März vor.", ""),
+        ("An welchem Tag feiert ihr? Zum Beispiel am 20. März. Und wo?", "Und wo?"),
+        ("An welchem Tag soll die Feier sein? Und wie viele Kinder kommen?", "Und wie viele Kinder kommen?"),
+        *((text, text) for text in REAL),
+        *((text, text) for text in ("Um wie viel Uhr geht es los?", "Bis wann steht das fest?")),
+        *((text, text) for text in ("An welchem Tag und um wie viel Uhr feiert ihr?", "Ab wann wollt ihr feiern?")),
+    ],
+)
+def test_only_the_question_for_the_day_of_the_plan_goes(asked: str, left: str) -> None:
+    names = ("Kindergeburtstag von Mika feiern", "Kindergeburtstag")
+    assert thinking._without_the_day(asked, date(2027, 3, 13), names, TODAY) == left
+    # the day of a cake is not that of the feast
+    cake = thinking._without_the_day("An welchem Tag ist die Feier?", None, ("Kuchen backen", "Feier"), TODAY)
+    assert cake == "An welchem Tag ist die Feier?"

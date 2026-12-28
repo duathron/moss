@@ -616,7 +616,7 @@ def ask_for_both(
             return "\n".join(filter(None, (own, beside_a_report(conn, member_id, text, now, found))))
     if not chat_plans.may_offer_both(conn, member_id, typed, goes_on=before is not None):
         return None
-    alone = only_own.of(conn, member_id, _day(now))
+    alone = only_own.of(conn, member_id, _day(now), with_what_both_would_see=False)
     if only_own.tells(typed, alone.kept, alone.people):
         return None
     try:

@@ -455,7 +455,8 @@ class _Reader:
     def orders(self) -> Iterator[_Thing]:
         for item in agenda.stocks(self.conn, self.me, self.today):
             on = max(item.on or self.today, self.today)
-            yield _Thing(f"{quote(item.text)} bestellen", on, on, item.text)
+            says = f"{quote(item.text)} bestellen" if item.ordered is None else f"{quote(item.text)}: ist es da?"
+            yield _Thing(says, on, on, item.text)
 
     def on_days(self, first: date, last: date) -> list[_Thing]:
         """Everything that is told for these days."""

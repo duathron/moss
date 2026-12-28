@@ -180,6 +180,7 @@ UNDONE_TEXTS = {
     "later": "Nichts geändert.",
     "away": "Nichts geändert.",
     "care": "Nichts geändert.",
+    "goes": "Nichts geändert.",
 }
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, das habe ich übernommen."

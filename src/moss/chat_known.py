@@ -19,12 +19,12 @@ import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
-from typing import Final, Literal, get_args
+from typing import Final, Literal, NamedTuple, get_args
 
 from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, leakcheck, memory, store
 from moss.cli_text import quote
 from moss.keep import Absence, Closure, Done, SaidDate, Thought
-from moss.memory import Entry, Fact, Gathered, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
+from moss.memory import Entry, Fact, Gathered, Goes, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
 
 MOST_NAMES: Final = 5  # in one line of the overview
@@ -146,9 +146,22 @@ def _reminders(conn: sqlite3.Connection, member_id: int, *, done: bool) -> list[
 # ---- what was said of appointments -------------------------------------------------------------------------------
 
 
-def _said_dates(conn: sqlite3.Connection, member_id: int) -> list[SaidDate]:
+class _Date(NamedTuple):
+    """An appointment as it stands in the calendar."""
+
+    title: str
+    day: date
+
+
+def _changed_dates(conn: sqlite3.Connection, member_id: int) -> list[_Date]:
     """One for each appointment: it can stand in two calendars."""
-    return list({(one.title, one.old_on): one for one in reversed(keep.said_dates(conn, member_id))}.values())[::-1]
+    return list(dict.fromkeys(_Date(one.title, one.old_on) for one in keep.said_dates(conn, member_id)))
+
+
+def _said_dates(conn: sqlite3.Connection, member_id: int) -> list[_Date]:
+    """What somebody has said anything of, also only who goes."""
+    goes = [_Date(one.title, one.day) for one in keep.goes(conn, member_id) if one.who != "nobody"]
+    return sorted({*_changed_dates(conn, member_id), *goes}, key=lambda one: (one.day, one.title))
 
 
 def _parent(conn: sqlite3.Connection, member_id: int, other: int | None) -> str:
@@ -163,40 +176,101 @@ def said_of(conn: sqlite3.Connection, member_id: int, found: briefing.Appointmen
     """ "fällt aus, sagt Anna", or "". Only what was said of a calendar that this parent sees."""
     said = (one for one in keep.said_dates(conn, member_id) if (one.title, one.old_on) == (found.title, found.day))
     one = next(said, None)
+    moved_to = None if one is None else one.new_on
+    goes = who_goes(conn, member_id, found.title, found.day, today, moved_to=moved_to)
     if one is None:
-        return ""
+        return goes
     if one.new_on is None:
         what = "fällt aus"
     else:
         clock = "" if one.new_at is None else f" um {one.new_at:%H:%M} Uhr"
         day = "" if one.new_on == one.old_on else f" {chat_plans.day_words(one.new_on, today or one.old_on)}"
         what = f"jetzt{day}{clock}"
-    return f"{what}, {who_said(conn, member_id, one)}"
+    return "; ".join(filter(None, (f"{what}, {who_said(conn, member_id, one)}", goes)))
 
 
-def _said_name(conn: sqlite3.Connection, member_id: int, one: SaidDate, today: date) -> str:
-    at = briefing.Appointment(one.old_on, one.title)
-    said = said_of(conn, member_id, at, today)
-    return f"{quote(one.title)} am {chat_plans.day_words(one.old_on, today)} {said}"
+_GOES: Final = {  # for the one who reads it, for the other parent, for both
+    "go": ("gehst hin", "geht hin", "geht beide hin"),
+    "bring": ("bringst hin", "bringt hin", "bringt beide hin"),
+    "do": ("übernimmst das", "übernimmt das", "übernehmt das beide"),
+}
+_STAYS: Final = ("", "bei den Kindern", "zu Hause")
 
 
-def _dates_called(conn: sqlite3.Connection, member_id: int, name: str) -> list[SaidDate]:
+def goes_text(conn: sqlite3.Connection, member_id: int, one: Goes) -> str:
+    """ "du gehst hin, Jonas bleibt bei den Kindern", or "" if nobody is entered."""
+    mine, theirs, both = _GOES[one.how]
+    if one.who == "nobody":
+        return ""
+    if one.who == "both":
+        return f"ihr {both}"
+    is_me = one.member_id == member_id
+    other = keep.other_parent(conn, member_id) if is_me else one.member_id
+    name = _parent(conn, member_id, other)
+    says = f"du {mine}" if is_me else f"{name} {theirs}"
+    if one.stays:
+        says += f", {f'{name} bleibt' if is_me else 'du bleibst'} {_STAYS[one.stays]}"
+    return says
+
+
+def agreed_on(one: Goes, day: date, today: date) -> str:
+    """`day`: where the appointment is now. Did the parent speak of another one?"""
+    return "" if one.agreed_on == day else f", ausgemacht für {chat_plans.day_words(one.agreed_on, today)}"
+
+
+def who_goes(
+    conn: sqlite3.Connection,
+    member_id: int,
+    title: str,
+    day: date,
+    today: date | None = None,
+    *,
+    moved_to: date | None = None,
+) -> str:
+    """The same for this appointment, with the one who has said it if that was not the reader. It says so if it was
+    agreed on for another day. `moved_to`: where a parent has said that it is now."""
+    one = next((one for one in keep.goes(conn, member_id) if (one.title, one.day) == (title, day)), None)
+    says = "" if one is None else goes_text(conn, member_id, one)
+    if one is None or not says:
+        return ""
+    says += agreed_on(one, moved_to or day, today or day)
+    is_about_me = one.who == "both" or one.member_id == member_id or one.stays
+    return f"{says}, sagt {_parent(conn, member_id, one.by)}" if is_about_me and one.by != member_id else says
+
+
+def _said_name(conn: sqlite3.Connection, member_id: int, one: _Date, today: date) -> str:
+    said = said_of(conn, member_id, briefing.Appointment(one.day, one.title), today)
+    if one not in _changed_dates(conn, member_id):  # only who goes, and that has commas of its own
+        said = f"({said})"
+    return f"{quote(one.title)} am {chat_plans.day_words(one.day, today)} {said}"
+
+
+def _dates_called(conn: sqlite3.Connection, member_id: int, name: str) -> list[_Date]:
     """By the title, or a part of it, and "Termin Turnen am 21.01." by its day too. Never by the number: it would tell
     how many the other parent has in a calendar of their own."""
     said = _said_dates(conn, member_id)
     if (m := _ONE_DATE.fullmatch(name.strip())) is not None:
         name = m[1]
         if m[2] is not None:
-            said = [one for one in said if (one.old_on.day, one.old_on.month) == (int(m[2]), int(m[3]))]
-            said = [one for one in said if m[4] is None or one.old_on.year == int(m[4])]
+            said = [one for one in said if (one.day.day, one.day.month) == (int(m[2]), int(m[3]))]
+            said = [one for one in said if m[4] is None or one.day.year == int(m[4])]
     wanted = _words(name)
     if not wanted.strip():
         return []
     return [one for one in said if _words(one.title) == wanted] or [one for one in said if wanted in _words(one.title)]
 
 
-def _forget_command(one: SaidDate) -> str:
-    return f"Vergiss Termin {one.title} am {one.old_on:%d.%m.%Y}"
+def _forget_command(one: _Date) -> str:
+    return f"Vergiss Termin {one.title} am {one.day:%d.%m.%Y}"
+
+
+def forget_goes(conn: sqlite3.Connection, member_id: int, goes: Goes) -> str:
+    """The command that takes this away, or "" if it would not be understood for this title."""
+    one = _Date(goes.title, goes.day)
+    command = _forget_command(one)
+    wish = chat_facts.forget_wish(command)
+    name = wish.name if isinstance(wish, chat_facts.ForgetWish) else None
+    return command if name and _dates_called(conn, member_id, name) == [one] else ""
 
 
 def _forget_date(conn: sqlite3.Connection, member_id: int, name: str, now: int) -> str | None:
@@ -209,9 +283,12 @@ def _forget_date(conn: sqlite3.Connection, member_id: int, name: str, now: int) 
         listed = _some(names, MOST_LINES)
         return f"Das passt auf mehrere: {listed}. Schreib den Tag dazu, zum Beispiel: {_forget_command(found[0])}"
     for one in keep.said_dates(conn, member_id):
-        if (one.title, one.old_on) == (found[0].title, found[0].old_on):
+        if (one.title, one.old_on) == found[0]:
             keep.forget_said(conn, member_id, one.number)
-    return DATE_GONE_TEXT.format(name=f"{quote(found[0].title)} am {chat_plans.day_words(found[0].old_on, today)}")
+    for goes in keep.goes(conn, member_id):
+        if (goes.title, goes.day) == found[0] and goes.who != "nobody":
+            keep.set_goes(conn, member_id, Goes(*found[0], goes.day, goes.how, "nobody"), now)
+    return DATE_GONE_TEXT.format(name=f"{quote(found[0].title)} am {chat_plans.day_words(found[0].day, today)}")
 
 
 # ---- finding -----------------------------------------------------------------------------------------------------
@@ -408,9 +485,12 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     reminders = _reminders(conn, member_id, done=False)
     if reminders:
         lines.append(f"Deine Erinnerungen: {len(reminders)}")
-    if said := _said_dates(conn, member_id):
-        lines.append(f"Geänderte Termine: {_some([_said_name(conn, member_id, one, today) for one in said])}")
-        first = first or "Termine"
+    changed = _changed_dates(conn, member_id)
+    only_goes = [one for one in _said_dates(conn, member_id) if one not in changed]
+    for title, dates in (("Geänderte Termine", changed), ("Wer zu Terminen geht", only_goes)):
+        if dates:
+            lines.append(f"{title}: {_some([_said_name(conn, member_id, one, today) for one in dates])}")
+            first = first or "Termine"
     if not lines:
         return cli_text.NOTHING_YET_TEXT
     lines += _beside_lines(conn, member_id, now)

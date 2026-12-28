@@ -46,6 +46,7 @@ TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question"
 TABLES += ("person_member", "asking", "asked_topic", "calendar", "appointment", "own_text", "hidden_value")
 TABLES += ("step_event", "past_value", "settled_question", "thought", "thought_told", "absence", "step_offer")
 TABLES += ("closure", "cover", "rule_offer", "gathered", "step_wait", "plan_answer", "plan_moved", "plan_note")
+TABLES += ("who_goes",)
 TABLES += ("undo", "choice", "said_date", "report")
 SQL = re.compile(rf"\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\"\[`]?(?:{'|'.join(TABLES)})\b")
 SQL_HOMES = {"store.py", "memory.py", "keep.py"}

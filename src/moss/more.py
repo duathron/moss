@@ -19,6 +19,7 @@ from moss import (
     chat_away,
     chat_care,
     chat_dates,
+    chat_goes,
     chat_head,
     chat_known,
     chat_load,
@@ -50,7 +51,7 @@ FAILED_TEXT: Final = "Einen Teil konnte ich nicht lesen."
 
 _FRONT: Final = (
     *(chat_head, chat_load, chat_away, chat_care, chat_rules, chat_open, chat_wait, chat_moved, chat_next),
-    *(chat_dates, chat_match),
+    *(chat_dates, chat_goes, chat_match),
 )
 _ANSWERS: Final = {
     "thoughts": chat_head,
@@ -58,6 +59,7 @@ _ANSWERS: Final = {
     "away": chat_away,
     "care": chat_care,
     "forget": chat_known,
+    "goes": chat_goes,
 }
 
 
@@ -73,8 +75,8 @@ def first(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     """Before `chat_plans.claim`, with the same meaning."""
-    for part in _FRONT:
-        reply = part.claim(conn, member_id, text, now, engine, send_now)
+    for claim in (chat_goes.claim_offered, *(part.claim for part in _FRONT), chat_goes.claim_loose):
+        reply = claim(conn, member_id, text, now, engine, send_now)
         if reply is not None:
             if confirm.gathers(conn, member_id):  # else "lieber nicht" would be an answer to a plan
                 chat_plans.end_talk(member_id)
@@ -92,7 +94,7 @@ def last(
     send_now: Callable[[str], object] | None,
 ) -> str | None:
     """After everything else that the code knows by itself, before the parser and Claude."""
-    return chat_ask.claim(conn, member_id, text, now, engine, send_now)
+    return chat_ask.claim(conn, member_id, text, now, engine, send_now) or chat_goes.cannot(conn, member_id, text, now)
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
@@ -180,6 +182,7 @@ def daily(
     """`is_asked`: the briefing has a question already, besides these blocks."""
     blocks = _Blocks()
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
+    blocks.read(lambda: chat_goes.daily(conn, member_id, today, now))
     is_asked |= blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
     is_asked |= blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_moved.daily(conn, member_id, today, now))

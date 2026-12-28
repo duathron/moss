@@ -103,7 +103,7 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: 
         return ended(f"{name} wartet wieder bis {chat_plans.day_words(was.old_until, today)}") + reason
     if was.action == "later":
         return f"{name} ist wieder offen, die neue Erinnerung entfällt."
-    if was.action in ("stock", "said"):
+    if was.action in ("stock", "said", "goes"):
         return f"Bei {name} gilt wieder, was vorher da war."
     waited = " Dass es auf etwas gewartet hat, weiß ich nicht mehr." if one.had_wait else ""
     return f"{name} ist wieder offen.{waited}"

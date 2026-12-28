@@ -88,10 +88,12 @@ Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
-GatheredKind = Literal["thoughts", "later", "away", "care", "forget"]
+GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes"]
 Action = Literal["activate", "forget", "choice"] | StepAction | GatheredKind
 OptionAction = Literal["done", "drop", "move", "wait", "take", "give", "forget", "stock", "did"]
-UndoAction = Literal["done", "drop", "move", "assign", "wait", "receipt", "later", "remind", "stock", "did", "said"]
+UndoAction = Literal[
+    "done", "drop", "move", "assign", "wait", "receipt", "later", "remind", "stock", "did", "said", "goes"
+]
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
 Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved", "over"]
 
@@ -305,11 +307,26 @@ class Gone:
 
 
 @dataclass(frozen=True, repr=False)
+class Goes:
+    """Who goes to the appointment with this title on this day. `agreed_on`: the day the parent has said it for. `who`:
+    "one" is `member_id`; "nobody": what was said does not hold any more. `stays`: the other one is with the children
+    (1) or at home (2)."""
+
+    title: str
+    day: date
+    agreed_on: date
+    how: Literal["go", "bring", "do"]
+    who: Literal["one", "both", "nobody"]
+    member_id: int | None = None
+    stays: int = 0
+
+
+@dataclass(frozen=True, repr=False)
 class Gathered:
     """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was."""
 
     kind: GatheredKind
-    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | None
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | Goes | None
 
 
 _GATHERED: Final[dict[str, Any]] = {
@@ -318,6 +335,7 @@ _GATHERED: Final[dict[str, Any]] = {
     "away": Journey,
     "care": Care,
     "forget": Gone,
+    "goes": Goes,
 }
 
 
@@ -362,6 +380,7 @@ class Undo:
     reported_to: int | None = None
     is_changed: bool = False
     at: int = 0
+    goes_id: int | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -478,7 +497,7 @@ def note_undo(conn: sqlite3.Connection, actor: int, was: Undo, now: int) -> None
             "INSERT INTO undo SELECT :who, ifnull(max(place), 0) + 1, :operation, :now, :action, :step_id, "
             ":reminder_id, :entry_id, :said_id, :old_on, :old_fixed, :old_owner, :old_member, :old_value, "
             ":old_until, :copy_id, "
-            ":event_id, :reported_to, 0 FROM undo WHERE member_id = :who",
+            ":event_id, :reported_to, 0, :goes_id FROM undo WHERE member_id = :who",
             asdict(was)
             | {"who": actor, "operation": number, "now": now}
             | {"old_on": _day(was.old_on), "old_until": _day(was.old_until)},
@@ -497,7 +516,7 @@ def undos(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Undo, ...
     """What the last message of this parent that changed something has changed, the last thing first."""
     rows = conn.execute(
         "SELECT action, step_id, reminder_id, entry_id, said_id, old_on, old_fixed, old_owner, old_member, old_value, "
-        "old_until, copy_id, event_id, reported_to, is_changed, at FROM undo WHERE member_id = ? AND at >= ? "
+        "old_until, copy_id, event_id, reported_to, is_changed, at, goes_id FROM undo WHERE member_id = ? AND at >= ? "
         "ORDER BY place DESC",
         (member_id, now - UNDO_SECONDS),
     )

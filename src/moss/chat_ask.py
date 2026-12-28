@@ -302,7 +302,7 @@ class _Reader:
         """On the new day a parent has named, as long as no calendar shows it there."""
         for one in chat_moved.on_new_days(self.conn, self.me, first, last):
             if one.new_on is not None:
-                before = f"vorher {self.day(one.old_on)}"
+                before = f"vorher {self.day(one.old_on)}{chat_moved._goes(self.conn, self.me, one, self.today)}"
                 yield _Thing(quote(one.title), one.new_on, one.new_on, one.title, at=one.new_at, extra=before)
 
     def reminders(self) -> Iterator[_Thing]:

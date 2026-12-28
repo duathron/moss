@@ -4188,6 +4188,48 @@ class Prepared:
     gaps: tuple[str, ...] = ()
 
 
+_PART: Final = re.compile(r"(\s*[,;]\s*|\s*\.(?:\s+|$)|\s+und\s+)")
+_COUNT: Final = re.compile(  # "8 kinder", "sind jetzt 7 kinder", not "2 kinder sind vegetarier"
+    r"(?:(?:es|wir) )?(?:(?:sind|werden|kommen) )?(?:(?:es|wir|jetzt|nun|doch|nur|nur noch|insgesamt|dann|also) )*"
+    r"(?:\d{1,3}|zwei|drei|vier|fuenf|sechs|sieben|acht|neun|zehn|elf|zwoelf) "
+    r"(?P<whom>kinder|gaeste|personen|leute|erwachsene)(?: (?:sind|werden|kommen|es|wir|jetzt|nun|doch|nur|insgesamt))*"
+)
+_ASKS_COUNT: Final = re.compile(
+    r"wie viele (?P<whom>kinder|gaeste|personen|leute|erwachsene)(?: (?:denn|insgesamt|genau|etwa))*"
+    r"(?: (?:kommen|sind es|werden es|sind eingeladen))?(?: zu[mr] \w+)?\s*\??"
+)
+_CORRECTS: Final = re.compile(r"\b(?:jetzt|doch|nur noch|insgesamt)\b")
+
+
+def _newest_counts(pairs: Sequence[tuple[str | None, str]]) -> list[tuple[str | None, str]]:
+    """The answers for a draft, in their order, without a number of guests that a later one corrects: after "8 kinder,
+    bei uns" and "sind jetzt 7 kinder", "bei uns" is left of the first. Only an answer to no question corrects, and only
+    if it says so or is nothing but the number. In doubt all stay: "8 kinder", then "2 kinder, vegetarisch"."""
+    corrected: set[str] = set()
+    kept = []
+    for question, answer in reversed(pairs):
+        parts = _PART.split(answer)  # the texts, and between them what separates them
+        texts = [_fold(part.strip()) for part in parts[::2]]
+        asked = None if question is None else _ASKS_COUNT.fullmatch(_fold(question.strip()))
+        if asked is not None and _COUNT.fullmatch(f"{texts[0]} {asked['whom']}"):  # "8" says enough there
+            texts[0] += f" {asked['whom']}"
+        whom = [None if (m := _COUNT.fullmatch(one)) is None else m["whom"] for one in texts]
+        is_about_all = question is None or asked is not None
+        gone = {n for n, one in enumerate(whom) if one in corrected and is_about_all}
+        if gone:
+            left = [part + "".join(parts[2 * n + 1 : 2 * n + 2]) for n, part in enumerate(parts[::2]) if n not in gone]
+            answer = "".join(left).strip(" ,;").removesuffix(" und")
+        if question is None:
+            corrected |= {
+                one
+                for one, text in zip(whom, texts, strict=True)
+                if one is not None and (len(texts) == 1 or _CORRECTS.search(text) is not None)
+            }
+        if answer:
+            kept.append((question, answer))
+    return kept[::-1]
+
+
 def _add_answers(
     sheet: _Sheet, conn: sqlite3.Connection, entry: Entry, waiting: Mapping[int, Sequence[Reply]], now: int
 ) -> None:
@@ -4199,7 +4241,7 @@ def _add_answers(
     again = {question for question, _ in new if question is not None}  # the later answer counts
     stored = keep.answers(conn, memory.SHARED)
     old = [(one.question, one.text) for n in numbers for one in stored.get(n, ()) if one.question not in again]
-    for question, text in (*old, *new):
+    for question, text in _newest_counts([*old, *new]):
         sheet.hide_days_of(text)
         asked = () if question is None else (QUESTION + ":", sheet.beside(numbers, question))
         sheet.add_known(*asked, ANSWER + ":", sheet.beside(numbers, text))

@@ -112,6 +112,14 @@ def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
     assert told(say.conn, open_plans(say.conn)[0]) == [("Wie viele kommen?", "8")]  # it was still noted
 
 
+def test_all_that_was_answered_is_stored(say: Chat, claude: Fake) -> None:
+    number = running(say.conn, questions=("Wie viele Kinder kommen?", "Wie viele Kinder essen kein Fleisch?"))
+    for text in ("a: 8", "b: 2 Kinder", ": 9 Kinder", ": sind jetzt 7 Kinder"):
+        say(f"antwort {number}{text if text[0] == ':' else f' {text}'}")
+    finish(say, claude, schritte=[])
+    assert [text for _, text in told(say.conn, number)] == ["8", "2 Kinder", "9 Kinder", "sind jetzt 7 Kinder"]
+
+
 def test_a_new_answer_to_the_same_question_takes_the_place(say: Chat, claude: Fake) -> None:
     started(say, claude)
     say("a: im Garten")

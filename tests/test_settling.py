@@ -158,7 +158,7 @@ def test_a_store_of_version_14_keeps_every_row_also_after_a_break(
             assert everything() == before
     # so nobody has begun, no week has left anything, and no reminder is private
     before |= {name: [(*row, 0) for row in before[name]] for name in ("reminder", "pending")}
-    assert everything() == before | {name: [] for name in (*NEW_TABLES, "week_later", "plan_note")}
+    assert everything() == before | {name: [] for name in (*NEW_TABLES, "week_later", "plan_note", "who_goes")}
 
 
 NEW_15 = store.MIGRATIONS[14]

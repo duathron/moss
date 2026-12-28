@@ -269,6 +269,10 @@ def _without(text: str, words: Iterable[str]) -> str:
     return " ".join(w for w in _WORD.findall(text) if key(w) not in gone)
 
 
+_FREE: Final = _set("frei termin termine")
+_CALLS: Final = re.compile(r"\b(?:anruf|anzuruf|telefonier|termin\w* (?:\w+ )?(?:mach|ausmach|vereinbar|hol|buch))")
+
+
 def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
     """What one sentence says is going on, by its words alone. `other`: the first name of the other parent, by `key`."""
     text = re.sub(r"\b(heute|gestern) morgen\b", r"\1 früh", _in_full(text), flags=re.IGNORECASE)
@@ -288,7 +292,7 @@ def _read(text: str, now: int, other: Sequence[str]) -> _Piece:
     form: Form | None = None
     is_loose, waits = False, False
     if _MOVES.fullmatch(said) or (when is not None and when.day is not None and not told and _is_later(left, keys)):
-        form, is_loose = "later", bool({*keys} & _set("ist sind wird"))
+        form, is_loose = "later", bool({*keys} & (_set("ist sind wird") | _FREE))
     elif found is not None and found[0].lower().startswith("auf ") and left and not doings and not has_verb:
         form, is_loose = "later", True  # "Einladungen auf 12.2."
     elif _NOT_TODAY.fullmatch(said):
@@ -1117,6 +1121,8 @@ class _Desk:
             return _Result(piece.text, lines=(OK_TEXT,))
         if thing.kind == "rhythm" and form in ("drop", "later", "give"):
             return self._ask_rhythm(piece, thing)
+        if form == "later" and (said := self._has_a_date(piece, thing)) is not None:
+            return said
         act = self._act(form, thing, piece)
         if act is None:
             return None
@@ -1131,6 +1137,22 @@ class _Desk:
         if thing.kind == "alarm" and form == "ordered" and is_sure:
             return self._bought(piece, thing, act.option)
         return _Result(piece.text, ask=self._choice([act.option], self._question(piece, thing, act.option, is_sure)))
+
+    def _has_a_date(self, piece: _Piece, thing: _Thing) -> _Result | None:
+        """ "Werkstatt hat erst am 7.4. um 8 was frei" beside "Werkstatt anrufen": that day is not for the call, which
+        is probably made. moss asks, and names the way to a reminder of the date."""
+        when = piece.when
+        if when is None or when.day is None or not {*_keys(piece.text)} & _FREE:
+            return None
+        if thing.kind not in ("step", "alarm") or _CALLS.search(" ".join(_keys(thing.text))) is None:
+            return None
+        early = time(9) if when.at is None else when.at.replace(hour=max(when.at.hour - 1, 0))
+        what = _upper(" ".join(w for w in matching.read(piece.rest, self.people).things if key(w) not in _FREE))
+        how = f"Erinnere mich am {chat_plans._typed_day(when.day, self.now)} um {early:%H:%M} Uhr an {what or 'Termin'}"
+        is_step = thing.kind == "step"
+        option = Option("done", step_id=thing.number) if is_step else Option("done", reminder_id=thing.number)
+        text = f"An den Termin erinnere ich dich, wenn du schreibst: {how}\nIst {thing.name} erledigt? {YES_NO}"
+        return _Result(piece.text, ask=self._choice([option], text))
 
     def _question(self, piece: _Piece, thing: _Thing, option: Option, is_sure: bool) -> str:
         name, form, is_step = thing.name, piece.form, thing.kind == "step"

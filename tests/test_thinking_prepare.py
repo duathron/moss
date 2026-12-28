@@ -78,6 +78,29 @@ def test_f40_title_day_steps_and_order_leave_and_nothing_else(conn: sqlite3.Conn
     )
 
 
+def test_a_draft_has_only_the_newest_number_of_guests(conn: sqlite3.Connection, fake: Fake) -> None:
+    number = active(conn, plan("Kindergeburtstag", questions=("Wie viele Kinder kommen?",)))
+    first, asked = "8 Kinder, bei uns daheim, 15 bis 18 Uhr", ("Wie viele Kinder kommen?", "8")
+    for waits, left in (
+        ([first, "Paul kommt doch nicht, sind jetzt 7 Kinder"],
+         ["bei uns daheim, 15 bis 18 Uhr", "UNBEKANNT_1 kommt doch nicht, sind jetzt 7 Kinder"]),
+        (["8 Kinder und 3 Erwachsene", "nur noch 7 Kinder"], ["3 Erwachsene", "nur noch 7 Kinder"]),
+        ([asked, "sind jetzt 7 Kinder"], ["sind jetzt 7 Kinder"]),
+        ([first], [first]),
+        # part of them, or somebody else
+        ([first, "2 Kinder sind Vegetarier"], [first, "2 Kinder sind Vegetarier"]),
+        ([first, "2 Kinder kommen später"], [first, "2 Kinder kommen später"]),
+        ([first, "noch 2 Kinder"], [first, "noch 2 Kinder"]),
+        ([first, "3 Erwachsene"], [first, "3 Erwachsene"]),
+        ([first, "2 Kinder, vegetarisch"], [first, "2 Kinder, vegetarisch"]),
+        ([asked, ("Wie viele Kinder essen kein Fleisch?", "2 Kinder")], ["8", "2 Kinder"]),
+    ):  # fmt: skip
+        fake.answers = [written()]
+        assert thinking.prepare(conn, DOOR, number, "Schreib", asked_by=M1, now=NOW, waiting={number: waits}).text
+        sent = fake.sent[-1].texts
+        assert [sent[n + 1] for n, one in enumerate(sent) if one == thinking.ANSWER + ":"] == left, waits
+
+
 @pytest.mark.parametrize(
     ("back", "cause"),
     [

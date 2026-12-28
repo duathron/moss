@@ -42,7 +42,7 @@ from moss import (
     settling,
     sundays,
 )
-from moss.brain import Reading
+from moss.brain import Proposal, Reading
 from moss.claude import Failed
 from moss.memory import Gathered
 
@@ -532,6 +532,9 @@ def test_a_private_reminder_is_nowhere_in_it_whenever_it_became_private(on: Desk
     go("das ist privat")
     reported = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC))
     assert "Paket" in reported and "Blumen" not in reported
+    with sqlite3.connect(on.path) as file:  # what is left of it goes after seven days, not after eight weeks
+        assert file.execute("SELECT count(*) FROM note WHERE reported_at IS NOT NULL").fetchone() == (1,)
+    file.close()
     assert not any("Blumen" in f"{note[2:]}" for note in on.notes()) and "Blumen" in on.notes(M2)[0][2]
     assert is_in("Paket")
     on.conn.execute("UPDATE reminder SET done_at = ?, outcome = 'sent' WHERE text = 'die Blumen'", (on.now,))
@@ -648,6 +651,13 @@ def test_what_only_hints_at_something_private_is_left_out(on: Desk) -> None:
     for word in ("Schreiner", "Töpfern", "Schwimmweste"):
         assert entry(f"Wo ist {word}?", "Nichts.") == LEFT_OUT, word
     assert "Klempner" in entry("Wo ist der Klempner?", "Nichts.")[2]
+    # what a message itself offers and what is private, before anything knows of it
+    for is_private in (False, True):
+        was = protocol.before(on.conn, M1, on.now)
+        confirm.offer(on.conn, M1, Proposal(at("02-10 09:00"), "Dudelsack"), on.now, private=is_private)
+        heard = protocol.Heard("Der Dudelsack", "Nichts.", "code", False, False, False, False)
+        protocol.note(on.conn, M1, on.now, was, heard)
+        assert (on.notes()[-1] == LEFT_OUT) is is_private
     # a message about health: the next one can be about the same without a word for it
     assert "Zwieback" in entry("Zwieback kaufen", "Nichts.")[2]
     entry("Mika hat Fieber, Zwieback kaufen", "Nichts.")

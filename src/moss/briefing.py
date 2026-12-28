@@ -361,7 +361,7 @@ def counted_text(n: int) -> str:
 def _only_counted(
     conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date
 ) -> tuple[list[Item], list[str], str]:
-    """The items that are named, a line for each plan that is today or tomorrow, and the line for all other steps."""
+    """The items that are named, a line for each plan that is "soon", and the line for all other steps."""
     steps: dict[int, list[Item]] = {}
     plans = _plans(conn, member_id, [item for item in items if item.block == "soon"])
     for item in items:
@@ -374,7 +374,8 @@ def _only_counted(
             found.append((at[1].target_on, number, at[1].target_fixed, plans[some[0].number][1], len(some)))
     lines, told = [], 0
     for on, number, is_fixed, title, n in sorted(found)[:MOST_SOON]:
-        day = ("" if is_fixed else "etwa ") + ("heute" if on == today else "morgen")
+        day = {0: "heute", 1: "morgen"}.get((on - today).days, chat_plans.day_words(on, today))
+        day = day if is_fixed else f"etwa {day}"
         lines.append(SOON_TEXTS[n > 1].format(title=title, day=day, n=n, plan=number))
         told += n
     others = sum(item.block in ("counted", "soon") for item in items) - told

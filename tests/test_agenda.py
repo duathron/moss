@@ -994,7 +994,7 @@ MAY_IMPORT = {
     "typing",
 }
 MAY_IMPORT |= {"moss.keep", "moss.memory", "moss.scheduler", "moss.store"}
-MAY_USE = {"entries", "is_active_member", "is_open", "label"}  # of `memory`, besides its types
+MAY_USE = {"entries", "is_active_member", "is_open", "label", "last_day", "marker"}  # of `memory`, besides its types
 MAY_READ = {"waits", "stock_states", "done_on", "most_new"}  # of `keep`
 
 

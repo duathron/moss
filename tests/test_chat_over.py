@@ -190,7 +190,10 @@ def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_o
         step("Fotos bestellen", due_on=d("02-20")),
     )
     active(conn, plan("Fasching in der Kita", target_on=d("02-09"), steps=steps))
-    active(conn, plan("Umzug im Dorf", target_on=d("02-14"), steps=(step("Laterne holen", due_on=d("02-08")),)))
+    active(
+        conn,
+        plan("Umzug im Dorf", target_on=d("02-14"), steps=(step("Laterne holen", due_on=d("02-08"), owner="both"),)),
+    )
     assert "Bastelgeld" not in say(live, "Fasching ist erledigt", "02-08 12:00")  # the day is still ahead
     live.go("02-09 06:45", "02-10 06:45")
     for member in (M1, M2):
@@ -201,7 +204,9 @@ def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_o
     assert all(one.text in asked for one in steps) and "Laterne" not in asked
     assert not conn.execute("SELECT 1 FROM step WHERE status = 'done'").fetchall()
     live.go("02-11 06:45")
-    assert "Noch offen: " in live.sent[-1][2] and "Kuchen für Fasching backen" in live.sent[-1][2]  # asked only once
+    # asked only once: what a parent has taken stands there as ever, a suggestion for a day that is over does not
+    text = live.sent[-1][2]
+    assert "Noch offen: " in text and "Bastelgeld mitgeben" in text and "Kuchen für Fasching backen" not in text
 
 
 def test_a_plan_that_was_called_off_is_not_asked_about_and_the_named_sentence_works(live: Live) -> None:

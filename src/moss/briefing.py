@@ -62,6 +62,10 @@ FAILED_TEXT: Final = (
     "Ich konnte dein Briefing nicht zusammenstellen, ein Eintrag lässt sich nicht lesen. "
     "Erinnerungen mit Uhrzeit kommen weiter. Schau heute bitte selbst in den Kalender."
 )
+# that question shows more than these, so the line says which ones it counts
+COUNTED_TEXT: Final = (
+    "Von früher noch offen: {n}, von mir vorgeschlagen, von niemandem übernommen. Alle offenen zeigt: Was ist offen?"
+)
 USEFUL_TEXT: Final = "War letzte Woche etwas Nützliches von mir dabei? Antworte: nützlich oder nichts dabei."
 
 
@@ -344,6 +348,12 @@ def _morning_steps(rows: Sequence[tuple[str, _Row]], left: Mapping[str, int]) ->
     return lines
 
 
+def counted_text(items: Sequence[Item]) -> str:
+    """One line for the suggestions that nobody has taken and that were named on their day, or ""."""
+    n = sum(item.block == "counted" for item in items)
+    return COUNTED_TEXT.format(n="1 Schritt" if n == 1 else f"{n} Schritte") if n else ""
+
+
 def daily_text(
     conn: sqlite3.Connection,
     member_id: int,
@@ -358,15 +368,17 @@ def daily_text(
     beside: Beside = lambda found: "",
     usually: Usually = lambda item: "",
 ) -> str:
-    """The morning. The caller sends nothing if there is no item, no appointment and nothing in `unread` or `visits`.
+    """The morning. The caller sends nothing if there is no item but "counted" ones, no appointment and nothing in
+    `unread` or `visits`.
 
     `extra`: the new blocks (`more.daily`). The caller knows whether they are worth a message.
     `last`: a question that stands below everything else.
     What waits only since a day that moss has guessed is counted if the morning gets too long, and beyond `MOST` also
     what is due or overdue, down to `LEAST_OVER` of each.
     """
+    counted, items = counted_text(items), [item for item in items if item.block != "counted"]
     if (unread or visits or extra or last) and not items and not appointments:
-        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, visits, last)))
+        return "Guten Morgen. " + "\n".join(filter(None, (*extra, unread, counted, visits, last)))
     plans = _plans(conn, member_id, items)
     steps: list[tuple[str, Item, _Row]] = []
     for item in items:
@@ -386,7 +398,7 @@ def daily_text(
         elif item.block == "stock":
             end = "" if item.ordered is not None else "."  # a command can be copied as it stands
             others.append(f"Vorrat: {_stock_line(item, today)}{usually(item)}{end}")
-    others += [*extra, *filter(None, (unread,))]
+    others += [*extra, *filter(None, (unread, counted))]
 
     left = Counter[str]()
 
@@ -848,6 +860,7 @@ def weekly_text(
     def of(block: str) -> list[Item]:
         return [item for item in items if item.block == block]
 
+    counted, items = counted_text(items), [item for item in items if item.block != "counted"]
     plans = _plans(conn, member_id, items)
 
     def row(item: Item, when: str, whose: str) -> _Row:
@@ -871,6 +884,7 @@ def weekly_text(
     due = [
         _Block("Überfällig:", tuple(late), "Was ist überfällig?"),
         _Block("Noch offen:", tuple(still), "Was ist offen?"),
+        _Block("", (_Row(counted, is_kept=True),) if counted else ()),
         _Block("Diese Woche:", week, f"Was steht {'nächste' if is_sunday else 'diese'} Woche an?", is_by_day=True),
         _Block("Wer übernimmt das?", tuple(unowned), "Was ist offen?"),
         monday,

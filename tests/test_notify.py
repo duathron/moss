@@ -18,12 +18,27 @@ from confirm_world import M1, M2, World, put_row
 from memory_world import person, plan, rhythm, step
 from test_agenda import MINE, add, at, d, idea, propose, todo
 
-from moss import agenda, app, briefing, chat, checkups, confirm, lookahead, memory, notify, scheduler, state, thinking
+from moss import (
+    agenda,
+    app,
+    briefing,
+    chat,
+    chat_plans,
+    checkups,
+    confirm,
+    keep,
+    lookahead,
+    memory,
+    notify,
+    scheduler,
+    state,
+    thinking,
+)
 from moss.auth import Member
 from moss.channel import Inbound, Outbound, Sender
 from moss.cli_text import NOT_OPEN_TEXT, USEFUL_THANKS_TEXT
 from moss.lookahead import Thinking
-from moss.memory import Word
+from moss.memory import Plan, Step, Word
 from moss.notify import Round
 from moss.scheduler import briefing_due
 from moss.store import open_store
@@ -1051,3 +1066,145 @@ def test_o6_the_parts_that_send_know_nothing_of_the_door_to_claude(module: Any) 
         )
     }
     assert not names & {"ask", "outgoing", "claude", "Door", "privacy"}
+
+
+# ---- suggestions that nobody has taken (part W9-14a) -------------------------------------------------------------
+
+
+def suggested(live: Live, title: str, *steps: Step, by: int = M1, target: str = "02-20", **more: Any) -> list[int]:
+    """A plan as Claude makes it, with the numbers of its steps."""
+    content = plan(title, occasion="Feier", target_on=d(target), steps=steps)
+    found = memory.entry(live.w.conn, by, add(live.w, content, by=by, yes_by=by, **more))
+    assert found is not None and isinstance(found.content, Plan)
+    return [one.id or 0 for one in found.content.steps]
+
+
+def morning(live: Live, day: str, member: int) -> str:
+    """What the briefing of this morning says, or nothing."""
+    return "\n".join(text for who, when, text in live.sent if (who, when) == (member, f"{day} 06:45"))
+
+
+def says(live: Live, member: int, text: str, when: str) -> str:
+    return "\n".join(one.text for one in chat.respond(live.w.conn, member, Inbound(Sender("cli", "x"), text), at(when)))
+
+
+def counted(text: str) -> int:
+    found = re.findall(r"Von früher noch offen: (\d+) Schritte?, von mir vorgeschlagen, von niemandem", text)
+    assert len(found) <= 1
+    return int(found[0]) if found else 0
+
+
+def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: Live) -> None:
+    """The number is the one of the steps that the named question shows as free, without those with another reason to
+    stand there: taken, a deadline, not a suggestion."""
+    guessed = suggested(
+        live,
+        "Kinderfest",
+        step("Gäste einladen", due_on=d("02-02")),
+        step("Kuchen backen", due_on=d("02-02"), **MINE),
+        step("Raum bezahlen", due_on=d("02-02"), due_fixed=True),
+        step("Spiele planen", due_on=d("02-03")),
+        step("Tische leihen", due_on=d("02-02"), owner="both"),
+    )
+    [secret] = suggested(live, "Überraschung", step("Musik aussuchen", due_on=d("02-02")), private=True)
+    live.through("02-02 06:00", "02-05 22:45")
+    assert [day for day in ("02-02", "02-03", "02-04", "02-05") if "Gäste einladen" in morning(live, day, M2)] == [
+        "02-02"
+    ]
+    for member, seen in ((M1, 1), (M2, 0)):
+        assert [counted(morning(live, day, member)) for day in ("02-02", "02-03", "02-04", "02-05")] == [
+            0,
+            1 + seen,
+            2 + seen,
+            2 + seen,
+        ]
+        last = morning(live, "02-05", member)
+        assert "Raum bezahlen" in last and "Tische leihen" in last  # as before: three more mornings
+        assert ("Kuchen backen" in last) is (member == M1)
+        asked = [text for who, _, text in live.sent if who == member and text.startswith(FOLLOWUP)]
+        assert [("Gäste einladen" in text, "Spiele planen" in text) for text in asked] == [(True, False), (False, True)]
+        shown = says(live, member, "Was ist offen?", "02-05 23:00").splitlines()
+        free = [line for line in shown if " offen seit " in line and "niemand hat es übernommen" in line]
+        assert len([line for line in free if "Raum bezahlen" not in line]) == 2 + seen
+    heard = [text for who, _, text in live.sent if who == M2]
+    assert not any("Musik" in text or "Überraschung" in text or f" {secret} " in text for text in heard)
+    # a parent who deals with it finds it again by name
+    says(live, M2, f"ich {guessed[3]}", "02-05 23:01")
+    says(live, M2, f"verschiebe {guessed[0]} auf Sonntag", "02-05 23:02")
+    live.go("02-06 06:45", "02-07 06:45")
+    taken = morning(live, "02-06", M2)
+    assert "Spiele planen" in taken and counted(taken) == 0
+    for member, seen in ((M1, 1), (M2, 0)):
+        text = morning(live, "02-07", member)
+        assert "Gäste einladen" in text and counted(text) == seen
+
+
+def test_14a_the_number_alone_sends_no_morning_and_ends_with_the_plan(live: Live) -> None:
+    suggested(
+        live, "Kinderfest", step("Gäste einladen", due_on=d("02-02")), step("Spiele planen", due_on=d("02-02")),
+        target="02-05",
+    )  # fmt: skip
+    live.go("02-02 06:45", "02-03 06:45")
+    assert live.to(M1, DAY) == live.to(M2, DAY) == ["02-02 06:45"]
+    todo(live.w, "Kerzen", "02-04", **MINE)
+    live.go("02-04 06:45", "02-05 06:45", "02-06 06:45", "02-07 06:45")
+    assert [counted(morning(live, day, M1)) for day in ("02-04", "02-05", "02-06", "02-07")] == [2, 2, 0, 0]
+    assert "„Kinderfest“ war gestern" in morning(live, "02-06", M1) and "Gäste" in morning(live, "02-06", M2)
+    assert "Kerzen" in morning(live, "02-07", M1) and live.to(M2, DAY) == [
+        "02-02 06:45", "02-04 06:45", "02-06 06:45",
+    ]  # fmt: skip
+
+
+def test_14a_a_late_yes_is_named_in_the_first_morning_that_knows_of_it(live: Live) -> None:
+    suggested(live, "Kinderfest", step("Gäste einladen", due_on=d("02-01")), yes=at("02-03 12:00"))
+    live.go("02-03 18:00", "02-04 06:45", "02-05 06:45")
+    for member in (M1, M2):
+        assert "Gäste einladen" in morning(live, "02-04", member) and not morning(live, "02-05", member)
+        # the event is far away: the parent who did not say yes hears of it in the morning, as before
+        assert live.to(member, FOLLOWUP) == (["02-03 18:00"] if member == M1 else [])
+
+
+def test_14a_the_week_names_those_of_the_day_and_counts_the_older_ones(live: Live) -> None:
+    old, *_ = suggested(
+        live,
+        "Kinderfest",
+        step("Gäste einladen", due_on=d("02-02")),
+        step("Raum bezahlen", due_on=d("02-02"), due_fixed=True),
+        step("Spiele planen", due_on=d("02-07")),
+        step("Kuchen backen", due_on=d("02-03"), **MINE),
+        step("Deko kaufen", due_on=d("02-04")),
+    )
+    suggested(live, "Überraschung", step("Musik aussuchen", due_on=d("02-03")), private=True)
+    suggested(live, "Fasching", step("Kostüme nähen", due_on=d("02-02")), target="02-06")  # over: asked about before
+    live.go("02-07 18:00")
+    for member, n in ((M1, 3), (M2, 2)):
+        [week] = [text for who, _, text in live.sent if who == member and text.startswith(WEEK)]
+        assert counted(week) == n and "Gäste" not in week and "Deko" not in week and "Kostüme" not in week
+        assert all(f"{word}“" in week for word in ("Raum bezahlen", "Spiele planen", "Kuchen backen"))
+        assert ("Musik" in week, f"ich {old}" in week) == (False, False)
+        assert says(live, member, "Was ist offen?", "02-07 18:30").count("niemand hat es übernommen") == n + 3
+
+
+def test_14a_what_a_parent_has_said_and_what_is_about_health_stays_by_name(live: Live) -> None:
+    """Through the chat, as a need, as an addition to a running plan and as an order that Claude did not see. The null
+    control is the same plan with a step of moss."""
+    conn = live.w.conn
+    names = ("Gäste einladen", "Tische leihen", "Deko")
+    [_, waits, fest] = suggested(live, "Kinderfest", *(step(one, due_on=d("02-19")) for one in names))
+    assert keep.set_wait(conn, M1, waits, d("02-08"), "die Kita", int(at("02-01 11:00").timestamp()))
+    number = memory.find_step(conn, M1, fest)
+    assert number is not None
+    need, now = "karten fürs planetarium am 19.2. besorgen", int(at("02-01 12:00").timestamp())
+    said = [chat_plans.small_plan(conn, M1, need, now, message=need, is_wish=True) or ""]  # after Claude has read it
+    said.append(says(live, M1, f"dazu {number[0].id}: Luftballons kaufen", "02-01 12:01"))
+    said.append(says(live, M1, "plane Flohmarkt vom 8.2. bis 10.2.: Kisten packen, Preise kleben", "02-01 12:02"))
+    for reply in said:
+        offered = re.search(r"ja (\d+)", reply)
+        assert offered is not None, reply
+        says(live, M1, f"ja {offered[1]}", "02-01 12:03")
+    add(live.w, plan("U7", kind="checkup", occasion="U7", steps=(step("Termin machen", due_on=d("02-08")),)))
+    conn.execute("UPDATE step SET due_on = '2027-02-08' WHERE due_fixed = 0 AND text NOT LIKE 'Gäste%'")
+    live.go("02-08 06:45", "02-09 06:45", "02-10 06:45")
+    text, own = morning(live, "02-10", M1), ("planetarium besorgen", "Luftballons kaufen", "Preise kleben")
+    assert all(f"{one}“" in text for one in (*own, "Tische leihen", "Termin machen")), text
+    assert "Deko" in morning(live, "02-08", M1) and "Deko" not in text and counted(text) == 1

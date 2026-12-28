@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, World
 from llm_world import ScriptedClaude, make_engine
-from memory_world import person, rhythm, stock
+from memory_world import person, plan, rhythm, step, stock
 from test_agenda import MINE, add, at, d, todo
 from test_keep import rows, v12_store
 from test_notify import DAY, OFF, Live
@@ -24,6 +24,7 @@ from moss import (
     auth,
     backup,
     brain,
+    briefing,
     chat,
     chat_plans,
     cli_text,
@@ -320,10 +321,13 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     assert [text for _, _, text in home.sent if "Claude" in text] == []  # there is no access
     home.say("Hilfe", "02-02 12:00")
     home.sent.clear()
+    add(home.w, plan("Kinderfest", target_on=d("02-28"), steps=(step("Gäste einladen", due_on=d("02-03")),)))
     home.through("02-02 12:15", "02-16 12:00")
-    assert home.to(M2, DAY) == ["02-08 06:45", "02-15 06:45"]  # only whether the week was useful
+    # the step on its day, and then only whether the week was useful
+    assert home.to(M2, DAY) == ["02-03 06:45", "02-08 06:45", "02-15 06:45"]
     assert home.to(M1, DAY) == [f"{d('02-02') + timedelta(days=n):%m-%d} 06:45" for n in range(1, 14)]
-    assert settling.NOTHING_DUE_TEXT in [text for who, _, text in home.sent if who == M1]
+    count = briefing.COUNTED_TEXT.format(n="1 Schritt")
+    assert f"{settling.NOTHING_DUE_TEXT}\n{count}" in [text for who, _, text in home.sent if who == M1]
     home.w.close()
 
 

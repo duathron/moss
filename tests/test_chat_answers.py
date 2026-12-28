@@ -235,6 +235,15 @@ def test_a_private_plan_with_answers_shows_only_to_its_owner(say: Chat) -> None:
     assert known in say(KNOWN)
     assert say(f"zeig {number}", me=M2) == say("zeig 999", me=M2).replace("999", str(number))
     assert "Antworten:" not in say(KNOWN, me=M2) and "gesagt" not in say(asked, me=M2)
+    # a plan for both is written anew: what was answered to other plans stays there, and stays with whom it was
+    his = running(say.conn, "Angelfest", ("Wer kommt mit?", "Onkel Theo"), private=True, by=M2)
+    beside = running(say.conn, "Fasching", (None, "mit dem Bus"))
+    shared = add(say.conn, plan("Zoo"))
+    changed = memory.propose_change(say.conn, M1, shared, plan("Zoo", note="mit Picknick"), health=False, now=NOW + 60)
+    assert changed not in (None, shared)
+    assert told(say.conn, number) == [("Wo feiert ihr?", HALL)]
+    assert told(say.conn, his, M2) == [("Wer kommt mit?", "Onkel Theo")]
+    assert [set(keep.answers(say.conn, who)) for who in (M1, M2, SHARED)] == [{number, beside}, {his, beside}, {beside}]
 
 
 def test_a_question_about_a_thing_finds_the_answer(say: Chat) -> None:

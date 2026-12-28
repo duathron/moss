@@ -113,6 +113,12 @@ def entry(conn: Any, kind: Any) -> int:
 @pytest.mark.parametrize("way", WAYS)
 def test_zurueck_brings_back_everything_as_it_was(t: Talk, way: str) -> None:
     steps = a_plan(t)
+    # offers of other steps stay, whatever happens to the first
+    t.conn.execute(
+        "INSERT INTO absence (id, member_id, first_on, last_on) VALUES (900, ?, '2027-01-14', '2027-01-31')", (M1,)
+    )
+    for number, to in ((steps[1], M2), (steps[2], M1)):
+        t.conn.execute("INSERT INTO step_offer VALUES (?, ?, 900)", (number, to))
     active(t.conn, stock())
     active(t.conn, rhythm())
     t.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'familie', NULL, 5)")
@@ -157,6 +163,32 @@ def test_what_the_other_one_changed_since_stays(t: Talk) -> None:
     before = without_undo(t)
     assert t.say("zurück") == f"{first} „Buffet planen“ hat sich inzwischen geändert, ich lasse es so."
     assert without_undo(t) == before
+    # the same for a stock, a routine and a date; of the second one of each nobody has said anything since
+    food, flour = active(t.conn, stock()), active(t.conn, stock("Mehl"))
+    bin_, bed = active(t.conn, rhythm()), active(t.conn, rhythm("Betten"))
+    t.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'familie', NULL, 5)")
+    for title in ("Zoo", "Zirkus"):
+        t.conn.execute("INSERT INTO appointment VALUES (1, '2027-01-22', NULL, '15:30', ?)", (title,))
+    c, day = t.conn, date(2027, 1, 22)
+    for one, two, change in (
+        (food, flour, lambda who, n, later: keep.set_stock(c, who, n, 3 if later else 1, NOW + t.now)),
+        (bin_, bed, lambda who, n, later: keep.set_done_on(c, who, n, date(2027, 1, 20 + later), NOW + t.now)),
+        (
+            "Zoo",
+            "Zirkus",
+            lambda who, n, later: keep.say_date(c, who, n, day, NOW + t.now, new_on=date(2027, 1, 23 + later)),
+        ),
+    ):
+        for me, other in ((M1, M2), (M2, M1)):
+            t.now += 1
+            with memory.one_operation(c, me):
+                assert change(me, one, False) and change(me, two, False), one
+            t.now += 1
+            assert change(other, one, True), one
+            before = without_undo(t)
+            assert sorted(b.outcome for b in keep.take_back(c, me, NOW + t.now)) == ["back", "changed"], one
+            left = without_undo(t)
+            assert left != before and set(left) <= set(before), one  # only the second is as it was
 
 
 def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t: Talk) -> None:
@@ -227,6 +259,18 @@ def test_what_is_open_again_is_not_asked_at_once_and_a_copy_that_was_sent_stays(
     before = rows(live.w.conn, "reminder")
     assert [one.outcome for one in keep.take_back(live.w.conn, M1, at + 660)] == ["gone"]
     assert rows(live.w.conn, "reminder") == before and len(before) == 3
+    # nor one for the other parent that is out, or just going out, while another one for them waits
+    c = live.w.conn
+    goes_out = "UPDATE reminder SET claimed_at = 5, done_at = ?1, outcome = iif(?1, 'sent', NULL) WHERE text = 'Eier'"
+    for sent_at in (None, 5):
+        with memory.one_operation(c, M1):
+            assert keep.remind_other(c, M1, "Eier", at + 90000, at + 700)
+        c.execute(goes_out, (sent_at,))
+        c.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (?, 'Mehl', ?)", (M2, at + 90000))
+        kept = rows(c, "reminder")
+        assert [one.outcome for one in keep.take_back(c, M1, at + 710)] == ["maybe"]
+        assert rows(c, "reminder") == kept, sent_at
+    c.execute("DELETE FROM reminder WHERE member_id = ?", (M2,))
     live.sent.clear()
     live.go("01-15 09:35")  # only now, before the gap after the question about the copy hides it
     assert "Milch" not in str(live.sent)
@@ -241,6 +285,20 @@ def test_an_answer_to_a_plan_that_is_younger_goes_first(t: Talk) -> None:
     assert steps_of(t.conn, 1)[0].status == "done"
 
 
+def test_after_a_journey_nothing_older_comes_back(t: Talk) -> None:
+    first, second, _ = a_plan(t)
+    for me, number, day in ((M1, first, "02-01"), (M2, second, "02-08")):
+        t.say(f"erledigt {number}", member=me)
+        t.now += 1
+        journey = memory.Journey(date.fromisoformat(f"2027-{day}"), date(2027, 2, 12), (), ())
+        with memory.one_operation(t.conn, me):
+            assert confirm.gather(t.conn, me, memory.Gathered("away", journey), NOW + t.now)
+        with memory.one_operation(t.conn, me):
+            assert confirm.answer(t.conn, me, "ja bitte", NOW + t.now).outcome == "carried_out"
+        assert keep.take_back(t.conn, me, NOW + t.now) == ()
+    assert [one.status for one in steps_of(t.conn, 1)] == ["done", "done", "open"]
+
+
 def test_the_other_parent_reads_that_it_is_open_again_only_if_they_read_it_was_done(t: Talk) -> None:
     first, second, _ = a_plan(t)
     for number, is_read in ((first, False), (second, True)):
@@ -252,6 +310,11 @@ def test_the_other_parent_reads_that_it_is_open_again_only_if_they_read_it_was_d
             keep.reports_told(t.conn, M2, [number])
         t.say("zurück")
         assert [one.what for one in keep.reports(t.conn, M2)] == (["reopened"] if is_read else [])
+    assert keep.reopen(t.conn, M2, second, NOW + t.now).outcome == "refused"  # it is open
+    assert keep.report(t.conn, M1, second, "moved", NOW + t.now) and keep.report(t.conn, M2, second, "moved", NOW)
+    assert [one.what for one in keep.reports(t.conn, M2)] == ["moved"]  # the newer one counts
+    keep.reports_told(t.conn, M1, [second])
+    assert [len(keep.reports(t.conn, who)) for who in (M1, M2)] == [0, 1]  # only what this one has read
 
 
 def test_who_did_it_is_gone_after_a_day_and_after_a_week(world: World) -> None:
@@ -312,6 +375,18 @@ def test_what_does_not_name_one_of_them_clearly_is_asked_again(t: Talk) -> None:
         assert t.say(text) == said and dump(t.conn) == before
     t.say("alle")
     assert [one.status for one in steps_of(t.conn, 1)] == ["done", "dropped", "dropped"]
+
+
+def test_to_wait_moves_no_day_and_the_choice_of_the_other_one_stands(t: Talk) -> None:
+    steps, until = a_plan(t), date(2027, 1, 20)
+    for me, number in ((M1, steps[0]), (M2, steps[1])):
+        ask(t, *(Option("wait", step_id=n, due_on=until) for n in (number, steps[2])), member=me)
+    before = steps_of(t.conn, 1)
+    t.say("1")
+    assert confirm.choice(t.conn, M1, NOW + t.now) is None is not confirm.choice(t.conn, M2, NOW + t.now)
+    t.say("1", member=M2)
+    assert steps_of(t.conn, 1) == before  # the same days, and none is fixed
+    assert {n: one.until for n, one in keep.waits(t.conn, M1).items()} == dict.fromkeys(steps[:2], until)
 
 
 def test_only_ja_forgets_in_a_choice_of_one(t: Talk) -> None:
@@ -386,6 +461,21 @@ def test_ok_after_something_moss_sent_by_itself_is_asked_about(t: Talk, what: st
     assert t.say("ok") == cli_text.UNSURE_ALARM_TEXT.format(text="den Zahnarzt")
     assert dump(t.conn) == before
     assert t.say("ja").startswith("Gespeichert: ")
+
+
+def test_a_reminder_takes_the_question_of_its_parent_away_and_no_other(t: Talk) -> None:
+    numbers = {M1: active(t.conn, stock()), M2: active(t.conn, stock("Mehl"))}
+    put_row(t.conn, 1, NOW + 9000, member=M2, text="Müll")  # the first row is not the one that rings
+    for me, other in ((M1, M2), (M2, M1)):
+        t.now += 1
+        for who, number in numbers.items():
+            assert confirm.ask(t.conn, who, "forget", NOW + t.now, entry_id=number)
+        t.conn.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (?, 'Milch', ?)", (me, NOW + t.now + 1))
+        t.now += 1
+        scheduler.tick(t.conn, NOW + t.now, "cli", None, lambda msg: None)
+        assert confirm.answer(t.conn, me, "ja", NOW + t.now).outcome == "none"
+        assert memory.entry(t.conn, M1, numbers[me]) is not None
+        assert confirm.answer(t.conn, other, "nein", NOW + t.now).outcome != "none"
 
 
 def test_a_late_ok_settles_nothing_else_but_what_came_since(t: Talk) -> None:

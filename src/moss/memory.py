@@ -2100,6 +2100,12 @@ def own_reminders(conn: sqlite3.Connection, member_id: int) -> tuple[OwnReminder
     return tuple(OwnReminder(n, text, due_at, bool(done), by, bool(own)) for n, text, due_at, done, by, own in rows)
 
 
+def private_reminders(conn: sqlite3.Connection, member_id: int) -> set[str]:
+    """The texts of those that this parent reads or has made, for the other one too, and that somebody wants to keep."""
+    made = conn.execute("SELECT text FROM reminder WHERE from_member = ? AND private = 1", (member_id,))
+    return {text for (text,) in made} | {one.text for one in own_reminders(conn, member_id) if one.private}
+
+
 # ---- what moss sent on its own, and its markers ------------------------------------------------------------------
 
 

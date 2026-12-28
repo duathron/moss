@@ -1824,11 +1824,15 @@ def _have(desk: _Desk, text: str) -> _Short | None:
     last = receipt.last_text(desk.conn, desk.me, desk.now)
     if last is None or not last.is_alarm:
         return None
-    rang = [one for one in _waiting(desk, last) if one.kind == "alarm"]
-    it = [one for one in rang if one.number == last.number]
-    if not it or any(one.due_at == it[0].due_at for one in rang if one != it[0]):
+    if [one.number for one in _came_with(desk, last)] != [last.number]:
         return None  # settled already, or two of them came at once
     return _Short("done")
+
+
+def _came_with(desk: _Desk, last: receipt.LastText) -> list[_Thing]:
+    """The reminder of the last message and those that arrived together with it."""
+    numbers = receipt.came_with(desk.conn, desk.me, last.number, desk.now)
+    return [one for one in _waiting(desk, last) if one.kind == "alarm" and one.number in numbers]
 
 
 _NAMES: Final = {"daily": "step", "weekly": "step", "followup": "step", "rhythm": "rhythm"}
@@ -1837,12 +1841,10 @@ _NAMES: Final = {"daily": "step", "weekly": "step", "followup": "step", "rhythm"
 def _which_have(desk: _Desk) -> str:
     """ "hab ich" that `_have` has left: moss asks about what its last message has named, and guesses nothing else."""
     last = receipt.last_text(desk.conn, desk.me, desk.now)
-    waiting = _waiting(desk, last)
     if last is not None and last.is_alarm:
-        rang = {one.due_at for one in waiting if one.kind == "alarm" and one.number == last.number}
-        named = [one for one in waiting if one.kind == "alarm" and one.due_at in rang]
+        named = _came_with(desk, last)
     else:
-        named = [one for one in waiting if last is not None and one.kind == _NAMES.get(last.kind)]
+        named = [one for one in _waiting(desk, last) if last is not None and one.kind == _NAMES.get(last.kind)]
     asked = _say(desk, _of(desk, _Piece("", "", "done"), named)) if named else None
     return asked or NOT_SURE_TEXT
 

@@ -25,9 +25,10 @@ ANSWER_UNTIL: Final = time(18, 0)  # and until then on the day after it, for one
 # Every sent reminder of the member that still waits for an answer, the one asked last first: the reminder itself
 # or, once it was nudged, its nudge.
 _WAITING: Final = (
-    "SELECT r.id, r.text FROM reminder r "  # noqa: S608 - only constants are formatted in
+    "SELECT r.id, r.text, COALESCE((SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), r.done_at) AS asked_at "  # noqa: S608
+    "FROM reminder r "
     f"WHERE r.member_id = :member AND r.outcome = 'sent' AND r.done_at >= :since AND {UNRECEIPTED} "
-    "ORDER BY COALESCE((SELECT n.at FROM nudge n WHERE n.reminder_id = r.id), r.done_at) DESC, r.id DESC"
+    "ORDER BY asked_at DESC, r.id DESC"
 )
 # The one that the answer names, also if it has not gone out yet.
 _NAMED: Final = (
@@ -203,7 +204,16 @@ class Settled:
 
 def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[tuple[int, str], ...]:
     """Number and text of the sent reminders without a receipt, the one asked last first."""
-    return tuple(conn.execute(_WAITING, {"member": member_id, "since": _oldest(now)}).fetchall())
+    rows = conn.execute(_WAITING, {"member": member_id, "since": _oldest(now)}).fetchall()
+    return tuple((number, text) for number, text, _ in rows)
+
+
+def came_with(conn: sqlite3.Connection, member_id: int, number: int | None, now: int) -> frozenset[int]:
+    """This waiting reminder and those that arrived together with it: `scheduler.tick` notes one and the same time for
+    all that it sends in a round. Empty if this one does not wait any more."""
+    rows = conn.execute(_WAITING, {"member": member_id, "since": _oldest(now)}).fetchall()
+    asked_at = {one: at for one, _, at in rows}
+    return frozenset(one for one, at in asked_at.items() if at == asked_at.get(number))
 
 
 class _NotPossible(Exception):

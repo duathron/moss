@@ -128,6 +128,8 @@ def test_the_sentences_and_what_looks_like_them(live: Live) -> None:
     assert which.startswith("Welcher Termin: „Turnen Mika“, „Turnen Ben“?")
     for cannot in ("ok ich nehm ben ab halb 11", "bringen und holen mach ich die drei tage allein"):
         assert say(w, cannot) == CANNOT_TEXT
+    for day in ("21.01.", "22.01."):  # health: moss names nothing of it
+        assert "Zahnarzt" not in say(w, f"Zahnarzt Mika am {day} mach ich"), day
     assert entered(w) == kept
     say(w, which.split("Beispiel: ")[1])  # the example can be sent as it stands
     say(w, "ja")
@@ -335,10 +337,18 @@ def test_an_offered_sentence_with_a_day_that_no_longer_holds_changes_nothing(liv
         assert "Der nächste Termin ist am Mo 01.02. Es hat sich nichts geändert." in reply, text
     [one] = memory.entry(w.conn, M1, number).content.steps
     assert (one.due_on, one.member_id) == (d("01-22"), M1) and entered(w) == kept
-    # a step with exactly these words is meant, on any day that is not the one of the appointment
+    # a reminder or a step with exactly these words is meant, on any day that is not the one of the appointment
+    text = "Elternabend Kita am 26.01. mach ich"
+    remind = "INSERT INTO reminder (id, member_id, text, due_at) VALUES (77, ?, 'Elternabend Kita', ?)"
+    w.conn.execute(remind, (M2, int(at("01-22 18:00").timestamp())))
+    assert "nicht im Kalender" in say(w, text, when=at("01-16 08:00"))  # his is nothing to her
+    assert "Ich erinnere dich am Di 26.01." in say(w, text, member=M2, when=at("01-16 08:00"))
     steps = (step("Elternabend Kita", due_on=d("01-22"), **MINE),)
     number = add(w, plan("Turnfest", target_on=d("02-20"), steps=steps), yes=at("01-15 08:00"))
-    say(w, "Elternabend Kita am 26.01. mach ich", when=at("01-16 08:00"))
+    assert "Der nächste Termin ist am Mo 01.02." in say(w, no, member=M2, when=at("01-16 08:00"))  # not with "nicht"
+    [one] = memory.entry(w.conn, M1, number).content.steps
+    assert (one.due_on, one.member_id) == (d("01-22"), M1)
+    say(w, text, when=at("01-16 08:00"))
     assert memory.entry(w.conn, M1, number).content.steps[0].due_on == d("01-26")
 
 

@@ -423,8 +423,9 @@ def claim_offered(
     who, is_not, day, dates, found = read
     if found is None:
         words = chat_plans._words(chat_plans._one_form(dates[0].title))
-        if any(chat_plans._words(chat_plans._one_form(one)) == words for one in _open_steps(conn, member_id)):
-            return None  # a step with exactly these words may be done on any day
+        texts = [] if is_not else _open_texts(conn, member_id)
+        if any(chat_plans._words(chat_plans._one_form(one)) == words for one in texts):
+            return None  # a step or a reminder with exactly these words may be taken on any day
         now_on = tuple(replace(one, day=_now_on(conn, member_id, one)) for one in dates)
         return chat_dates._not_there([_Thing(dates[0].title, now_on)], (day,), now)
     if not is_not:
@@ -585,9 +586,11 @@ _AROUND: Final = chat_plans._set(
 )
 
 
-def _open_steps(conn: sqlite3.Connection, member_id: int) -> list[str]:
+def _open_texts(conn: sqlite3.Connection, member_id: int) -> list[str]:
+    """The open steps this parent reads and their own open reminders."""
     plans = (entry.content for entry in memory.entries(conn, member_id, "plan", "active"))
-    return [s.text for plan in plans if isinstance(plan, memory.Plan) for s in plan.steps if s.status == "open"]
+    steps = [s.text for plan in plans if isinstance(plan, memory.Plan) for s in plan.steps if s.status == "open"]
+    return steps + [one.text for one in memory.own_reminders(conn, member_id) if not one.done]
 
 
 def cannot(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str | None:
@@ -609,9 +612,7 @@ def cannot(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str
         return None
     if does & _TAKES and not nouns:
         return CANNOT_TEXT
-    texts = _open_steps(conn, member_id)
-    texts += [one.text for one in memory.own_reminders(conn, member_id) if not one.done]
-    for there in ({*chat_plans._words(one)} for one in texts):
+    for there in ({*chat_plans._words(one)} for one in _open_texts(conn, member_id)):
         if any("hol" in word or "bring" in word for word in there) and (not children or children & there):
             return None
     return CANNOT_TEXT

@@ -652,6 +652,17 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
         "INSERT INTO gathered SELECT * FROM gathered_before",
         "DROP TABLE gathered_before",
     ),
+    (  # part W10-1: the order of a parent that waits until moss knows who the parents are. Only for its writer
+        # `way`: as the command `plane` or `plane das`, as a sentence, or `again` with the number of a plan
+        """CREATE TABLE waiting_order (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  way TEXT NOT NULL CHECK (way IN ('plane', 'letter', 'sentence', 'again')),
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 100000),
+  private INTEGER NOT NULL CHECK (private IN (0, 1)),
+  at INTEGER NOT NULL CHECK (at BETWEEN 0 AND 253402300799),
+  is_reminded INTEGER NOT NULL DEFAULT 0 CHECK (is_reminded IN (0, 1))
+) STRICT""",
+    ),
 )
 
 

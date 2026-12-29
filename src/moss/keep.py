@@ -382,6 +382,44 @@ def told(conn: sqlite3.Connection, member_id: int, numbers: Iterable[int], day: 
                 conn.execute("INSERT OR IGNORE INTO thought_told VALUES (?, ?, ?)", (number, member_id, _iso(day)))
 
 
+# ---- an order that waits for the names of the parents ------------------------------------------------------------
+
+Way = Literal["plane", "letter", "sentence", "again"]
+
+
+@dataclass(frozen=True, repr=False)
+class Order:
+    """`text`: as it was typed; for `again` the number of the plan. `is_reminded`: moss has said that it waits."""
+
+    way: Way
+    text: str
+    private: bool
+    at: int
+    is_reminded: bool = False
+
+
+def let_order_wait(conn: sqlite3.Connection, member_id: int, order: Order) -> None:
+    """The last one counts."""
+    with memory._transaction(conn):
+        drop_order(conn, member_id)
+        conn.execute(
+            "INSERT INTO waiting_order VALUES (?, ?, ?, ?, ?, ?)",
+            (member_id, order.way, order.text, order.private, order.at, order.is_reminded),
+        )
+
+
+def waiting_order(conn: sqlite3.Connection, member_id: int) -> Order | None:
+    row = conn.execute(
+        "SELECT way, text, private, at, is_reminded FROM waiting_order WHERE member_id = ?", (member_id,)
+    ).fetchone()
+    return None if row is None else Order(row[0], row[1], bool(row[2]), row[3], bool(row[4]))
+
+
+def drop_order(conn: sqlite3.Connection, member_id: int) -> None:
+    if conn.execute("DELETE FROM waiting_order WHERE member_id = ?", (member_id,)).rowcount:
+        _mark_scrub(conn)
+
+
 # ---- what a week has left for the morning after it ---------------------------------------------------------------
 
 

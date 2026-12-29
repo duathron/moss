@@ -21,7 +21,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from moss import (
     brain,
@@ -749,6 +749,43 @@ def ask_beside(conn: sqlite3.Connection, member_id: int, number: int, now: int) 
         return None
     memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
     return _question_text(conn, member_id, entry, now) + cli_text.RIGHT_TEXT
+
+
+def missing_parent(conn: sqlite3.Connection, member_id: int) -> Literal["self", "partner"] | None:
+    """Which question about the parents has no answer yet, so that a present for one of them could be missed. None: two
+    are known, or this one and that there is no other."""
+    parents = [
+        entry.id
+        for entry in memory.entries(conn, member_id, "fact", "active")
+        if isinstance(entry.content, Fact) and entry.content.role == "parent"
+    ]
+    if len(parents) > 1:
+        return None
+    if not parents or store.member_of(conn, parents[0]) != member_id:
+        return "self"
+    return None if _state(conn, member_id, ("partner", None)).closed == "none" else "partner"
+
+
+def ask_for_a_parent(conn: sqlite3.Connection, member_id: int, topic: Topic, now: int) -> str:
+    """Put this one question, outside of a round. If a proposal waits that would answer it, moss asks about that one."""
+    waiting = _answers(conn, member_id, topic, _proposed(conn, member_id, now))
+    if waiting:
+        return _confirm(conn, member_id, waiting[0], now, answers=True)
+    _put(conn, member_id, Asking("single", topic, None, None, now, 0), None, now)
+    return cli_text.QUESTION_TEXTS[topic]
+
+
+def was_asked_for(conn: sqlite3.Connection, member_id: int, topic: Topic) -> bool:
+    """Was the last question of moss about the family this one?"""
+    asking = store.asking(conn, member_id)
+    return asking is not None and asking.topic == topic
+
+
+def names_are_known(conn: sqlite3.Connection, member_id: int) -> None:
+    """The parents are known and moss goes on with a plan: a short message is no name any more, but may answer it."""
+    asking = store.asking(conn, member_id)
+    if asking is not None:
+        store.set_asking(conn, member_id, replace(asking, mode="stopped", proposal=None, about=None, asked_at=0))
 
 
 def tell_rule(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:

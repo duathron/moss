@@ -26,10 +26,17 @@ gpg --version
 On the Mac with your password manager, not on the Pi. The private key goes to the clipboard and is never shown:
 
 ```sh
+K=~/moss-backup-public.asc
 GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME &&
 gpg --batch --passphrase '' --quick-generate-key moss-backup default default never &&
 gpg --armor --export moss-backup > "$K" && chmod 600 "$K" &&
 gpg --armor --export-secret-keys moss-backup | pbcopy
+```
+
+This must print `2`. If not, do **Remove the key** below and begin step 1 again:
+
+```sh
+pbpaste | grep -c 'PRIVATE KEY BLOCK'
 ```
 
 Paste it as a note into the password manager: about 15 lines, with the lines `BEGIN` and `END`. Then do **Remove the
@@ -70,7 +77,8 @@ in the folder is dated in the future; set the clock right or move that file away
 
 ## 3. Get a backup back
 
-This writes a new file and never over an old one. First the private key. **On the Mac** copy the note, then:
+This writes a new file and never over an old one. Type the block with the names from the top first, also in this window.
+Then the private key. **On the Mac** copy the note, then:
 
 ```sh
 GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME && pbpaste | gpg --import

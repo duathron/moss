@@ -1119,6 +1119,8 @@ def respond(
                 done = chat_talk.belongs(conn, member_id, msg.text, now_ts, engine, send_now, knew)
             if done is None:
                 done = chat_talk.not_any_more(conn, member_id, msg.text, now_ts, knew)
+            if done is None:
+                done = chat_talk.only_for_me(conn, member_id, msg.text, now_ts)
         if done is None:
             done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:

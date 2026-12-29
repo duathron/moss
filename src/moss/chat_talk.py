@@ -530,6 +530,7 @@ def belongs(
 
 KEPT_FOR: Final = 14 * 86400
 _NOT_ANY_MORE: Final = re.compile(r"zurueck|nein(?: danke)?|(?:nein )?(?:lieber )?doch nicht")
+_PLAN_THAT: Final = re.compile(r"(?:bitte )?plane? (?:das|es)\b(?: \w+){0,5}\W*\Z")
 _FORGET_THAT: Final = re.compile(
     r"(?:nein )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)(?: (?:bitte|wieder|doch))*"
 )
@@ -546,6 +547,30 @@ def not_any_more(conn: sqlite3.Connection, member_id: int, typed: str, now: int,
     times += [chat_plans._state(member_id).waits_since] if is_that else []
     is_meant = any(receipt.is_last(conn, member_id, at, now, knew) for at in times)
     return chat_plans.drop_waiting(conn, member_id) if is_meant else None
+
+
+def only_for_me(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> str | None:
+    """`plane das privat` or "nur für mich" while an order waits: it is planned for this parent alone. None: no order
+    waits, or the message is about another text."""
+    order, text = keep.waiting_order(conn, member_id), chat_plans._one_form(typed)
+    if order is None:
+        return None
+    is_order = _PLAN_THAT.match(thinking._fold(text)) is not None and chat_plans._for_me(text)[1]
+    letter = chat_plans._state(member_id).letter
+    if is_order and letter and letter != order.text:
+        return None
+    if not is_order and not chat_over.is_only_a_wish(conn, member_id, typed):
+        return None
+    name = chat_plans.order_name(conn, member_id, order)
+    if order.way != "again":
+        keep.let_order_wait(conn, member_id, replace(order, private=True, is_reminded=False))
+        return f"Gut, {name} plane ich nur für dich."
+    entry = memory.entry(conn, member_id, chat_plans._current(int(order.text)))
+    if entry is None or entry.private:
+        return None
+    aside = chat_plans._put_aside(conn, member_id, entry, [], now)  # the plan itself is there for both already
+    chat_plans.drop_waiting(conn, member_id)
+    return f"Gut, zu {name} denke ich nicht neu nach. {aside}".strip()
 
 
 def go_on_waiting(
@@ -601,11 +626,14 @@ def _planned(
         number = chat_plans._current(int(order.text))
         waiting = chat_plans._answers(conn, member_id).get(number, ())
         return chat_plans._think_again(conn, member_id, number, waiting, now, engine, send_now)
+    text = order.text
+    if order.private and not chat_plans._for_me(text)[1]:  # these two read it in the words
+        text = f"privat {text}"
     if order.way == "plane":
-        got = chat_plans.Command("plane", text=order.text)
+        got = chat_plans.Command("plane", text=text)
         return chat_plans._plan(conn, member_id, got, now, engine, send_now)
     chat_plans._state(member_id).letter = order.text  # what `plane das` means if nothing comes of it now
     if order.way == "sentence":
-        return chat_plans._plan_understood(conn, member_id, order.text, now, engine, send_now)
+        return chat_plans._plan_understood(conn, member_id, text, now, engine, send_now)
     got = chat_plans.Command("plane das", text="privat" if order.private else "")
     return chat_plans._plan_letter(conn, member_id, got, now, engine, send_now)

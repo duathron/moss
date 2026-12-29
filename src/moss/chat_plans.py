@@ -5160,9 +5160,11 @@ def _without_health(
 
 
 def _put_aside(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, named: Iterable[str], now: int) -> str:
-    """A message was refused because of a present for a parent: what was noted before it can be that present. So
-    `fertig` does not share it any more, all of it stands beside the plan for its writer alone. `named`: the commands
-    that the refusal names. The words for its end."""
+    """A message was refused because of a present for a parent: what is noted before and after it can be that present.
+    So `fertig` does not share it, all of it stands beside the plan for its writer alone, until they use one of the
+    commands that share it (`_may_share`). `named`: those that the refusal names. What moss says about it."""
+    for number in _plans_of(conn, entry):
+        memory.set_marker(conn, f"present-{member_id}-{number}", "1")
     going = memory.notes(conn, member_id).get(entry.id, ())
     ways = [_cmd("antwort", entry.id, text=note.text) for note in going]
     _note_named(member_id, now, [*named, *ways])
@@ -5173,7 +5175,17 @@ def _put_aside(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, na
         memory.keep_answers(conn, member_id, entry.id, kept, now, alone=True)
         memory.drop_notes(conn, member_id, [note.id for note in going])
     texts = _quoted(_short(note.text) for note in going)
-    return f"\nAuch {texts} habe ich jetzt nur für dich notiert. Sollt ihr es beide lesen, schreib: {ways[0]}"
+    more = "Sollt ihr es beide lesen, schreib" if len(ways) == 1 else "Sollt ihr etwas davon beide lesen, zum Beispiel"
+    return f"{texts} habe ich nur für dich notiert. {more}: {ways[0]}"
+
+
+def _is_about_a_present(conn: sqlite3.Connection, member_id: int, entry: memory.Entry) -> bool:
+    return any(memory.marker(conn, f"present-{member_id}-{number}") == "1" for number in _plans_of(conn, entry))
+
+
+def _may_share(conn: sqlite3.Connection, member_id: int, entry: memory.Entry) -> None:
+    for number in _plans_of(conn, entry):
+        memory.set_marker(conn, f"present-{member_id}-{number}", "0")
 
 
 def _take_answers(
@@ -5215,17 +5227,20 @@ def _take_answers(
             nothing = "es nicht" if len(parts) == 1 else "aus dieser Nachricht nichts"
             raise _No(
                 f"Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide lesen. "
-                f"Ich habe {nothing} notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}{aside}"
+                f"Ich habe {nothing} notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
+                f"{aside and f'\nAuch {aside}'}"
             )
         cleared, is_cleared = _state(member_id).no_present, _is_cleared(conn, member_id, text)
         if gift == "unclear" and again in named:
+            _may_share(conn, member_id, entry)
             if is_cleared:
                 cleared.add(entry.id)
         elif gift == "unclear" and not (is_cleared and entry.id in cleared):
             aside = _put_aside(conn, member_id, entry, [again], now)
             raise _No(
                 f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "
-                f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}{aside}"
+                f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}"
+                f"{aside and f'\nAuch {aside}'}"
             )
         if parts and (said := _for_both_now(conn, member_id, entry, plan, parts, again, now, named)) is not None:
             return said
@@ -5250,6 +5265,8 @@ def _take_answers(
         raise _No("Darin ist ein Zeichen, das ich nicht speichern kann. Ich habe es nicht notiert.") from None
     _talk_about(member_id, now)
     _shown_now(member_id, entry.id, questions, now, runs=entry.status == "proposed")
+    if not entry.private and _is_about_a_present(conn, member_id, entry):
+        return " ".join(filter(None, (left_out, _put_aside(conn, member_id, entry, [], now))))
     return _Taken(entry, plan, questions, before, tuple(one for _, one in kept), left_out)
 
 
@@ -5301,6 +5318,7 @@ def _for_both_now(
     if again not in named:
         _note_named(member_id, now, [again])
         raise _No(f"Das habe ich schon für dich allein aufgehoben. Sollt ihr es beide lesen, schreib: {again}")
+    _may_share(conn, member_id, entry)
     memory.keep_answers(conn, member_id, entry.id, [(own[text], text) for text in texts], now)
     return f"Das steht jetzt bei {quote(plan.title)}. Ihr könnt es beide lesen."
 

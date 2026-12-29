@@ -267,6 +267,16 @@ def test_a_private_letter_stays_private_while_it_waits(empty: Talk) -> None:
     assert len(empty.open()) == 1 and empty.open(M2) == []
 
 
+@pytest.mark.parametrize("order", ["Plane ein Kinderfest am 20.2.", FIRST])
+@pytest.mark.parametrize("wish", ["plane das privat", "nur für mich", "Danke!"])
+def test_an_order_that_waits_can_become_private(empty: Talk, order: str, wish: str) -> None:
+    empty.claude.answers = [party()]
+    empty(order)
+    assert ("plane ich nur für dich" in empty(wish, after=1)) is (wish != "Danke!")
+    meet(empty)
+    assert len(empty.open()) == 1 and len(empty.open(M2)) == (wish == "Danke!")
+
+
 @pytest.mark.parametrize("writers", [1, 2])
 def test_without_another_parent_an_unknown_name_is_none(empty: Talk, writers: int) -> None:
     if writers == 1:
@@ -389,21 +399,30 @@ def test_older_notes_wait_for_fertig_and_zurueck_takes_the_whole_message(talk: T
     assert talk.noted() == ["Ring beim Juwelier abholen"]
 
 
-@pytest.mark.parametrize("is_present", [True, False])
-def test_what_was_noted_before_a_present_is_not_shared(talk: Talk, is_present: bool) -> None:
-    started(talk)
-    talk("eine silberne Kette", after=1)
+@pytest.mark.parametrize("present", ["never", "after", "before"])
+def test_what_stands_beside_a_refused_present_is_not_shared(talk: Talk, present: str) -> None:
+    number, chain = started(talk), "eine silberne Kette"
     talk.claude.answers = [party(), party()]
-    if is_present:
-        assert "Auch „eine silberne Kette“ habe ich jetzt nur für dich notiert." in talk(
-            "das ist mein Geschenk für Jonas", after=2
-        )
-    talk("fertig", after=3)
-    theirs = [one.text for some in keep.answers(talk.conn, M2).values() for one in some]
-    assert theirs == ([] if is_present else ["eine silberne Kette"])
-    assert _kept(talk) == ["eine silberne Kette"]
-    if is_present:
-        assert talk.open(M2) == talk.open() and "Kette" not in talk("zeig", me=M2, after=4)
+
+    def theirs() -> list[str]:
+        return [one.text for some in keep.answers(talk.conn, M2).values() for one in some]
+
+    if present == "before":
+        talk("das ist mein Geschenk für Jonas", after=1)
+        chat_plans._states.clear()  # a restart changes nothing
+    said = talk(f"antwort {number}: {chain}", after=2)
+    if present == "after":
+        said = talk("das ist mein Geschenk für Jonas", after=3)
+    assert (f"„{chain}“ habe ich nur für dich notiert." in said) is (present != "never")
+    talk("fertig", after=4)
+    assert theirs() == ([chain] if present == "never" else []) and _kept(talk) == [chain]
+    if present != "never":
+        assert "Kette" not in talk("zeig", me=M2, after=5)
+        for minute in (6, 7):  # moss names the command, and only then it counts
+            talk(f"antwort {number}: {chain}", after=minute)
+        assert theirs() == [chain]
+        talk(f"antwort {number}: acht Kinder", after=8)
+        assert talk.noted() == ["acht Kinder"]  # as before the present
 
 
 def test_answers_thought_through_at_once_say_who_reads_them_and_how_to_undo(talk: Talk) -> None:

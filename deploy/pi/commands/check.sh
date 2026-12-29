@@ -5,7 +5,8 @@ nur_offen
 FEHLER=0
 
 GEHEIM=(bruecke/signal-cli chat/.config/moss/claude.env chat/.config/moss/claude-release.json daten/moss.db leben/moss
-    kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json)
+    kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json
+    drive/.config/moss/google-client.json drive/.config/moss/google-drive-token.json)
 
 darf() { # what a service may read
     case $1 in
@@ -13,6 +14,7 @@ darf() { # what a service may read
         chat) sag chat/.config/moss/claude.env chat/.config/moss/claude-release.json daten/moss.db leben/moss ;;
         calendar) sag kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json daten/moss.db ;;
         backup) sag daten/moss.db ;;
+        upload) sag drive/.config/moss/google-client.json drive/.config/moss/google-drive-token.json ;;
         watch) ;;
     esac
 }
@@ -49,11 +51,12 @@ pruefe() { # pruefe NAME DIENST PROZESSE KOMMANDO ...
         [[ " $(darf "$dienst") " != *" $p "* ]] || soll+="$p "
     done
     [[ $dienst != backup ]] || { schreibt="$AUSGANG " soll+="ausgang "; }
+    [[ $dienst != upload ]] || soll+="ausgang "
     bild=$("$@" /bin/sh -c "$BLICK" sh ${da[@]+"${da[@]}"} </dev/null) || bild="kein Blick hinein"
     urteil "$name" "$bild" "$soll|"$'\n'"$prozesse|"$'\n'"$schreibt|"$'\n'"linuxbrew"
 }
 
-for dienst in bridge chat calendar backup watch; do
+for dienst in bridge chat calendar backup upload watch; do
     pruefe "$dienst" "$dienst" "" als "$dienst" --
 done
 # shellcheck disable=SC2016

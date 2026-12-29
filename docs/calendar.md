@@ -1,8 +1,9 @@
 # Google Calendar (operator)
 
-**Read, not tried.** Nobody has run these steps against Google yet, neither on a Mac nor on a Raspberry Pi. moss was
-tested with made-up answers only, on a Mac. The steps marked **G** come from Google's documentation, the ones marked
-**?** from nothing but experience: names of buttons may differ.
+**Done once on a real Pi 5** (29 December 2026): the login at Google and a test calendar with invented appointments. The
+rest is read, not tried: the way on a Mac, a login that ends, and which entries of a real calendar appear (step 5). The
+steps marked **G** come from Google's documentation, the ones marked **?** from nothing but experience: names of buttons
+may differ.
 
 On the Pi set up with `docs/pi.md` you need only step 2 here. Instead of the commands with `uv run` type there
 `sudo mossd calendar login`, `sudo mossd calendar show`, `sudo mossd calendar read`, `sudo mossd calendar allow N both`

@@ -23,7 +23,7 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.scheduler import TZ
 from moss.store import MIGRATIONS
 
-USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo] [--alive FILE]\n"
+USAGE = b"usage: moss [-h] --channel {cli,signal} --db DB [--llm {claude}] [--echo] [--alive FILE] [--copies FOLDER]\n"
 
 
 HOME = tempfile.TemporaryDirectory(prefix="moss-home-")  # empty: a start that opens the key finds none, not a real one

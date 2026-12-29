@@ -614,6 +614,33 @@ def test_back_up_get_back_and_swap(pi, key):
     assert len(list((pi.data / "daten").glob("moss.db.alt-*Z"))) == 1
 
 
+def in_one_line(armored):
+    return "".join(armored.split("\n"))  # what a password field makes of it
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        lambda key: in_one_line(key) + "\n",
+        in_one_line,  # and no Enter behind it
+        lambda key: " ".join(key.split("\n")) + "\n",
+        lambda key: key.replace("\n\n", "\nComment: Muster\n\n", 1).replace("\n", "\r\n"),
+    ],
+    ids=["one line", "no enter", "spaces", "with a comment"],
+)
+def test_a_key_that_lost_its_lines_brings_the_backup_back(pi, key, note):
+    public, private = key
+    good(pi.run("add", "parent", typed=f"{MIKA}\n"))
+    good(pi.run("set", "backup-key", str(public)))
+    good(pi.run("backup"))
+    done = pi.run("restore", typed=note(private))
+    assert "1 Mitglieder" in good(done)
+    # a line of the private half only: the rest of it stands in the public key too
+    secret = next(line[:20] for line in private.splitlines()[2:] if line[:20] not in public.read_text())
+    assert secret not in done.stdout + done.stderr
+    assert not [path for path in pi.folder.rglob("*") if path.is_file() and secret.encode() in path.read_bytes()]
+
+
 def test_a_backup_from_the_mac_on_a_new_device(pi, key):
     public, private = key
     good(pi.run("add", "parent", typed=f"{MIKA}\n"))
@@ -665,6 +692,7 @@ def test_a_note_that_is_no_key_brings_nothing_back(pi):
     done = pi.run("restore", typed="irgendwas\n")
     assert done.returncode == 1
     assert "Das war nicht der private Schlüssel." in done.stderr
+    assert "Kopiere ihn erst, wenn moss danach gefragt hat" in done.stderr
     assert not (pi.data / "daten/zurueckgeholt.db").exists()
 
 
@@ -699,16 +727,24 @@ def test_a_note_with_a_heading_above_the_secret_stays_out_of_the_shell(pi):
     assert "kunstwort" not in screen + history
 
 
-def test_a_real_key_pasted_at_a_terminal_brings_the_backup_back(pi, key):
+@pytest.mark.parametrize("note", [str, lambda key: in_one_line(key) + "\n"], ids=["lines", "one line"])
+def test_a_real_key_pasted_at_a_terminal_brings_the_backup_back(pi, key, note):
     public, private = key
     good(pi.run("add", "parent", typed=f"{MIKA}\n"))
     good(pi.run("set", "backup-key", str(public)))
     good(pi.run("backup"))
     home = pi.folder / "home"
     home.mkdir()
-    screen, history = paste(home, f"{pi.deploy}/mossd restore", [private])
+    screen, history = paste(home, f"{pi.deploy}/mossd restore", [note(private)])
     assert "1 Mitglieder" in screen
     assert private.splitlines()[5] not in screen + history
+
+
+def test_without_the_key_in_the_clipboard_ctrl_d_ends_it_with_the_reason(pi):
+    """Whoever copied the command after the key pastes the command."""
+    screen, _ = pasted(pi, "", ["sudo mossd restore\n", 0.5, "\x04"])
+    assert "Strg-D" in screen.partition("Das war nicht der private Schlüssel.")[0]
+    assert "nicht mehr in der" in screen and "Nichts zurückgeholt." in screen
 
 
 def pasted(pi, before, pieces):
@@ -723,6 +759,42 @@ def test_the_private_key_is_refused_as_the_public_one(pi):
     wrong.write_text("-----BEGIN PGP PRIVATE KEY BLOCK-----\n")
     assert "Das ist der PRIVATE Schlüssel" in pi.run("set", "backup-key", str(wrong)).stderr
     assert not (pi.folder / "etc/moss/sicherung.asc").exists()
+
+
+# ---- the backups in the Google Drive
+
+
+def test_the_login_for_the_drive_lies_apart_from_the_calendar(pi):
+    assert "Zuerst die Datei von Google" in pi.run("drive", "login").stderr
+    assert not pi.calls("systemd-run")
+    assert "nicht eingerichtet" in line_of(pi, "in Google Drive:")
+    client = pi.data / "kalender/.config/moss/google-client.json"
+    client.write_text('{"installed": {"client_secret": "kunstwort"}}')
+    done = pi.run("drive", "login")  # moss itself refuses this file, before any network
+    assert "google-client.json ist nicht die Datei für eine Desktop-App" in done.stderr
+    assert "kunstwort" not in done.stdout + done.stderr + (pi.folder / "calls.jsonl").read_text()
+    own = pi.data / "drive/.config/moss"
+    assert [(one.name, one.read_text(), one.stat().st_mode & 0o777) for one in own.iterdir()] == [
+        ("google-client.json", client.read_text(), 0o600)
+    ]
+    assert [one.stat().st_mode & 0o777 for one in (own, own.parent, own.parent.parent)] == [0o700] * 3
+    step = pi.calls("systemd-run")[-1]
+    assert step[-4:] == ["moss.drive", "--login", "--port", "8765"]
+    folders = [one for one in step if one.startswith("BindPaths")]
+    assert folders == [f"BindPaths=-{pi.data}/drive"]
+    assert not [call for call in pi.calls("systemctl") if "moss-upload.service" in call and call[0] == "start"]
+
+
+def test_the_overview_says_when_the_last_upload_was(pi):
+    own, stand = pi.data / "drive/.config/moss", pi.folder / "var/lib/moss-stand/upload"
+    own.mkdir(parents=True)
+    stand.mkdir(parents=True)
+    (own / "google-drive-token.json").touch()
+    assert line_of(pi, "in Google Drive:").endswith("  noch nie")
+    (stand / "gut").touch()
+    assert line_of(pi, "in Google Drive:").endswith("  vor 0 Minuten")
+    (stand / "anmelden").touch()
+    assert line_of(pi, "in Google Drive:").endswith("eine neue Anmeldung: sudo mossd drive login")
 
 
 # ---- for the parts that come later

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from pi_world import BREW_PYTHON, PI
 
+from moss import google
+
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wall.conf"
 FETCH = UNITS / "moss-backup.service.d/fetch.conf"
@@ -37,11 +39,17 @@ TABLE = {
         {"Restart": ["always"], "RestartSec": ["30"], "TimeoutStopSec": ["88"]},
     ),
     "chat": (
-        f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss",
+        f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss"
+        " --copies /var/lib",
         [f"HOME={DATA}/chat"],
         [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben", SIGNAL],
         "512M",
-        {"Restart": ["always"], "RestartSec": ["30"], "KillSignal": ["SIGINT"]},
+        {
+            "Restart": ["always"],
+            "RestartSec": ["30"],
+            "KillSignal": ["SIGINT"],
+            "StateDirectory": ["moss-stand/chat"],
+        },
     ),
     "calendar": (
         f"{BREW_PYTHON} -P -s -m moss.calendar --db {DB} --read",
@@ -59,9 +67,24 @@ TABLE = {
             "Type": ["oneshot"],
             "KillSignal": ["SIGINT"],
             "PrivateNetwork": ["yes"],
+            "StateDirectory": ["moss-stand/backup"],
             "ExecStartPost": [
+                "/usr/bin/touch /var/lib/moss-stand/backup/gut",
                 f"/usr/bin/find {DATA}/daten -maxdepth 1 -type f -name moss.db.vor-* -mtime +6 -delete",
             ],
+        },
+    ),
+    "upload": (
+        f"{BREW_PYTHON} -P -s -m moss.drive --upload --from /var/lib/moss-ausgang --state /var/lib/moss-stand/upload",
+        [f"HOME={DATA}/drive"],
+        [f"-{DATA}/drive"],  # before the login there is no such folder
+        "512M",
+        {
+            "Type": ["oneshot"],
+            "KillSignal": ["SIGINT"],
+            "TimeoutStartSec": ["2h"],
+            "StateDirectory": ["moss-stand/upload"],
+            "ConditionPathExists": [f"{DATA}/drive/.config/moss/google-drive-token.json"],
         },
     ),
     "watch": (
@@ -87,7 +110,8 @@ def test_a_service_is_what_the_table_says(name):
     assert unit["BindPaths"] == folders
     assert unit["MemoryMax"] == [memory]
     assert "time-sync.target" in unit["After"][0].split()
-    shut = [] if name == "backup" else ["/var/lib/moss-ausgang"]
+    # The upload reads the outbox. It can change nothing there: `ProtectSystem=strict`, and no `BindPaths` names it.
+    shut = [] if name in ("backup", "upload") else ["/var/lib/moss-ausgang"]
     assert unit.get("InaccessiblePaths", []) == shut  # one day somebody has the key, but not the backups too
     assert {key: unit.get(key) for key in more} == more
     assert not set(unit) & set(read(WALL)) - {"Environment"}  # it does not touch the wall
@@ -161,6 +185,7 @@ def test_the_target_starts_all_and_never_by_itself():
     [
         ("calendar", {"OnCalendar": ["*:07,37"]}),
         ("backup", {"OnCalendar": ["03:30"], "Persistent": ["yes"]}),
+        ("upload", {"OnCalendar": ["04,10,16,22:00"], "Persistent": ["yes"]}),
         ("watch", {"OnCalendar": ["*:0/15"]}),
     ],
 )
@@ -168,3 +193,10 @@ def test_a_timer_is_what_the_table_says_and_stops_with_the_target(name, more):
     unit = read(UNITS / f"moss-{name}.timer")
     assert unit.pop("Description")
     assert unit == {"PartOf": ["moss.target"], **more}
+
+
+def test_the_check_looks_at_every_file_of_google():
+    text = (PI / "commands/check.sh").read_text()
+    for folder, name in (("kalender", google.KEY_FILE), ("drive", google.DRIVE_KEY_FILE)):
+        for one in (google.CLIENT_FILE, name):
+            assert text.count(f"{folder}/.config/moss/{one}") == 2, one  # who may read it, and that nobody else can

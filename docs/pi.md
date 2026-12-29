@@ -177,10 +177,12 @@ sudo mossd add parent
 sudo mossd set claude-key
 ```
 
-On the Mac:
+On the Mac. The release is the file that the `--assign` run of `scripts/eval_llm.py` wrote to its `--out`, here
+`freigabe.json` in a folder named after the measured `COMMIT`:
 
 ```sh
-scp ~/.config/moss/claude-release.json ~/.config/moss/google-client.json NAME@moss.local:/dev/shm/
+scp ~/moss-eval/COMMIT/freigabe.json NAME@moss.local:/dev/shm/claude-release.json
+scp ~/.config/moss/google-client.json NAME@moss.local:/dev/shm/
 ```
 
 (`/dev/shm` is memory: the secret in the file of Google never gets onto the unencrypted card.

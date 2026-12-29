@@ -41,6 +41,7 @@ _ENTRY_MARKERS: Final = {
     "guessed-{}": True,
     "extends-{}": False,  # its value is an entry too: `_supersede` and `_pass_on` move both themselves
     "rule-{}": True,  # this circumstance is a rule of the family
+    "child-{}": True,  # a parent has said that the one whose feast this plan is is a child, so it is no parent
     "learned-{}": True,  # this proposal was made with the steps of an old plan: its value is the number of that one
     "quiet-*-{}": True,  # this parent wants no questions about the plan
     "moved-*-{}": False,  # this parent has read that the date moved: the new day, "0" if gone, "1" if unclear
@@ -60,6 +61,7 @@ _OTHER_MARKERS: Final = (
     # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
     *("settling-passed-*", "settling-later-*", "settling-head-*", "settling-missing-*", "settling-sunday-*"),
     *("far-tried", "far"),  # the last try of the far view, and the last one that worked
+    "family-*",  # this parent was told, below the first plan, that moss does not know the family yet
     "reported-*",  # this thought is something done that a parent has told moss for both, see `keep.Thought.is_report`
 )
 _NUMBER: Final = "[1-9][0-9]*"

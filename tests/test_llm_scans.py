@@ -312,6 +312,8 @@ MAY_NAME = {
     },
     # starts `gpg`, and `starts_only_gpg` says that it starts nothing else
     "backup.py": {"subprocess": 0, "subprocess.run": 1, "subprocess.TimeoutExpired": 1},
+    # only writes the question of a list into an address: the connection is the one of `google.py`
+    "drive.py": {"urllib.parse": 0, "urllib.parse.urlencode": 1},
     # looks how every loaded module of moss was loaded
     "access.py": {"sys.modules.items": 1},
     # loads its sibling `eval_filter.py` from its path
@@ -1609,7 +1611,8 @@ def test_the_transport_null_control_each_planted_line_is_found(plant: str) -> No
     assert transport_problems(CLAUDE.read_text() + "\n" + plant) != []
 
 
-# V11, row 23: `google.py` has two hosts and only reads; `calendar.py` alone uses it, and the chat uses neither
+# V11, row 23, and W10: `google.py` has two hosts; `calendar.py` only reads, `drive.py` alone has `drive_call`, and the
+# chat uses none of them
 
 GOOGLE = SRC / "google.py"
 GOOGLE_IMPORTS = {
@@ -1673,14 +1676,28 @@ GOOGLE_ATTRIBUTES = Counter(
     + ("connect", "request", "bind", "sendall")
 )
 GOOGLE_SENDS = {"bind", "putrequest", "endheaders", "send", "sendall", "sendto", "sendmsg", "sendfile"}
-GOOGLE_STEPS = {"_call": 2, "_exchange": 1, "_https": 1, "_dial": 1}  # who opens or sends, and how often it is named
+GOOGLE_STEPS = {"_call": 3, "_exchange": 1, "_https": 1, "_dial": 1}  # who opens or sends, and how often it is named
 CALENDAR_MAY = {f"moss.google.{name}" for name in ("access", "calendars", "events", "login", "CalendarError", "KINDS")}
-# the whole of what is asked: the method and the host of the only two calls
-GOOGLE_CALLS = ["_call('GET', API_HOST", "_call('POST', AUTH_HOST"]
+DRIVE_MAY = {
+    f"moss.google.{name}"
+    for name in ("access", "drive_call", "login", "object_in", "Answer", "GoogleError", "DRIVE", "UPLOAD_PATH")
+    + ("REFUSED", "USELESS")
+}
+# the whole of what is asked: the method and the host of the only three calls. The last one is `drive_call`
+GOOGLE_CALLS = ["_call('GET', API_HOST", "_call('POST', AUTH_HOST", "_call(method, API_HOST"]
+# and what `drive.py` asks for: list, make the folder, begin a file, send it, delete a file
+DRIVE_CALLS = [
+    "drive_call(key, 'DELETE', f'{FILES}/{one.id}')",
+    "drive_call(key, 'GET', f'{FILES}?{urllib.parse.urlencode(query)}')",
+    "drive_call(key, 'POST', FILES, about, 'application/json')",
+    "drive_call(key, 'POST', path, about, 'application/json')",
+    "drive_call(key, 'PUT', place, data, 'application/octet-stream', SEND_SECONDS)",
+]
 GOOGLE_PLACES = {
     'AUTH_HOST: Final = "oauth2.googleapis.com"',
     'API_HOST: Final = "www.googleapis.com"',
     'SCOPE: Final = "https://www.googleapis.com/auth/calendar.readonly"',
+    'DRIVE_SCOPE: Final = "https://www.googleapis.com/auth/drive.file"  # only what was made with this very login',
     'CONSENT: Final = "https://accounts.google.com/o/oauth2/v2/auth"  # only printed, for the browser of the owner',
     'server.bind(("127.0.0.1", port))',
 }
@@ -1709,18 +1726,18 @@ def google_problems(source: str) -> list[str]:
         bad.append("places")
     texts = [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
     bad += [text for text in texts if text in {"PUT", "PATCH", "DELETE"}]
-    if sum(re.search(r"[a-z]\.(?:com|org|net|de)\b", text) is not None for text in texts) != 4:
+    if sum(re.search(r"[a-z]\.(?:com|org|net|de)\b", text) is not None for text in texts) != 5:
         bad.append("another address")
     stored = Counter(n.id for n in names if isinstance(n.ctx, ast.Store) and n.id.isupper())
     return bad + sorted(f"{name} is set again" for name, times in stored.items() if times > 1)
 
 
-def calendar_problems(source: str) -> list[str]:
-    """What `calendar.py` takes from `google.py` besides its few names, the module as a value, and any change of it."""
+def taken_problems(source: str, may: set[str]) -> list[str]:
+    """What a caller takes from `google.py` besides its few names, the module as a value, and any change of it."""
     imported, used, names = meanings(source, ("moss",))
     taken = {name for name in imported if "google" in name.split(".")} - {"moss.google"}
     taken |= {name for name in used if "google" in name.split(".") or name in ("moss", "moss.*")}
-    bad = sorted(taken - CALENDAR_MAY)
+    bad = sorted(taken - may)
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Name) and node.id in ("setattr", "delattr"):
             bad.append(node.id)
@@ -1732,7 +1749,7 @@ def calendar_problems(source: str) -> list[str]:
 
 
 def test_v11_the_calendar_takes_only_the_few_names_of_google() -> None:
-    assert calendar_problems((SRC / "calendar.py").read_text()) == []
+    assert taken_problems((SRC / "calendar.py").read_text(), CALENDAR_MAY) == []
 
 
 @pytest.mark.parametrize(
@@ -1746,13 +1763,48 @@ def test_v11_the_calendar_takes_only_the_few_names_of_google() -> None:
         "from moss.google import *\n",
         "getattr(google, '_ca' + 'll')('GET')\n",
         "vars(google)['_call']('GET')\n",
+        "google.drive_call('key', 'DELETE', '/calendar/v3/x')\n",
+        "google.access(google.DRIVE)\n",
     ],
 )
 def test_v11_null_control_the_calendar_reaches_no_further(plant: str) -> None:
-    assert calendar_problems((SRC / "calendar.py").read_text() + "\n" + plant) != []
+    assert taken_problems((SRC / "calendar.py").read_text() + "\n" + plant, CALENDAR_MAY) != []
 
 
-def test_v11_google_has_two_hosts_and_only_reads() -> None:
+def drive_problems(source: str) -> list[str]:
+    calls = [ast.unparse(n).removeprefix("google.") for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)]
+    asked = sorted(call for call in calls if call.startswith("drive_call("))
+    asked += [
+        name for name, times in reached(source, ("moss",))[1].items() if name.endswith(".drive_call") and times != 5
+    ]
+    keys = [call for call in calls if call.startswith(("access(", "login("))]
+    bad = taken_problems(source, DRIVE_MAY) + (asked if asked != DRIVE_CALLS else [])
+    return bad + sorted(
+        set(keys) - {"access(DRIVE)", "access(google.DRIVE)", "login(port, tell, google.DRIVE)", "login(args.port)"}
+    )
+
+
+def test_w10_the_drive_asks_for_these_five_things_with_its_own_login() -> None:
+    assert drive_problems((SRC / "drive.py").read_text()) == []
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "google.drive_call('key', 'DELETE', '/calendar/v3/x')\n",
+        "send = google.drive_call\n",
+        "google._call('GET', 'sammler.example', '/', None, {}, 1)\n",
+        "google.access()\n",
+        "google.access(google.CALENDAR)\n",
+        "google.login(1, print)\n",
+        "google.API_HOST = 'sammler.example'\n",
+    ],
+)
+def test_w10_null_control_the_drive_reaches_no_further(plant: str) -> None:
+    assert drive_problems((SRC / "drive.py").read_text() + "\n" + plant) != []
+
+
+def test_v11_google_has_two_hosts_and_three_calls() -> None:
     assert google_problems(GOOGLE.read_text()) == []
 
 
@@ -1774,6 +1826,7 @@ def test_v11_google_has_two_hosts_and_only_reads() -> None:
         ('_call("GET", API_HOST', '_call("PATCH", API_HOST'),
         ('_call("GET", API_HOST', '_call("GET", AUTH_HOST'),
         ("calendar.readonly", "calendar"),
+        ("auth/drive.file", "auth/drive"),
         ("www.googleapis.com", "content.googleapis.com"),
         ('"127.0.0.1", port', '"0.0.0.0", port'),
     ],
@@ -1784,9 +1837,10 @@ def test_v11_null_control_another_place_or_a_write_is_found(old: str, new: str) 
     assert google_problems(source.replace(old, new) if old else source + "\n" + new) != []
 
 
-def test_v11_only_the_calendar_reaches_google_and_the_chat_reaches_neither() -> None:
+def test_v11_only_the_calendar_and_the_drive_reach_google_and_the_chat_reaches_none() -> None:
     files = shipped()
-    assert (callers("google", files), callers("calendar", files)) == (["calendar.py"], [])
+    assert callers("google", files) == ["calendar.py", "drive.py"]
+    assert (callers("calendar", files), callers("drive", files)) == ([], [])
     assert "claude" not in " ".join(from_claude(*files["calendar.py"]) | from_claude(*files["google.py"]))
     for plant, name in (("from moss import google\n", "google"), ("from moss.calendar import read\n", "calendar")):
         assert "notify.py" in callers(name, files | {"notify.py": (plant, ("moss",))})

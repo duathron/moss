@@ -14,7 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, get_args
@@ -163,6 +163,30 @@ def unseal(sealed: bytes) -> bytes:
     raise BackupError("Die Sicherung ist beschädigt, verändert oder zu groß.")
 
 
+def is_sealed(data: bytes) -> bool:
+    """Does this begin as `seal` writes it: keys for a recipient, then encrypted data (RFC 9580, 4.2 and 5)? It asks no
+    `gpg` and no key, so it says nothing about whether the rest is whole."""
+    at, has_key = 0, False
+    while at + 6 < len(data) and data[at] & 0x80:
+        first, size = data[at], data[at + 1]
+        tag = first & 0x3F if first & 0x40 else first >> 2 & 0x0F
+        if tag in (18, 20):  # encrypted and protected against changes
+            return has_key
+        if tag != 1:  # not a key for a recipient
+            return False
+        if first & 0x40:
+            head = 2
+            if size >= 192:  # no such key is that long
+                return False
+        else:
+            head = 1 + (1 << (first & 3))
+            if head > 5:  # a length that is not told
+                return False
+            size = int.from_bytes(data[at + 1 : at + head])
+        at, has_key = at + head + size, True
+    return False
+
+
 # ---- files -------------------------------------------------------------------------------------------------------
 
 
@@ -199,6 +223,11 @@ def _write_new(path: Path, data: bytes, place: Callable[[Path, Path], None]) -> 
     _sync(path.parent)
 
 
+def is_name(name: str) -> bool:
+    """Is this the name of a finished backup?"""
+    return _made_at(name) is not None and not name.endswith(".part")
+
+
 def _made_at(name: str) -> datetime | None:
     if (match := OWN.fullmatch(name)) is None:
         return None
@@ -208,18 +237,28 @@ def _made_at(name: str) -> datetime | None:
         return None
 
 
-def clear(folder: Path, now: datetime) -> int | None:
-    """Delete own files older than 14 days, but never the last three backups. How many it deleted.
-
-    None, and nothing deleted, when one is dated after now: the clock is wrong or was, so no age counts.
-    """
+def files_in(folder: Path) -> list[str]:
+    """The names of the plain files. A link counts for nothing."""
     with os.scandir(folder) as found:
-        names = [entry.name for entry in found if entry.is_file(follow_symlinks=False)]
-    own = sorted(((at, name) for name in names if (at := _made_at(name)) is not None), reverse=True)
+        return [entry.name for entry in found if entry.is_file(follow_symlinks=False)]
+
+
+def outdated(names: Iterable[str], now: datetime) -> list[str] | None:
+    """Which of these may go, here as in the Drive: own names older than 14 days, but never the last three backups.
+
+    None when one is dated after now: the clock is wrong or was, so no age counts and nothing may go.
+    """
+    own = sorted(((at, name) for name in set(names) if (at := _made_at(name)) is not None), reverse=True)
     if own and own[0][0] > now:
         return None
-    last = [name for _, name in own if not name.endswith(".part")][:KEEP_LAST]
-    old = [name for at, name in own if at < now - KEEP and name not in last]
+    last = [name for _, name in own if is_name(name)][:KEEP_LAST]
+    return [name for at, name in own if at < now - KEEP and name not in last]
+
+
+def clear(folder: Path, now: datetime) -> int | None:
+    """Delete what is outdated. How many it deleted, or None: see `outdated`."""
+    if (old := outdated(files_in(folder), now)) is None:
+        return None
     for name in old:
         os.unlink(folder / name)
     return len(old)

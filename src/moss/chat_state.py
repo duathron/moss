@@ -62,6 +62,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, engine:
         return None
     if not {*words} <= _AROUND | _TOPICS[topics[0]]:
         return None
+    if topics[0] in ("protocol", "pause") and (words[0] == "was" or "morgen" in words):
+        return None  # "Was ist das Protokoll?", "Was gibt es morgen in der Pause?"
     if topics[0] == "claude":
         return CLAUDE_TEXTS[_claude(engine)]
     if topics[0] == "next" and words[0] not in ("wann", "um", "kommt"):

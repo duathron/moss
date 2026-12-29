@@ -436,7 +436,15 @@ def _understood_text(
             turn.by = "down" if turn.by == "down" else "nobody"
             turn.is_unread = turn.asks = True
             return question, None
-        taken = _taken_up(conn, member_id, text, fresh, understood.reason, found)
+        taken = _taken_up(conn, member_id, text, fresh, understood.reason, found, keeps=False)
+        think = partial(chat_talk.offer_to_think, conn, member_id, text, fresh)
+        if taken is None and is_open and engine is not None and not turn.is_kept:
+            if (question := _safely(conn, member_id, think, None)) is not None:
+                turn.by = "down" if turn.by == "down" else "nobody"
+                turn.is_unread = turn.asks = True
+                return question, None
+        if taken is None:
+            taken = _taken_up(conn, member_id, text, fresh, understood.reason, found)
         if taken is not None and not taken.is_kept:
             turn.by = "claude" if turn.by == "claude" else "code"
             return taken.said, None

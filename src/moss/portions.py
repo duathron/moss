@@ -211,6 +211,9 @@ def assumed(
     for entry in plans:
         if not isinstance(entry.content, Plan) or entry.health or entry.content.target_on < today:
             continue
+        said = (*memory.notes(conn, member_id).get(entry.id, ()), *keep.answers(conn, member_id).get(entry.id, ()))
+        if any(one.question is None for one in said):
+            continue  # it may have answered any of them, and a guess would sound as if moss had not listened
         steps = {step.text: step for step in entry.content.steps}
         for letter, question in open_now(conn, member_id, entry, today).items():
             one = known.get((entry.id, question))
@@ -274,7 +277,7 @@ def of_the_morning(conn: sqlite3.Connection, member_id: int, today: date, *, is_
 def may_ask(conn: sqlite3.Connection, member_id: int, today: date) -> bool:
     """Has moss put no question to this parent by itself today, whatever it is about?"""
     last = memory.marker(conn, f"question-{member_id}")
-    return last is None or last < today.isoformat()
+    return last != today.isoformat()
 
 
 def has_asked(conn: sqlite3.Connection, member_id: int, today: date) -> None:

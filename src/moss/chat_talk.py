@@ -150,7 +150,10 @@ _ANY_YES: Final = re.compile(
     rf"(?:(?:und|dann|also|gut|super|prima|danke|ja|ok|okay) )*(?P<yes>{_CLEAR_YES}|ja|jo|jep|ok|okay)"
     r"(?: (?:so|alles|bitte|danke|fuer (?:mich|uns)))*"
 )
-_ASKS_OPENLY: Final = re.compile(r"\bw(?:er|en|em|ann|as|o\w*|ie\w*|elche\w*|arum)\b| oder ")
+_ASKS_OPENLY: Final = re.compile(  # "Wollt ihr", "am Wochenende", "wieder" and "etwas, was" ask for a yes or a no
+    r"^(?:(?:und|an|ab|auf|aus|bei|bis|fuer|in|mit|nach|seit|um|von|zu) )?"
+    r"w(?:er|en|em|ann|as|arum|elche\w*|ie|ieviele?|o|ohin|omit|ofuer|oher)\b| oder "
+)
 ASK_ALL_OF_IT: Final = "Meinst du damit den ganzen Plan? Dann schreib: passt"
 
 
@@ -158,8 +161,8 @@ def _yes_to_a_part(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None
 ) -> tuple[str, bool] | None:
     """The answers before or behind a "passt" below a plan of which moss has only said a part, and whether the yes is
-    clear: a "ja" can also answer one of its questions. None: it is no such yes, or that plan was not the last thing
-    said."""
+    clear: a "ja" can also answer one of its questions. None: it is no such yes, or an unclear one long
+    after. A clear one long after makes `all_yes` ask which plan is meant."""
     short = chat_plans._state(member_id).short
     if short is None or "?" in text or not chat_plans.is_short(member_id, short[0]):
         return None
@@ -182,9 +185,10 @@ def _yes_to_a_part(
         first = _ANY_YES.fullmatch(" ".join(chat_plans._words(pieces[0])))
         yes, rest = first["yes"] if first is not None else "", text[len(pieces[0]) + 1 :].strip()
     is_clear = re.fullmatch(_CLEAR_YES, yes) is not None
-    if not yes or (rest and not is_clear) or not _was_said_last(conn, member_id, short[0], now, knew):
+    if not yes or not (is_clear or (not rest and _was_said_last(conn, member_id, short[0], now, knew))):
         return None
-    asked = (q for (n, q), one in keep.plan_questions(conn, member_id).items() if n == short[0] and one.asked_on)
+    asked = {q for (n, q), one in keep.plan_questions(conn, member_id).items() if n == short[0] and one.asked_on}
+    asked |= chat_plans._state(member_id).mentioned  # it stood there too, although it comes once more
     return rest, is_clear or all(_ASKS_OPENLY.search(thinking._fold(question)) for question in asked)
 
 
@@ -438,6 +442,15 @@ def answers(
     """The answer to a message that answers the questions of the proposal shown last. None: it is something else."""
     text = chat_plans._one_form(typed)
     _after_a_restart(conn, member_id, now)
+    try:
+        if (asked := chat_plans.shortly_answered(conn, member_id, text, now)) is not None:
+            return chat_plans._said(
+                member_id, now, _taken(conn, member_id, asked, text, now, engine, send_now, least=1)
+            )
+    except _No as no:
+        return chat_plans._said(member_id, now, no.reply)
+    if (dropped := chat_plans.not_needed(conn, member_id, text, now)) is not None:
+        return chat_plans._said(member_id, now, dropped)
     talk, state_ = chat_plans.talk_with(member_id), chat_plans._state(member_id)
     plans = _asking(conn, member_id, now)
     if talk is None or state_.shown is None:
@@ -670,6 +683,15 @@ def belongs(
         return None
     if not 0 <= now - asked.at <= chat_plans.ANSWER_SECONDS:
         return None
+    if asked.plan is None:  # to `offer_to_think`
+        if not said.yes:
+            return "Gut, dann nicht."
+        talk.letter = asked.text  # if nothing comes of it, `plane das` means it still
+        try:
+            planned = chat_plans._plan_understood(conn, member_id, asked.text, now, engine, send_now)
+        except _No as no:
+            planned = no.reply
+        return chat_plans._said(member_id, now, planned)
     if not said.yes:
         if asked.is_plan:
             talk.letter = asked.text
@@ -681,6 +703,35 @@ def belongs(
     except _No as no:
         reply = no.reply
     return chat_plans._said(member_id, now, reply)
+
+
+def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> str | None:
+    """Instead of "nicht verstanden" for "Am 27.3. fahren wir an die Ostsee": shall moss think along? Nothing is stored
+    or sent before the yes, which then goes the way of every order. None: it does not name a thing and exactly one day
+    ahead, it is about health, or something else waits for a yes."""
+    text, today = " ".join(chat_plans._one_form(typed).split()), chat_plans._today(now)
+    if chat_plans._is_long(typed) or confirm.waiting(conn, member_id):
+        return None
+    people = chat_over._people(conn, member_id)
+    if not chat_over._is_ahead(text, people) or not chat_over._is_worth_it(text, None, people):
+        return None
+    days = thinking.days_in(text, today) or chat_plans._named_days(text, today)[0]
+    if len(days) != 1 or (day := min(days)) <= today or _was_lately(day, text, today):
+        return None
+    if chat_plans._is_health(conn, member_id, text, day):
+        return None
+    chat_plans._state(member_id).belongs = chat_plans.Belongs(now, None, text)
+    return f"Am {chat_plans._long_day(day, today)}: {THINK_ALONG_TEXT}"
+
+
+THINK_ALONG_TEXT: Final = "Soll ich dafür mitdenken? Antworte ja oder nein."
+
+
+def _was_lately(day: date, text: str, today: date) -> bool:
+    """A day without a year is read as the next one: "am 3.1." in the middle of January is rather over."""
+    if str(day.year) in text or day.year == today.year:
+        return False
+    return today - thinking.HALF_YEAR <= day - timedelta(days=365) < today
 
 
 # ---- the order that waited for the names ----

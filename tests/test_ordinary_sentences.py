@@ -111,6 +111,11 @@ def test_who_may_write_is_set_on_the_pi(t: Talk, text: str) -> None:
 # ---- the state of moss ----
 
 
+@pytest.mark.parametrize("text", ["Was ist das Protokoll?", "Was gibt es morgen in der Pause?"])
+def test_what_something_is_is_no_question_about_the_state(t: Talk, text: str) -> None:
+    assert chat_state.claim(t.conn, M1, text, 0, None) is None
+
+
 def test_the_protocol_of_this_parent_only(t: Talk) -> None:
     t.say("Protokoll an")
     assert t.say("ist das protokoll noch an?") == "Ja, dein Protokoll ist an. Ausschalten und löschen: Protokoll aus"

@@ -286,10 +286,12 @@ def _fits(value: object, schema: Mapping[str, Any]) -> bool:
 class Back(dict[str, Any]):
     """An answer that came back, or one object in it. It has the words of the family, so it never shows them.
 
-    `own`, only of the whole answer: each text as it is stored -> the words in it that Claude wrote itself.
+    `own` and `knows_target` only of the whole answer. `own`: each text as it is stored -> the words in it that Claude
+    wrote itself.
     """
 
     own: Mapping[str, frozenset[str]]
+    knows_target = False  # the day of the plan came back as its placeholder, or not at all: Claude has not guessed it
 
     def __repr__(self) -> str:
         return "<answer>"
@@ -316,12 +318,32 @@ def _iso_day(text: str) -> date | None:
 _DRAWN_GAP: Final = re.compile(r"(?:(?<=\w)(:))?(?<!\w)_{2,}(?!\w)")
 
 
+def _with_good_hints(filtered: Filtered, answer: dict[str, Any]) -> dict[str, Any]:
+    """The step and the guess of a question only help. One of a wrong kind, or a guess with a link or a foreign
+    placeholder, falls away and costs nothing else."""
+
+    def good(question: object) -> object:
+        if not isinstance(question, dict):
+            return question
+        step, guess = question.get("schritt"), question.get("annahme")
+        is_text = isinstance(guess, str) and privacy.restore(filtered, [(_one_line(guess), _LONGEST)]) is not None
+        better = {"schritt": step if type(step) is int else None, "annahme": guess if is_text else None}
+        return {**question, **{key: value for key, value in better.items() if key in question}}
+
+    asked = answer.get("fragen")
+    return answer if not isinstance(asked, list) else {**answer, "fragen": [good(one) for one in asked]}
+
+
 def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
     """An answer in the schema of its run, cleaned and with the names back, each day as a date (None: not a day).
 
     None if the shape is wrong or one text has a foreign placeholder or a link: then nothing of the answer counts.
     """
-    if not isinstance(answer, dict) or not _fits(answer, _SCHEMAS[filtered.run]):
+    if not isinstance(answer, dict):
+        return None
+    if filtered.run == "durchdenken":
+        answer = _with_good_hints(filtered, answer)
+    if not _fits(answer, _SCHEMAS[filtered.run]):
         return None
     tidy = clean if filtered.run == "vorbereiten" else _one_line  # only there a text has lines
     sent: list[str] = []
@@ -363,6 +385,8 @@ def bring_back(filtered: Filtered, answer: object, today: date) -> Back | None:
 
     result: Back = _each_text(answer, put)
     result.own = own
+    target = answer.get("zieltag")
+    result.knows_target = not isinstance(target, str) or _HIDDEN_DAY.fullmatch(target) is not None
     return result
 
 
@@ -697,6 +721,12 @@ class _Text:
         lists = _RECEIVERS.finditer(self.kinds)
         return [self.who[i] for m in lists for i in range(*m.span()) if self.kinds[i] in "PU"]
 
+    def is_for_one_parent(self) -> bool:
+        """A parent behind "für", and not only "die Eltern", who can be the guests."""
+        words = list(map(self._word, self.starts, [*self.starts[1:], len(self.folded) + 1], strict=True))
+        behind = {i for m in _RECEIVERS.finditer(self.kinds) for i in range(*m.span())}
+        return any(self.kinds[i] in "PU" and re.fullmatch(_ALL_PARENTS, words[i]) is None for i in behind)
+
     def is_getting(self) -> bool:
         """ "Jonas braucht", "bekommt Papa", but not "Jonas backt und wir brauchen"."""
         words = list(map(self._word, self.starts, [*self.starts[1:], len(self.folded) + 1], strict=True))
@@ -884,7 +914,10 @@ def may_be_for_a_parent(head: Sequence[str], texts: Iterable[str], names: Sequen
     if _whose_day(reader, [title]) is not None:
         return True
     is_theirs = not title.parents() and ("N" in title.kinds or _FEAST_OF_A_CHILD.search(title.folded) is not None)
-    found = [text for one in texts if is_about_a_present(text := reader.read(one))]
+    texts = [reader.read(one) for one in texts]
+    if any(text.is_for_one_parent() for text in texts):
+        return True  # "Etwas Schönes für Papa besorgen" has no word for a present
+    found = [text for text in texts if is_about_a_present(text)]
     return any(_SECRET.search(text.folded) or text.parents() or not is_theirs for text in found)
 
 
@@ -1113,7 +1146,7 @@ _DAY_WORDS: Final = frozenset(["wann", "tag", "termin", "datum", "wochentag"])
 _ABOUT_THE_DAY: Final = _DAY_WORDS | frozenset(  # all other words of a question that asks only for the day of a feast
     """an am um zu auf fuer von mit und welchem welcher welchen welches der die das den dem ein eine einen euer eure
     euren eurer eurem ihr euch es wollt moechtet werdet wir sollt soll sollen wird werden ist sind habt gibt steht
-    findet passt schon bereits genau denn eigentlich noch lieber besten fest feststeht festgelegt geplant
+    findet hat passt schon bereits genau denn eigentlich noch lieber besten fest feststeht festgelegt geplant
     vorgesehen statt stattfinden sein feiern feiert gefeiert feier party""".split()
 )
 
@@ -1127,7 +1160,7 @@ def _is_the_feast(title: str, names: Sequence[Name]) -> bool:
     called = {_fold(word) for name in names for form in _called(name) for word in form} | _KIN | _RELATED
     words = _tokens(_fold(_WHEN.sub(" ", _CLOCK.sub(" ", _DATE.sub(" ", title)))))
     left = [word for word in words if word[0].isalpha() and not {word, word.removesuffix("s")} & called]
-    feasts = [word for word in left if _FEAST_ITSELF.fullmatch(word)]
+    feasts = [word for word in left if _FEAST_ITSELF.fullmatch(word) or word == "kinderfeier"]
     return bool(feasts) and set(left) <= _ABOUT_THE_DAY | set(feasts)
 
 
@@ -1158,6 +1191,29 @@ def _invented_day(sheet: _Sheet, back: Mapping[str, Any]) -> date | None:
     day = back["zieltag"]
     is_named = isinstance(day, date) and any(day in days_in(piece.text, sheet.today) for piece in sheet.pieces)
     return day if isinstance(day, date) and not is_named else None
+
+
+def _without_guessed_days(sheet: _Sheet, back: Back, target: date) -> Back:
+    """The answer to a request that has kept back the day of the plan. A day of a step that no text of it names is
+    a guess then. It says only how long before the plan Claude wants the step, if Claude has guessed that day too.
+    Otherwise it says no more than the order of the steps, and moss spreads them over the time that is left."""
+    named = {day for piece in sheet.pieces for day in days_in(piece.text, sheet.today)}
+    days = [step["tag"] for step in back["schritte"]]
+    # one behind the plan is pulled before it in any case (`_not_too_late`)
+    loose = [i for i, day in enumerate(days) if isinstance(day, date) and day not in named and day <= target]
+    if not loose:
+        return back
+    order = sorted({back["schritte"][i]["tag"] for i in loose})
+    left = max((target - sheet.today).days, 0)
+    guessed = back["zieltag"] if not back.knows_target else None
+    steps = list(back["schritte"])
+    for i in loose:
+        day = steps[i]["tag"]
+        before = guessed - day if guessed else timedelta(left - left * (order.index(day) + 1) // (len(order) + 1))
+        steps[i] = {**steps[i], "tag": before}
+    found = Back({**back, "schritte": steps})
+    found.own, found.knows_target = back.own, back.knows_target
+    return found
 
 
 def read_plan(
@@ -1257,6 +1313,9 @@ def read_plan(
     answered: list[Receivers] = []  # moss knows it, so this one is not missing
     called = subject.title or subject.order or subject.occasion or ""  # never as Claude calls it now
     feast = called if _is_the_feast(called, names) else ""
+    if is_birthday(feast) and not any(kind in "NPU" for kind in reader.read(feast).kinds):
+        # "Kindergeburtstag" names nobody, so "Wann hat Mika Geburtstag?" is about this day too
+        feast = " ".join([feast, *(name.name for name in names if name.rolle.casefold() == "kind")])
     for raw, mark in zip(back["fragen"], of_questions, strict=True):
         text = _stored(raw["text"], 3000)
         if text is not None and is_kept_back:
@@ -1926,6 +1985,15 @@ class _Sheet:
         sent = self._filtered([Piece(text=full, private=False, health=False, creator=NOBODY)])
         seen = isinstance(sent, Filtered) and sent.texts[0].endswith(day_text(day, last))
         return full if seen else f"{head}, {short}"
+
+    def with_kept_day(self, label: str, title: str, day: date) -> str | None:
+        """Title and a day that must not be told, if the filter surely puts a placeholder there: so Claude knows that
+        the family knows the day, as in an order that names it, and counts back from it."""
+        head = f"{label}: {title}, "
+        sent = self._filtered([Piece(text=f"{head}{day:%d.%m.%Y}", private=False, health=False, creator=NOBODY)])
+        if isinstance(sent, NotSent) or re.search(r", DATUM_\d+\Z", sent.texts[0]) is None:
+            return None
+        return f"{head}{day:%d.%m.%Y}"
 
     def event(self, label: str, event: Event, *, beside: str = "") -> str:
         head, title = f"{label}: {event.title}", f"{event.title} {beside}"
@@ -2867,7 +2935,8 @@ def think(
         return Result(back)
     # without a day of its own the plan has the one that Claude proposes
     is_told = order.day is None or is_shown or birthday is not None
-    thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told, invented=_invented_day(sheet, back[1]))
+    raw = back[1] if is_told or order.day is None else _without_guessed_days(sheet, back[1], order.day)
+    thought = read_plan(raw, subject, sheet.names, today, is_told=is_told, invented=_invented_day(sheet, raw))
     if thought is None:
         return Result("answer")
     thought = _with_lead(conn, thought, today, [text])
@@ -3065,8 +3134,10 @@ def refine(
         sheet.hide_days_of(text)
     begins = _begin(calendar, plan.target_on, plan.title, plan.occasion)
     shown_title = sheet.dated(SUBJECT, plan.title, plan.target_on, plan.end_on, at=begins)
-    sheet.add(sheet.written(numbers[0], plan.title, shown_title))
     is_shown = shown_title.endswith(day_text(plan.target_on, plan.end_on))
+    if birthday is None and shown_title.endswith((plan.title, NO_DAY)):
+        shown_title = sheet.with_kept_day(SUBJECT, plan.title, plan.target_on) or shown_title
+    sheet.add(sheet.written(numbers[0], plan.title, shown_title))
     if not is_shown:
         sheet.hide(plan.title, plan.target_on, plan.end_on)
     is_told = is_shown or birthday is not None
@@ -3118,6 +3189,8 @@ def refine(
     if isinstance(back, str):
         return Result(back)
     sent, raw = back
+    if not is_told:
+        raw = _without_guessed_days(sheet, raw, plan.target_on)
     meant = [sheet.means(sent, n) for n in raw["geklaert"]] if answers else []
     # a day stays open until a step has it, whatever Claude says
     settled = {q.text for q in meant if isinstance(q, _Asked) and not q.text.startswith(NOT_PLANNED)}

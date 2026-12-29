@@ -231,7 +231,7 @@ def test_an_old_step_that_is_over_or_stands_there_twice(
     conn: sqlite3.Connection, asked: Fake, monkeypatch: pytest.MonkeyPatch, numbered: bool
 ) -> None:
     order = Order("Fest, Karla wird am 20.2. sieben", "person", TARGET, False)
-    texts = [("Alt", "2027-01-16"), ("Putzen", "2027-01-30"), ("Putzen", "2027-02-06")]
+    texts = [("Alt", "Zieltag minus 35"), ("Putzen", "Zieltag minus 21"), ("Putzen", "Zieltag minus 14")]
     asked.answers.append(answer(*(step(*one) for one in texts), fragen=[], zieltag=None))
     number = thinking.think(conn, DOOR, order, (), asked_by=M1, now=NOW).number
     assert number is not None

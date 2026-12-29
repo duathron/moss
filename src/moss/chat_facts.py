@@ -2182,11 +2182,19 @@ def how_to_tell() -> Hint:
     return Hint(cli_text.HOW_TO_TELL_TEXT, "animals")
 
 
-def is_command(text: str) -> bool:
+_SAYS_FAMILY: Final = re.compile(r"\b(?:zur|unserer) familie\b|familienmitglied|hinzu|zeig|kennst", re.IGNORECASE)
+
+
+def is_command(text: str, *, is_asked: bool = False) -> bool:
     """Does this part answer the message itself, whatever is going on? Decided by the text alone.
 
-    No for "keine" and for a bare name: they count only as the answer to an open question of moss.
+    No for "keine" and for a bare name: they count only as the answer to an open question of moss. `is_asked`: a
+    question of a plan was the last thing said, so "Familie" and "Ben gehört auch dazu" say who is invited.
     """
+    said = _trim(_clean(text))
+    if is_asked and _SAYS_FAMILY.search(said) is None:
+        if any(form.fullmatch(said) for form in (_FAMILY, _BELONGS, _NEW_ONE)):
+            return False
     return any(_readings(text))
 
 

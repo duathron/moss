@@ -429,7 +429,8 @@ def test_g2_moss_asks_who_does_the_next_step_after_the_yes(w: World) -> None:
     number, reply = planned(w, plan(steps=steps))
     a, _, c, d = ids(w, number)
     assert reply == (
-        "Eingeplant: „Laternenfest“.\nWer kümmert sich um „Ort buchen“, du oder der andere Elternteil? "
+        "Eingeplant: „Laternenfest“.\n„alles“ zeigt dir alle vier Schritte.\n"  # moss does not know what was read
+        "Wer kümmert sich um „Ort buchen“, du oder der andere Elternteil? "
         "Ohne Antwort erinnere ich euch beide."
     )
     for who in ("ich", "beide", "der andere"):  # and the numbers work as before

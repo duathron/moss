@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import date
 from typing import Final
 
-from moss import chat_plans, memory
+from moss import chat_plans, keep, memory
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import quote
@@ -64,10 +64,16 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
         for e in memory.entries(conn, member_id, "plan", "active")
         if isinstance(e.content, Plan) and quiet.isdisjoint((e.id, _original(conn, e.id)))
     ]
+    # moss has said what it plans with instead, so nobody has to answer them any more
+    guessed = {at for at, one in keep.plan_questions(conn, member_id).items() if one.told_on is not None}
     found = [
         (entry, count)
         for _, entry in sorted(plans, key=lambda one: (one[0], one[1].id))
-        if (count := len(chat_plans.open_questions(conn, member_id, entry, today)))
+        if (
+            count := sum(
+                (entry.id, one) not in guessed for _, one in chat_plans.open_questions(conn, member_id, entry, today)
+            )
+        )
     ]
     if not found:
         return None

@@ -5649,7 +5649,10 @@ def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, n
             return None
         if answered.outcome == "not_open":
             number = answered.entry_id
-            return _newer_number(conn, member_id, number, now) or _is_a_step(conn, member_id, number)
+            if (newer := _newer_number(conn, member_id, number, now)) is not None:
+                return newer
+            at = memory.find_step(conn, member_id, number)  # in a running plan there is nothing to say yes to
+            return _is_a_step(conn, member_id, number) if at and confirm.can_answer(at[0], at[1], now) else None
         _end_free_answers(member_id)
         planned = memory.entry(conn, member_id, answered.entry_id) if answered.outcome == "activated" else None
         if planned is None or not isinstance(planned.content, Plan):

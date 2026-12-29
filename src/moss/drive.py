@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import urllib.parse
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -37,6 +38,7 @@ class There(NamedTuple):
     name: str
     size: object
     checksum: object
+    parents: object
 
 
 def _good(answer: Answer) -> Answer:
@@ -58,7 +60,7 @@ def _listed(key: str, wish: str) -> list[There]:
         "spaces": "drive",
         "orderBy": "createdTime",
         "pageSize": "1000",
-        "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum)",
+        "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,parents)",
     }
     found = google.object_in(_good(google.drive_call(key, "GET", f"{FILES}?{urllib.parse.urlencode(query)}")).body)
     files = found.get("files")
@@ -68,7 +70,7 @@ def _listed(key: str, wish: str) -> list[There]:
     for one in files:
         if not isinstance(one, dict) or not isinstance(one.get("name"), str) or not _is_id(one.get("id")):
             raise GoogleError(google.USELESS)
-        there.append(There(one["id"], one["name"], one.get("size"), one.get("sha256Checksum")))
+        there.append(There(one["id"], one["name"], one.get("size"), one.get("sha256Checksum"), one.get("parents")))
     return there
 
 
@@ -97,8 +99,11 @@ def _send(key: str, folder: str, name: str, data: bytes) -> None:
     _good(google.drive_call(key, "PUT", place, data, "application/octet-stream", SEND_SECONDS))
 
 
-def upload(key: str, outbox: Path, now: datetime) -> str:
-    """Bring there what is missing, look after each one whether it is whole, and clear only if everything is there."""
+def upload(key: str, outbox: Path, now: datetime, arrived: Callable[[], None]) -> str:
+    """Bring there what is missing, look after each one whether it is whole, and clear only if everything is there.
+
+    `arrived` is called before the clearing: when that fails, the backups are there all the same.
+    """
     names = [name for name in backup.files_in(outbox) if backup.is_name(name)]
     if not names:
         raise GoogleError("Es gibt noch keine Sicherung zum Hochladen.")
@@ -106,7 +111,7 @@ def upload(key: str, outbox: Path, now: datetime) -> str:
     folder = _folder(key)
     inside = f"'{folder}' in parents"
     there = _listed(key, inside)
-    kept: dict[str, str] = {}  # name: the id of the whole one in the Drive
+    wanted: dict[str, tuple[str, str]] = {}  # name: size and checksum here
     left_out = sent = 0
     for name in sorted(set(names) - set(old), reverse=True):  # the newest first
         with open(outbox / name, "rb") as file:
@@ -114,28 +119,44 @@ def upload(key: str, outbox: Path, now: datetime) -> str:
         if len(data) > MOST or not backup.is_sealed(data):
             left_out += 1
             continue
-        if (found := _whole(there, name, data)) is None:
-            _send(key, folder, name, data)
-            sent += 1
-            there = _listed(key, inside)
-            if (found := _whole(there, name, data)) is None:  # stop here: else each run would leave a pile of these
-                raise GoogleError("Google zeigt eine andere Größe oder Prüfsumme. Im Drive wurde nichts gelöscht.")
-        kept[name] = found.id
+        wanted[name] = str(len(data)), hashlib.sha256(data).hexdigest()
+        if name in _whole(there, wanted):
+            continue
+        before = {one.id for one in there}
+        _send(key, folder, name, data)
+        sent += 1
+        there = _listed(key, inside)
+        is_shown = any(one.name == name and one.id not in before for one in there)
+        if is_shown and name not in _whole(there, wanted):  # stop here: else each run would leave a pile of these
+            raise GoogleError("Google zeigt eine andere Größe oder Prüfsumme. Im Drive wurde nichts gelöscht.")
+    if _whole(there, wanted).keys() != wanted.keys():  # Google may show a new file a little later
+        there = _listed(key, inside)
+    kept = _whole(there, wanted)
     if left_out:
         raise GoogleError(f"Nicht verschlüsselt oder zu groß, darum nicht hochgeladen: {left_out}. Bitte nachfragen.")
+    if kept.keys() != wanted.keys():
+        raise GoogleError("Google zeigt noch nicht alles, was moss geschickt hat. Der nächste Lauf sieht wieder nach.")
+    arrived()
     gone = backup.outdated([one.name for one in there if backup.is_name(one.name)], now) or []
     cleared = 0
-    for one in there:  # also a second one of the same name, left by a run that went wrong
+    for one in there:
+        # whatever else Google may list is not ours to delete
+        if not backup.is_name(one.name) or one.parents != [folder]:
+            continue
+        # also a second one of the same name, left by a run that went wrong
         if one.name in gone or kept.get(one.name, one.id) != one.id:
             _good(google.drive_call(key, "DELETE", f"{FILES}/{one.id}"))
             cleared += 1
     return f"Im Drive angekommen: {len(kept)} Sicherungen, davon neu: {sent}. Alte dort gelöscht: {cleared}."
 
 
-def _whole(there: list[There], name: str, data: bytes) -> There | None:
-    """The file with this name whose size and checksum, as Google has them, are those of the bytes here."""
-    wanted = (name, str(len(data)), hashlib.sha256(data).hexdigest())
-    return next((one for one in there if (one.name, one.size, one.checksum) == wanted), None)
+def _whole(there: list[There], wanted: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """The ids, by name, of the files whose size and checksum, as Google has them, are those of the files here."""
+    found: dict[str, str] = {}
+    for one in there:
+        if wanted.get(one.name) == (one.size, one.checksum):
+            found.setdefault(one.name, one.id)
+    return found
 
 
 def login(port: int) -> None:
@@ -155,13 +176,11 @@ def run(outbox: Path, state: Path) -> str:
     try:
         key = google.access(google.DRIVE)
         refused.unlink(missing_ok=True)
-        done = upload(key, outbox, datetime.now(UTC))
+        return upload(key, outbox, datetime.now(UTC), (state / "gut").touch)
     except GoogleError as exc:
         if exc.problem == "login":
             refused.touch()
         raise
-    (state / "gut").touch()
-    return done
 
 
 def main() -> int:

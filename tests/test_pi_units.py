@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from pi_world import BREW_PYTHON, PI
 
+from moss import google
+
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wall.conf"
 FETCH = UNITS / "moss-backup.service.d/fetch.conf"
@@ -191,3 +193,10 @@ def test_a_timer_is_what_the_table_says_and_stops_with_the_target(name, more):
     unit = read(UNITS / f"moss-{name}.timer")
     assert unit.pop("Description")
     assert unit == {"PartOf": ["moss.target"], **more}
+
+
+def test_the_check_looks_at_every_file_of_google():
+    text = (PI / "commands/check.sh").read_text()
+    for folder, name in (("kalender", google.KEY_FILE), ("drive", google.DRIVE_KEY_FILE)):
+        for one in (google.CLIENT_FILE, name):
+            assert text.count(f"{folder}/.config/moss/{one}") == 2, one  # who may read it, and that nobody else can

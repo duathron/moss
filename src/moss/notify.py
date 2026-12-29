@@ -86,6 +86,11 @@ def may_send(kind: Literal["followup", "rhythm"], counted: int, now: datetime) -
     return kind == "followup" or counted < (MAX_A_DAY if now.time() >= EVENING else MAX_A_DAY - 1)
 
 
+def _is_this_week(day: str | None, today: date) -> bool:
+    """Was that less than seven days ago? A day in the future does not count: the clock was wrong."""
+    return day is not None and timedelta(0) <= today - date.fromisoformat(day) < timedelta(days=7)
+
+
 def reply_now(send: Send, sender: Sender) -> Callable[[str], None]:
     """For an answer in two parts: sends the first one at once. It counts nothing and ends no talk."""
     return lambda text: send(Outbound(sender, text))
@@ -522,9 +527,9 @@ class Round:
                 question = visits.question(self._conn, member, since, int(at.timestamp()))
                 is_asked = True
             wrong = self._copies(int(at.timestamp()))
-            known = memory.marker(self._conn, f"stale-{member}") or ""
-            news = [line for number, line in (wrong or {}).items() if str(number) not in known]
-            unread = "\n".join(filter(None, (briefing.calendar_text(self._conn, member, at), *news)))
+            heard = memory.marks(self._conn, member, "stale")
+            news = [number for number in wrong or {} if not _is_this_week(heard.get(number), today)]
+            unread = [briefing.calendar_text(self._conn, member, at), *((wrong or {})[number] for number in news)]
             extra = more.daily(self._conn, member, today, last, int(at.timestamp()), is_asked=bool(question))
             text = briefing.daily_text(
                 self._conn,
@@ -532,7 +537,7 @@ class Round:
                 [item for item in items if item.block != "overdue" or item.number not in extra.steps],
                 today,
                 appointments=dates,
-                unread=unread,
+                unread="\n".join(filter(None, unread)),
                 visits=question,
                 extra=extra.blocks,
                 last=extra.last,
@@ -549,16 +554,18 @@ class Round:
             self._mark(f"visits-{member}", today if sent and is_asked else since)
             if sent and question:
                 chat_plans.ask_about_visits(member, int(at.timestamp()), since)
-            if wrong is not None:  # told once; what is over may be told again when it comes back
-                told_of = "".join(str(number) for number in wrong if sent or str(number) in known)
-                memory.set_marker(self._conn, f"stale-{member}", told_of or "0")
+            if wrong is not None:  # what is over is told at once when it comes back
+                for number in heard.keys() - wrong.keys():
+                    memory.clear_marker(self._conn, f"stale-{member}-{number}")
             if sent:
+                for number in news:
+                    self._mark(f"stale-{member}-{number}", today)
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
                 extra.sent()
                 self._pass_due = True  # it may have asked about words
 
         is_due = any(item.block != "counted" for item in items)
-        has_news = bool(is_due or dates or unread or question or extra.sends)
+        has_news = bool(is_due or dates or any(unread) or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
             if not (has_news or extra.blocks or extra.last):
                 text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, briefing.counted_text(len(items)))))

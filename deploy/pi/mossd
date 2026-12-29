@@ -553,9 +553,8 @@ sudo rm $ZURUECK$zeile"
         install -m 0644 "$1" "$HOLEN/$name"
         quelle=$HOLEN/$name
     fi
-    sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein, danach Enter. Du siehst nichts davon."
-    # Else the terminal cuts a line after 4096 characters, and the whole key can stand in one.
-    [[ -z $TASTEN ]] || stty -icanon min 1 time 0
+    sag "Kopiere den PRIVATEN Schlüssel aus dem Passwortmanager und füge ihn hier ein, danach Enter. Du siehst nichts davon.
+Geht es dann nicht weiter: Strg-D."
     while IFS= read -r zeile || [[ -n $zeile ]]; do
         [[ $zeile =~ ^[A-Za-z]+:\  ]] || schluessel+=$zeile$'\n' # "Comment: …" is not part of the key
         [[ $zeile != *'-----END PGP '* ]] || break

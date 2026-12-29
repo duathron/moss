@@ -740,6 +740,13 @@ def test_a_real_key_pasted_at_a_terminal_brings_the_backup_back(pi, key, note):
     assert private.splitlines()[5] not in screen + history
 
 
+def test_without_the_key_in_the_clipboard_ctrl_d_ends_it_with_the_reason(pi):
+    """Whoever copied the command after the key pastes the command."""
+    screen, _ = pasted(pi, "", ["sudo mossd restore\n", 0.5, "\x04"])
+    assert "Strg-D" in screen.partition("Das war nicht der private Schlüssel.")[0]
+    assert "nicht mehr in der" in screen and "Nichts zurückgeholt." in screen
+
+
 def pasted(pi, before, pieces):
     (pi.outbox / "moss-20261224T023000Z.db.gpg").write_text("x")
     home = pi.folder / "home"

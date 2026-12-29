@@ -66,6 +66,24 @@ grep -rls 'PGP PRIVATE KEY' ~/.zsh_history ~/.zsh_sessions
 Open each file it names, for example with `nano ~/.zsh_history`, delete everything from the line with `BEGIN` to the line
 with `END`, and save. Close the window, open a new one and type the second line again: it must name no file.
 
+If it happened **on the Pi**, in that window there:
+
+```sh
+unset HISTFILE
+grep -n 'PRIVATE KEY BLOCK' ~/.bash_history
+```
+
+If it shows nothing, the key is not in the file: close the window, and that was all. Else each line begins with its
+number. Delete from the line with `BEGIN` to the next one with `END`, here with 210 and 224 as an example; if both stand
+in one line, write its number twice. Look again after each time, for the numbers change:
+
+```sh
+sed -i '210,224d' ~/.bash_history
+grep -n 'PRIVATE KEY BLOCK' ~/.bash_history
+```
+
+When nothing is shown any more, close the window.
+
 The public key is now in `~/moss-backup-public.asc`. It is not secret, but nobody else may change it. If moss runs on
 the Pi, bring it there as in step 4 of `docs/pi.md`: copy it into your home folder, and the command there puts it in its
 place. It does not belong in `~/.gnupg`. If moss runs on this Mac, leave it where it is.
@@ -264,8 +282,11 @@ After an error the next hour tries again by itself. What you had moss forget sta
 and what is deleted may lie in iCloud under "Recently Deleted" for some weeks more.
 
 To end it: on the Mac `launchctl bootout "gui/$(id -u)/de.moss.fetch"`, then delete
-`~/Library/LaunchAgents/de.moss.fetch.plist`; on the Pi `sudo rm /etc/ssh/moss-abholen.keys`. After a new version of
-moss in the repo, run `sh deploy/mac/setup.sh` again: the job uses a copy of its own.
+`~/Library/LaunchAgents/de.moss.fetch.plist`; on the Pi
+`sudo rm /etc/ssh/moss-abholen.keys /var/lib/moss-abholen/angekommen`. Without the second file moss forgets that a Mac
+ever fetched, and stops saying every week that it does not come.
+
+After a new version of moss in the repo, run `sh deploy/mac/setup.sh` again: the job uses a copy of its own.
 
 ## 6. From the Raspberry Pi into Google Drive
 
@@ -305,13 +326,14 @@ folder, remove the access of moss at `myaccount.google.com/connections`, and do 
 of the **moss** account there, the login for the calendar ends too: then do both again.
 
 The Pi looks at 4, 10, 16 and 22 o'clock and brings up what is new. If nothing has arrived for two days, moss says so
-once in the briefing. `journalctl -u moss-upload -n 20` says why:
+in the briefing, and again every week. `journalctl -u moss-upload -n 20` says why:
 
 | It says | What to do |
 |---|---|
 | `Google nimmt die Anmeldung nicht an`, `nicht bei Google angemeldet` | `sudo mossd drive login` |
 | `Status 403` | Is the Google Drive API switched on (1)? Is the Drive full? |
 | `Google ist nicht erreichbar` | Is the internet there? The next run tries again |
+| `zeigt noch nicht alles` | Nothing, the next run looks again. Stands there for days: ask |
 | `andere Größe oder Prüfsumme`, `Nicht verschlüsselt`, `keinen Ort bei sich` | Stop and ask. Nothing was deleted |
 
 **Get one back from there.** In the browser on the Mac, as the moss account, download the newest file from the folder.

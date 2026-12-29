@@ -21,11 +21,11 @@ from moss.scheduler import TZ
 
 LATE: Final = 48 * 3600
 LATE_FOR_THE_MAC: Final = 7 * 24 * 3600
-SETTLED: Final = 20 * 3600  # after a power cut each service gets its next turn first, before moss complains
+SETTLED: Final = 8 * 3600  # after a power cut the backup runs at once, the upload again within 6 hours: they go first
 AHEAD: Final = 3600  # a time further in the future says nothing: the clock was wrong
 
-LOOK: Final = "Was los ist, zeigt am moss-Gerät: sudo mossd status"
-BACKUP, UPLOAD, LOGIN, MAC = 1, 2, 3, 4  # stored in the marker `stale-*`, so they never change
+LOOK: Final = "Schau am Pi nach: sudo mossd status"
+BACKUP, UPLOAD, LOGIN, MAC = 1, 2, 3, 4  # stored in the marker `stale-*-*`, so they never change
 
 
 class Watch:
@@ -49,23 +49,21 @@ class Watch:
 
         last = _time(self._stand / "backup" / "gut", now)
         if now - (_time(self._stand / "chat", now) or 0 if last is None else last) > LATE:
-            since = (
-                f"Seit {day(last)} ist keine Sicherung von moss gelungen." if last else "Eine Sicherung von moss fehlt."
-            )
+            since = f"Seit {day(last)} klappt die Sicherung nicht." if last else "Mir fehlt eine Sicherung."
             return {BACKUP: f"{since} {LOOK}"}
         found = {}
         begun, last = _time(self._stand / "upload", now), _time(self._stand / "upload" / "gut", now)
         if begun is not None and now - (begun if last is None else last) > LATE:
             since = f"Seit {day(last)} kommt" if last else "Bisher kam"
-            text = f"{since} keine Sicherung in Google Drive an."
+            text = f"{since} keine Sicherung im Google Drive an."
             if _time(self._stand / "upload" / "anmelden", now) is not None:
-                found[LOGIN] = f"{text} Google verlangt eine neue Anmeldung, am moss-Gerät: sudo mossd drive login"
+                found[LOGIN] = f"{text} Google will eine neue Anmeldung, am Pi: sudo mossd drive login"
             else:
                 found[UPLOAD] = f"{text} {LOOK}"
         last = _time(self._mac, now)
         if last is not None and now - last > LATE_FOR_THE_MAC:
             since = f"seit {day(last)}" if last else "schon länger"
-            found[MAC] = f"Der Mac hat {since} keine Sicherung geholt. Bitte schaltet ihn zu Hause im WLAN ein."
+            found[MAC] = f"Der Mac hat {since} keine Sicherung geholt. Mach ihn zu Hause im WLAN mal an."
         return found
 
 

@@ -18,14 +18,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M2
+from confirm_world import M1, M2
 from test_backup import Keys, keys, needs_gpg
 from test_calendar import Family, never
 from test_google import CLIENT, CODE, HOUR, REFRESH, Reply, browser
 from test_smoke import enrolled
 
 from moss import __main__ as entry
-from moss import backup, copies, drive, google, notify, thinking
+from moss import backup, copies, drive, google, memory, notify, thinking
 from moss import calendar as calendar_module
 from moss.lookahead import Thinking
 from moss.scheduler import TZ
@@ -59,6 +59,7 @@ class Drive:
         self.lies: dict[str, object] = {}
         self.replies: dict[str, Reply] = {}  # by method
         self.location: str | None = SESSION
+        self.unseen = 0  # so many lists do not show the newest files yet
         self._patch, self._capsys = monkeypatch, capsys
         monkeypatch.setattr(google, "FOLDER", str(self.home))
         monkeypatch.setattr(google, "BROWSER_SECONDS", 0.2)
@@ -94,13 +95,19 @@ class Drive:
         if method == "GET":
             wish = dict(urllib.parse.parse_qsl(query))
             assert "trashed = false" in wish["q"] and wish["spaces"] == "drive"
-            return Reply(200, {"files": [self._shown(one) for one in self.files.values() if fits(one, wish["q"])]})
+            found = [one for one in self.files.values() if fits(one, wish["q"])]
+            if self.unseen and [one for one in found if one.get("is_sent")]:
+                self.unseen -= 1
+                found = [one for one in found if not one.get("is_sent")]
+            return Reply(200, {"files": [self._shown(one) for one in found]})
         if method == "DELETE":
             del self.files[path.rsplit("/", 1)[1]]
             return Reply(204)
         if method == "PUT":
             assert f"https://www.googleapis.com{target}" == SESSION and body is not None
-            return Reply(200, {"id": self.add(self.waiting["name"], body, self.waiting["parents"][0])})
+            number = self.add(self.waiting["name"], body, self.waiting["parents"][0])
+            self.files[number]["is_sent"] = True
+            return Reply(200, {"id": number})
         about = json.loads(body or b"")
         if path == "/upload/drive/v3/files":
             self.waiting = about
@@ -114,12 +121,13 @@ class Drive:
             return {"id": one["id"], "name": one["name"]}
         data = one["data"]
         about = {"size": str(len(data)), "sha256Checksum": hashlib.sha256(data).hexdigest()} | self.lies
-        return {"id": one["id"], "name": one["name"], **{key: value for key, value in about.items() if value}}
+        there = {"id": one["id"], "name": one["name"], "parents": one["parents"]}
+        return there | {key: value for key, value in about.items() if value}
 
 
 def fits(one: dict[str, Any], wish: str) -> bool:
     if parent := re.search(r"'(\w+)' in parents", wish):
-        return parent[1] in one.get("parents", [])
+        return parent[1] in one.get("parents", []) or bool(one.get("is_stray"))
     return f"name = '{one['name']}'" in wish and f"mimeType = '{one.get('mimeType')}'" in wish
 
 
@@ -229,6 +237,49 @@ def test_retention_keeps_the_last_three_and_every_other_file(world: Drive, seale
 
 
 @needs_gpg
+def test_only_files_in_our_folder_are_ever_deleted(world: Drive, sealed: bytes) -> None:
+    """Even if Google lists others, because it reads the question or the scope in another way."""
+    fill(world, sealed, 1, 2, 3)
+    assert world.run()[0] == 0
+    for days in (40, 1):
+        world.files[world.add(name_of(days), b"of somebody else", "elsewhere")]["is_stray"] = True
+    world.add(name_of(50), sealed)
+    assert world.run()[1].endswith("Alte dort gelöscht: 1.\n")
+    assert world.names() == sorted([name_of(1), name_of(1), name_of(2), name_of(3), name_of(40)])
+
+
+@needs_gpg
+def test_when_only_the_clearing_fails_the_backups_have_arrived(world: Drive, sealed: bytes) -> None:
+    fill(world, sealed, 1, 2, 3)
+    world.replies = {"PUT": Reply(500)}
+    assert world.run()[0] == 4 and not (world.state / "gut").exists()  # null control: here they have not
+    world.replies = {}
+    assert world.run()[0] == 0
+    (world.state / "gut").rename(world.state / "weg")
+    world.add(name_of(40), sealed)
+    world.replies = {"DELETE": Reply(500)}
+    assert world.run()[0] == 4 and (world.state / "gut").exists() and name_of(40) in world.names()
+
+
+@needs_gpg
+@pytest.mark.parametrize(("unseen", "is_there"), [(0, True), (3, True), (4, False)])
+def test_a_list_that_is_late_does_not_stop_the_others(world: Drive, sealed: bytes, unseen: int, is_there: bool) -> None:
+    fill(world, sealed, 1, 2, 3)
+    assert world.files == {}
+    world.unseen = unseen
+    code, out = world.run()
+    assert len(world.names()) == 3  # each was sent, and only once
+    assert (code == 0) == (world.state / "gut").exists() == is_there and ("noch nicht alles" in out) != is_there
+    assert world.run() == (0, "Im Drive angekommen: 3 Sicherungen, davon neu: 0. Alte dort gelöscht: 0.\n")
+
+
+@needs_gpg
+def test_what_is_outdated_here_does_not_go_up(world: Drive, sealed: bytes) -> None:
+    fill(world, sealed, 1, 2, 3, 40)
+    assert world.run() == (0, "Im Drive angekommen: 3 Sicherungen, davon neu: 3. Alte dort gelöscht: 0.\n")
+
+
+@needs_gpg
 def test_with_a_file_from_the_future_nothing_is_deleted(world: Drive, sealed: bytes) -> None:
     fill(world, sealed, 1, 2, 3)
     world.files["f1"] = {"id": "f1", "name": drive.FOLDER, "mimeType": drive.FOLDER_KIND}
@@ -275,7 +326,8 @@ def test_a_redirect_is_an_error_and_says_nothing_of_google(
 
 def test_an_answer_that_is_no_list_is_refused(world: Drive) -> None:
     (world.outbox / name_of(1)).touch()
-    for body in ({"files": 5}, {"files": [{"id": f"../{LEAK}", "name": "x"}]}, {"files": [], "nextPageToken": "x"}, []):
+    part = [{"files": [], "nextPageToken": "x"}, {"files": [], "incompleteSearch": True}]
+    for body in ({"files": 5}, {"files": [{"id": f"../{LEAK}", "name": "x"}]}, *part, []):
         world.replies = {"GET": Reply(200, body)}
         code, out = world.run()
         assert code == 4 and "unbrauchbar" in out and LEAK not in out
@@ -336,12 +388,12 @@ def test_a_login_that_ended_is_noted_until_it_works_again(world: Drive, sealed: 
 # ---- what the parents are told -----------------------------------------------------------------------------------
 
 HOURS = 3600
-LOOK = " Was los ist, zeigt am moss-Gerät: sudo mossd status"
-NO_BACKUP = f"Seit Fr 19.02. ist keine Sicherung von moss gelungen.{LOOK}"
-NO_UPLOAD = f"Seit Fr 19.02. kommt keine Sicherung in Google Drive an.{LOOK}"
-NO_LOGIN = "Seit Fr 19.02. kommt keine Sicherung in Google Drive an. Google verlangt eine neue Anmeldung, "
-NO_LOGIN += "am moss-Gerät: sudo mossd drive login"
-NO_MAC = "Der Mac hat seit Di 09.02. keine Sicherung geholt. Bitte schaltet ihn zu Hause im WLAN ein."
+LOOK = " Schau am Pi nach: sudo mossd status"
+NO_BACKUP = f"Seit Fr 19.02. klappt die Sicherung nicht.{LOOK}"
+NO_UPLOAD = f"Seit Fr 19.02. kommt keine Sicherung im Google Drive an.{LOOK}"
+NO_LOGIN = "Seit Fr 19.02. kommt keine Sicherung im Google Drive an. Google will eine neue Anmeldung, "
+NO_LOGIN += "am Pi: sudo mossd drive login"
+NO_MAC = "Der Mac hat seit Di 09.02. keine Sicherung geholt. Mach ihn zu Hause im WLAN mal an."
 
 
 class Told(Family):
@@ -366,7 +418,7 @@ class Told(Family):
         os.utime(path, (at, at))
 
     def now_at(self) -> int:
-        return int(datetime(2027, 2, self.day, 6, 45, tzinfo=TZ).timestamp())
+        return int((datetime(2027, 2, 1, 6, 45, tzinfo=TZ) + timedelta(days=self.day - 1)).timestamp())
 
     def morning(self) -> list[str]:
         """What the briefing of this day says to each parent. Then it is the next day."""
@@ -406,7 +458,7 @@ def told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capture
         (dict.fromkeys(("moss-stand/backup/gut", "moss-stand/upload/gut", "moss-abholen/angekommen"), 99), NO_BACKUP),
     ],
 )
-def test_a_trouble_is_told_once_to_both_and_again_only_if_it_comes_back(
+def test_a_trouble_is_told_to_both_not_every_day_and_at_once_if_it_comes_back(
     told: Told, files: dict[str, float], line: str
 ) -> None:
     assert told.morning() == ["", ""]  # null control: all is well
@@ -428,7 +480,7 @@ def test_a_trouble_is_told_once_to_both_and_again_only_if_it_comes_back(
 @pytest.mark.parametrize(
     ("name", "limit", "word"),
     [
-        ("moss-stand/backup/gut", 48, "gelungen"),
+        ("moss-stand/backup/gut", 48, "klappt"),
         ("moss-stand/upload/gut", 48, "Google"),
         ("moss-abholen/angekommen", 7 * 24, "Mac"),
     ],
@@ -441,6 +493,25 @@ def test_the_limits(told: Told, name: str, limit: int, word: str) -> None:
     assert word in told.morning()[0]
 
 
+def test_a_trouble_that_lasts_is_told_again_every_week(told: Told) -> None:
+    told.ago("moss-stand/backup/gut", 75)
+    line = f"Guten Morgen. {NO_BACKUP}"
+    assert [told.morning() for _ in range(7)] == [[line] * 2] + [["", ""]] * 6
+    told.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))  # no briefing on the day it is due
+    assert told.morning() == [line, ""]
+    told.conn.execute("UPDATE member SET active = 1 WHERE id = ?", (M2,))
+    assert told.morning() == ["", line]
+    assert [told.morning() for _ in range(6)] == [["", ""]] * 5 + [[line, ""]]
+
+
+def test_a_briefing_that_was_given_up_told_nobody(told: Told) -> None:
+    told.ago("moss-stand/backup/gut", 75)
+    memory.set_marker(told.conn, "sending", f"2027-02-22-{M1}-{notify._KINDS.index('daily')}-0-2")  # tried twice
+    line = f"Guten Morgen. {NO_BACKUP}"
+    assert told.morning() == ["", line]
+    assert told.morning() == [line, ""]
+
+
 def test_each_parent_is_told_for_themselves(told: Told) -> None:
     told.day += 1
     told.ago("moss-stand/backup/gut", 99)
@@ -451,7 +522,7 @@ def test_each_parent_is_told_for_themselves(told: Told) -> None:
 
 
 def test_a_missing_or_broken_file_is_told_but_not_on_a_new_device(told: Told) -> None:
-    missing = f"Guten Morgen. Eine Sicherung von moss fehlt.{LOOK}"
+    missing = f"Guten Morgen. Mir fehlt eine Sicherung.{LOOK}"
     (told.lib / "moss-stand/backup/gut").rename(told.lib / "weg")
     told.ago("moss-stand/chat", 30)  # moss is new here
     assert told.morning() == ["", ""]
@@ -466,26 +537,42 @@ def test_a_missing_or_broken_file_is_told_but_not_on_a_new_device(told: Told) ->
     assert told.morning() == [missing] * 2
 
 
+def test_a_time_that_cannot_be_read_is_not_a_new_device(told: Told) -> None:
+    told.ago("moss-stand/chat", 30)
+    (told.lib / "moss-stand/backup").rename(told.lib / "weg")
+    (told.lib / "moss-stand/backup").touch()  # a file where the folder should be
+    assert told.morning() == [f"Guten Morgen. Mir fehlt eine Sicherung.{LOOK}"] * 2
+
+
 def test_an_upload_that_never_worked_and_one_that_was_never_set_up(told: Told) -> None:
     folder = told.lib / "moss-stand/upload"
     (folder / "gut").rename(told.lib / "weg")
     told.ago("moss-stand/upload", 30)
     assert told.morning() == ["", ""]
-    assert told.morning() == [f"Guten Morgen. Bisher kam keine Sicherung in Google Drive an.{LOOK}"] * 2
+    assert told.morning() == [f"Guten Morgen. Bisher kam keine Sicherung im Google Drive an.{LOOK}"] * 2
     folder.rename(told.lib / "nie")
     told.ago("moss-stand/backup/gut", 1)
     told.conn.execute("DELETE FROM app_meta WHERE key LIKE 'stale-%'")
     assert told.morning() == ["", ""]
 
 
-def test_after_a_power_cut_the_services_come_first(told: Told) -> None:
-    told.day += 1
-    told.ago("moss-stand/backup/gut", 75)
-    told.day -= 1
-    told.runs = 19 * HOURS
-    assert told.morning() == ["", ""]
-    told.runs = 21 * HOURS
-    assert "ist keine Sicherung von moss gelungen" in told.morning()[1]
+@pytest.mark.parametrize(
+    ("hours", "backup_at", "upload_at", "said"),
+    [
+        (7, 55, 55, ""),  # on again in the night, and nothing has caught up yet
+        (9, 8.9, 5, ""),  # on again in the evening: the backup ran at once, the upload had its second chance
+        (9, 57, 57, "klappt die Sicherung nicht"),  # null control: they had their chance and did not work
+        (9, 8.9, 57, "kommt keine Sicherung im Google Drive an"),
+    ],
+)
+def test_after_two_days_without_power_the_services_come_first(
+    told: Told, hours: float, backup_at: float, upload_at: float, said: str
+) -> None:
+    told.runs = int(hours * HOURS)
+    told.ago("moss-stand/backup/gut", backup_at)
+    told.ago("moss-stand/upload/gut", upload_at)
+    told.ago("moss-abholen/angekommen", 57)
+    assert [said in text and bool(text) == bool(said) for text in told.morning()] == [True, True]
 
 
 @pytest.mark.parametrize("is_given", [True, False])
@@ -500,7 +587,7 @@ def test_the_running_moss_says_it_only_with_the_option(
     monkeypatch.setattr(entry, "wall_clock", lambda: datetime(2027, 2, 22, 6, 45, tzinfo=TZ))
     monkeypatch.setattr(entry, "run", lambda channel, *, tick, **_: tick() or 0)
     assert entry.main() == 0
-    assert ("Eine Sicherung von moss fehlt." in capsys.readouterr().out) == is_given
+    assert ("Mir fehlt eine Sicherung." in capsys.readouterr().out) == is_given
 
 
 def test_the_calendar_never_asks_for_the_drive() -> None:

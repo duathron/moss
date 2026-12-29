@@ -349,8 +349,9 @@ The backups lie on the Pi, in `/var/lib/moss-ausgang`, encrypted, for 14 days. *
 broken card takes them along.** So let your Mac fetch them into iCloud Drive every hour: `docs/backup.md`, step 5, ten
 minutes, once. The Pi can also bring them into the Google Drive of the moss account by itself, without the Mac: step 6
 there. When for two days no backup has worked or none has arrived in the Drive, or when the Mac has fetched none for
-seven days, moss says so to both parents in the briefing, once. After each start it waits 20 hours with that. A backup you make by hand with `mossd backup` travels only after the next night. If one has to leave the
-Pi now:
+seven days, moss says so to both parents in the briefing, and again every week until it works. After each start it waits
+8 hours with that. No Mac any more: the end of step 5 there. A backup you make by hand with `mossd backup` travels only
+after the next night. If one has to leave the Pi now:
 
 ```sh
 sudo systemctl start moss-backup

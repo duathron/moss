@@ -1409,7 +1409,7 @@ def by_hand(source: str) -> list[str]:
                 for call in ast.walk(n)
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                 and call.func.id in ("quote", "_quoted", "_words", "_cmd", "_dated", "_step_line", "_title", "_day",
-                                     "_source")
+                                     "_source", "_spoken")
                 for x in ast.walk(call)
             }  # fmt: skip
             found += [
@@ -1430,9 +1430,12 @@ def by_hand(source: str) -> list[str]:
 
 # No messages: the texts of the two steps of a check-up are only compared, and two notes become one before it is stored.
 # What a parent has typed just now goes back into a command, and texts are put together to be judged or stored.
-# An answer stands bare behind its question in quotation marks.
+# An answer stands bare behind its question in quotation marks. "Dafür habe ich acht Schritte im Kopf" and "Sonst frage
+# ich Ende Januar noch einmal" are no commands.
 NO_MESSAGE = [
     "answer_text: text",
+    *["_first_text: ich "] * 2,
+    "_asks: ich ",
     *["split_answer: text"] * 2,  # a line that goes on with the one above
     *["_question_after: occasion"] * 3,
     "asks_by_itself: occasion",

@@ -270,10 +270,10 @@ def ask_for_the_number(w: World) -> str:
 
 
 def ask_who(w: World) -> str:
-    seen(w.conn, add(w.conn, plan("Fasching")))  # its number must not be the answer to "Wer macht was?"
+    seen(w.conn, add(w.conn, plan("Fasching")))  # its number must not be the answer to the question who does it
     number = seen(w.conn, add(w.conn, plan()))
-    assert "Wer macht was?" in say(w, f"ja {number}")
-    return chat_plans.WHO_WITH_NUMBER
+    assert "Wer kümmert sich um" in say(w, f"ja {number}")
+    return chat_plans.WHO_THEN
 
 
 @pytest.mark.parametrize(("ask", "text"), [(ask_for_the_number, "ok"), (ask_who, "ja")])
@@ -424,24 +424,16 @@ def planned(w: World, content: Plan, *, private: bool = False) -> tuple[int, str
     return number, say(w, f"ja {number}")
 
 
-def test_g2_the_open_steps_are_named_after_the_yes(w: World) -> None:
+def test_g2_moss_asks_who_does_the_next_step_after_the_yes(w: World) -> None:
     steps = (step("Ort buchen"), step("Saft kaufen", owner="both"), step("Musik"), step("Kuchen backen"))
     number, reply = planned(w, plan(steps=steps))
     a, _, c, d = ids(w, number)
     assert reply == (
-        f"Eingeplant: „Laternenfest“.\nNoch hat niemand {a}, {c} und {d}. Wer macht was? Schreib ich, beide oder der "
-        "andere und dahinter die Nummern. Ohne Antwort erinnere ich euch beide."
+        "Eingeplant: „Laternenfest“.\nWer kümmert sich um „Ort buchen“, du oder der andere Elternteil? "
+        "Ohne Antwort erinnere ich euch beide."
     )
-    for who in ("ich", "beide", "der andere"):  # each of the named words works with these numbers
+    for who in ("ich", "beide", "der andere"):  # and the numbers work as before
         assert say(w, f"{who} {a} {c} {d}").startswith(("Du machst", "Für euch beide", "Übergeben an"))
-
-
-def test_g2_one_open_step(w: World) -> None:
-    number, reply = planned(w, plan(steps=(step(),)))
-    assert reply.endswith(
-        f"Noch hat niemand {ids(w, number)[0]}. Wer macht das? Schreib ich, beide oder der andere und dahinter die "
-        "Nummer. Ohne Antwort erinnere ich euch beide."
-    )
 
 
 @pytest.mark.parametrize("case", ["taken", "private", "alone"])

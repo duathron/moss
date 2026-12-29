@@ -89,6 +89,11 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert say.waits == ["Ich denke nach. Das dauert bis zu einer halben Minute."] and len(claude.sent) == 1
     assert "Theater am 20.2." in claude.text and "plane" not in claude.text
     assert reply == (
+        "Bis dahin sind es gut fünf Wochen. Die Karten sind oft früh weg. Dazu schlage ich vor:\n"
+        "• Karten kaufen, bis 1. Februar\nWo?\n(„passt“ plant es ein. Ihr könnt es beide lesen.)"
+    )
+    reply = say("alles")
+    assert reply == (
         f"{chat_plans.plan_text(say.conn, M1, number, NOW)}\n"
         "Die Fragen kannst du bis morgen auch einfach so beantworten. "
         "Deine Antworten lest ihr beide."
@@ -319,7 +324,7 @@ LONG = "Liebe Eltern, " + "wir freuen uns sehr auf den Abend mit allen Kindern u
 )
 def test_a_long_letter_goes_to_claude_and_not_to_the_limit_of_the_code(say: Chat, claude: Fake, text: str) -> None:
     claude.answers.append(answer(fragen=[]))
-    assert say(f"plane {text}").startswith("Vorschlag ")
+    assert say(f"plane {text}").startswith("„Theater“ ist am 20. Februar.")
     [number] = open_plans(say.conn)
     assert len(claude.sent) == 1 and content(say.conn, number).origin == "text"
 
@@ -383,9 +388,9 @@ def test_the_end_of_a_time_is_no_missed_deadline(say: Chat, claude: Fake) -> Non
     reply = say(SPAN)
     found = content(say.conn, open_plans(say.conn)[-1])
     assert (found.target_on, found.end_on, found.questions) == (date(2027, 8, 7), date(2027, 8, 21), ())
-    assert "Frist" not in reply and "21.08." in reply
+    assert "Frist" not in reply and "bis zum 21. August" in reply
     reply = say("plane Zelten vom 7.8. bis 21.8., Anmeldung bis 3.6.")  # null control: another day is still named
-    assert "03.06." in reply and "Frist" in reply
+    assert "03.06." in reply and "Das kann eine Frist sein" in reply
 
 
 def test_the_end_of_a_time_in_a_letter_is_asked_about(say: Chat, claude: Fake) -> None:
@@ -414,7 +419,7 @@ def test_a_letter_waits_until_it_is_planned(say: Chat, claude: Fake) -> None:
     say("Hilfe")
     say("Danke dir")
     claude.answers.append(answer(fragen=[]))
-    assert say("plane das").startswith("Vorschlag ") and "gehen wir ins Theater" in claude.text
+    assert "„Karten kaufen“" in say("plane das") and "gehen wir ins Theater" in claude.text
     say("Hilfe")
     assert say("plane das").startswith("Welchen Text meinst du?")
 
@@ -443,7 +448,7 @@ def test_t37_the_message_before_is_planned_as_a_letter(say: Chat, claude: Fake) 
     say(LETTER)
     assert claude.sent == []
     claude.answers.append(answer())
-    assert say("plane das").startswith("Vorschlag ")
+    assert "„Karten kaufen“" in say("plane das")
     [number] = open_plans(say.conn)
     assert content(say.conn, number).origin == "text" and "Brot" in claude.text
 
@@ -476,7 +481,7 @@ def test_a_failed_letter_can_be_tried_again_and_a_planned_one_not_twice(say: Cha
         assert say("plane das").startswith(
             "Ich kann gerade nicht nachdenken. Versuch es später noch einmal mit: plane das"
         )
-    assert say("plane das").startswith("Vorschlag ")
+    assert "„Karten kaufen“" in say("plane das")
     assert say("plane das").startswith("Welchen Text meinst du?") and len(claude.sent) == 3
 
 
@@ -495,7 +500,10 @@ def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -
     reply = say("fertig")
     assert claude.text.index("Wie viele kommen?") < claude.text.index("8") and "im Garten" in claude.text
     [new] = open_plans(say.conn)
-    assert new != number and f"Vorschlag {new} ersetzt {number}." in reply
+    assert new != number and reply == (
+        "Neu dazu:\n• Stühle leihen, bis 3. Februar\nFällt weg: „Karten kaufen“.\n"
+        "(„passt“ plant es ein, „alles“ zeigt alle Schritte)"
+    )
     assert say("fertig").startswith("Du hast noch nichts geantwortet.")
 
 
@@ -524,15 +532,9 @@ def test_t32_a_letter_without_a_question_is_part_of_the_answer(say: Chat, claude
 def test_t27_a_bare_word_decides_nothing(say: Chat, claude: Fake) -> None:
     number = started(say, claude)
     reply = say("nein")
-    assert reply == (
-        f"Schreib bitte die Nummer dazu, wenn du den ganzen Vorschlag meinst: nein {number}.\n"
-        "Meinst du nur Frage a, dann schreib: a: nein"
-    )
-    assert say("ja").startswith("Schreib bitte die Nummer dazu")
-    say("a: im Garten")
-    claude.answers.append(answer(fragen=[]))
-    say("fertig")
-    say("ja")
+    assert reply == f"Soll ich das ganz weglassen? Dann schreib: nein {number}. Sonst sag mir, was nicht passt."
+    say("alles")
+    assert say("nein") == reply
     assert len(open_plans(say.conn)) == 1 and open_plans(say.conn, status="active") == []
 
 
@@ -665,7 +667,7 @@ def test_t34_a_rejected_proposal_takes_no_answer(say: Chat, claude: Fake) -> Non
 def test_t34_denk_on_a_running_plan_makes_an_addition(say: Chat, claude: Fake) -> None:
     number = active(say.conn, plan())
     claude.answers.append(answer(step("Brot kaufen", "2027-02-03"), fragen=[]))
-    assert "„Ergänzung: Theater“" in say(f"denk {number}")
+    assert "Dazu schlage ich noch vor:\n• Brot kaufen" in say(f"denk {number}")
     assert len(say.waits) == len(claude.sent) == 1
 
 
@@ -769,8 +771,8 @@ def test_t9_an_understood_plan_is_only_a_proposal(say: Chat, claude: Fake) -> No
     claude.answers.append(answer())
     reply = understood(say, "vorhaben", "Wir gehen am 20.2. ins Theater")
     [number] = open_plans(say.conn)
-    assert reply.startswith(f"Vorschlag {number}, für euch beide: „Theater“") and len(claude.sent) == 1
-    assert open_plans(say.conn, status="active") == []
+    assert "• Karten kaufen" in reply and "Ihr könnt es beide lesen" in reply and len(claude.sent) == 1
+    assert [number] != [] == open_plans(say.conn, status="active")
 
 
 @pytest.mark.parametrize(

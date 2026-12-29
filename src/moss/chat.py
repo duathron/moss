@@ -111,6 +111,7 @@ from moss.cli_text import (
     PAUSE_NOTE,
     PAUSED_TEXT,
     PLAN_FINISHED_NOTE,
+    PLANNED_TEXT,
     QUOTA_TEXT,
     QUOTED_GONE_TEXT,
     QUOTED_SEVERAL_TEXT,
@@ -790,7 +791,7 @@ def _new_text(
             if claimed is None:
                 claimed = chat_plans.claim(conn, member_id, text, now_ts, engine, send_now)
         if claimed is not None:
-            return claimed, None, True
+            return chat_talk.at_once(conn, member_id, claimed, now_ts, engine, send_now), None, True
     if later is None and not (dropped and answered.lost is None):
         with confirm.undone_on_error(conn, member_id):
             said = chat_match.before_receipt(conn, member_id, text, now_ts, turn.knew)
@@ -1127,6 +1128,8 @@ def respond(
             done = _done_while_asked(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             knows = (lambda number: True) if knew is None else knew.plan
+            done = chat_talk.everything(conn, member_id, msg.text, now_ts)
+        if done is None:
             whole = chat_talk.all_yes(conn, member_id, msg.text, now_ts, knows, engine, knew)
             done = None if whole is None else whole.reply
         if done is None:
@@ -1149,6 +1152,11 @@ def respond(
                 core = "\n".join(filter(None, (_safely(conn, member_id, stays, None), core)))
         else:
             core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
+            if whole is not None and whole.is_short and answered.outcome == "activated":
+                core = PLANNED_TEXT
+            if whole is not None and whole.takes and answered.outcome == "activated":
+                hand_out = partial(chat_plans.hand_out, conn, member_id, whole.takes, now_ts)
+                more = _safely(conn, member_id, hand_out, more)  # so moss need not ask who does it
             core = f"{beside}\n{core}" if beside else core
             think_on = partial(chat_talk.think_on, conn, member_id, answered, now_ts, engine, send_now)
             more = "\n".join(filter(None, (more, _safely(conn, member_id, think_on, None)))) or None
@@ -1186,10 +1194,11 @@ def respond(
                 reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
+        hello = ""  # who is speaking: a message of its own, so that the reply does not drown in it
         if first and not is_help_text:
             rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own
-            intro = FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT
-            reply = intro + (f"{notice}\n" if notice else "") + rest
+            hello = (FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT) + notice
+            reply = rest
         is_own = settled is not None or visit is not None or is_help_text  # nothing in it asks back
         if not is_own and settling.asks_back(f"{core}\n{more or ''}"):
             turn.asks |= now_ts not in chat_facts.asked_at(conn, member_id, now_ts)  # not a question about the family
@@ -1211,4 +1220,4 @@ def respond(
             reply = f"{protocol.PASSED_TEXT}\n{reply}"
         turn.reply = reply
         chat_talk.note_said(member_id, reply, now_ts)
-        return [Outbound(msg.sender, reply)]
+        return [Outbound(msg.sender, text) for text in (hello.strip(), reply) if text]

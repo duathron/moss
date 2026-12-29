@@ -189,16 +189,17 @@ def test_the_first_real_talk_works_word_for_word(kind: str, request: pytest.Fixt
     second = talk(SECOND, after=9)
     [two] = talk.open()  # the same feast, no second proposal
     assert two != one and talk.asked == [FIRST]
-    assert second.startswith("Verstanden für „Geburtstag“: ") and "Vorschlag" in second
-    assert "fällt dieses Jahr aus" in second and not any(word in second for word in SECRET_WORDS)
-    assert QUESTIONS[7] not in second.partition("Es hilft mir aber:")[2]  # answered with "H", so not asked again
-    assert "a) „An welchem Tag ist der Geburtstag selbst?“" in second
+    assert second.startswith("Verstanden") and "Einladungen erstellen" in second
+    assert " weitere Antworten" in second and not any(word in second for word in SECRET_WORDS)
+    assert "fällt dieses Jahr aus" in talk("alles", after=9)
+    assert QUESTIONS[7] not in second  # answered with "H", so not asked again
+    assert "An welchem Tag ist der Geburtstag selbst?" in second
     sent = talk.claude.text
     assert "Veganer" in sent and "Mika" not in sent and "Noch Fragen offen" not in sent
     assert ("Richtig? Antworte ja oder nein." in second) is is_empty  # who Mika is, if moss does not know it yet
 
     third = talk(THIRD, after=40)
-    assert "Eingeplant: „Geburtstag“" in third and "Brief" not in third
+    assert "Eingeplant." in third and "Brief" not in third
     assert talk.running() == [two] == talk.running(M2) and "Schreib fertig" not in third
     [more] = talk.open()  # the answers that came with the yes are thought through at once
     assert content(talk.conn, more).title.startswith("Ergänzung") and "Muffins mitgeben" in third
@@ -226,7 +227,7 @@ def test_the_order_waits_for_the_names_through_something_else_and_a_restart(empt
     assert not stored(empty.conn, number).private
     empty.plans.add("Am 6.3. ist Sommerfest")  # the other parent is asked for nothing that is known
     empty.claude.answers = [party("Salat machen", titel="Sommerfest", zieltag="2027-03-06")]
-    assert "Vorschlag" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
+    assert "• Salat machen" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
 
 
 def test_an_order_of_yesterday_is_not_planned_by_itself(empty: Talk) -> None:

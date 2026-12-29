@@ -53,9 +53,8 @@ def fresh(tmp_path: Path) -> Iterator[World]:
 
 def say(w: World, text: str, delay: int = 0, member: int = M1) -> str:
     out = chat.respond(w.conn, member, Inbound(CLI_LOCAL, text), NOW_DT + timedelta(seconds=delay))
-    assert len(out) == 1
-    assert out[0].recipient == CLI_LOCAL
-    return out[0].text
+    assert {one.recipient for one in out} == {CLI_LOCAL}
+    return "\n".join(one.text for one in out)  # the first hello is a message of its own
 
 
 def offer(w: World, due: int = DUE, member: int = M1, at: int = NOW) -> None:

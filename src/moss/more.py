@@ -30,10 +30,12 @@ from moss import (
     chat_over,
     chat_plans,
     chat_rules,
+    chat_talk,
     chat_wait,
     confirm,
     far_view,
     memory,
+    portions,
     settling,
     sundays,
 )
@@ -183,20 +185,29 @@ def daily(
     blocks = _Blocks()
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_goes.daily(conn, member_id, today, now))
-    is_asked |= blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
-    is_asked |= blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
+    # a step that has waited until today is told in any case, what is left of an old plan has time until tomorrow
+    waits = blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
+    is_asked = is_asked or waits or blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_moved.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
     blocks.read(lambda: chat_care.daily(conn, member_id, today))
     n = len(blocks.parts)
-    is_last = not is_asked and (
+    is_plan = blocks.read(lambda: chat_talk.daily(conn, member_id, today, now, is_asked=is_asked))
+    is_other = not (is_asked or is_plan) and (
         blocks.read(lambda: sundays.after_week(conn, member_id, today, now))
         or blocks.read(lambda: sundays.about_words(conn, member_id, today, now))
         or blocks.read(lambda: settling.daily(conn, member_id, today, now, is_asked=False))
     )
     extra = _extra(conn, blocks.parts, blocks.has_failed)
-    if not is_last:
+    if is_asked or is_other:
+
+        def sent(before: Callable[[], None] = extra.sent) -> None:
+            before()
+            portions.has_asked(conn, member_id, today)
+
+        extra = replace(extra, sent=sent)
+    if not (is_plan or is_other):
         return extra
     return replace(extra, blocks=(*extra.blocks[:n], *extra.blocks[n + 1 :]), last=extra.blocks[n])
 

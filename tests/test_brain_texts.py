@@ -74,8 +74,8 @@ def w(tmp_path: Path) -> Iterator[World]:
 def say(w: World, text: str, *script: Any, released: bool = True, delay: int = 0, access: bool = True) -> str:
     """The reply to one message of a moss that has just started."""
     engine = make_engine(ScriptedClaude(*script), released=released, wall_start=NOW_DT).engine if access else None
-    [out] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT + timedelta(seconds=delay), engine=engine)
-    return out.text
+    out = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT + timedelta(seconds=delay), engine=engine)
+    return "\n".join(one.text for one in out)  # the first hello is a message of its own
 
 
 # ---- F16, F47: every reason has its text ----------------------------------------------------------------------------

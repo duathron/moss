@@ -61,6 +61,7 @@ _OTHER_MARKERS: Final = (
     # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
     *("settling-passed-*", "settling-later-*", "settling-head-*", "settling-missing-*", "settling-sunday-*"),
     *("far-tried", "far"),  # the last try of the far view, and the last one that worked
+    "question-*",  # when moss has last put a question to this parent by itself, whatever it was about
     "reported-*",  # this thought is something done that a parent has told moss for both, see `keep.Thought.is_report`
 )
 _NUMBER: Final = "[1-9][0-9]*"
@@ -957,6 +958,7 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     )
     # what waits for `fertig` goes along everywhere: only its writer sees it, and it says who will read it then
     conn.execute("UPDATE plan_note SET entry_id = ? WHERE entry_id = ?", (new, old))
+    _keep_questions(conn, old, new)
     _drop_answers(conn, old)
     conn.execute("UPDATE rule_offer SET entry_id = ? WHERE entry_id = ?", (new, old))
     conn.execute("UPDATE plan SET about = ? WHERE about = ?", (new, old))
@@ -973,6 +975,16 @@ def _supersede(conn: sqlite3.Connection, old: int, new: int) -> None:
     conn.execute("UPDATE OR REPLACE app_meta SET key = ? WHERE key = ?", (f"extends-{new}", f"extends-{old}"))
     conn.execute("DELETE FROM app_meta WHERE key = 'extends-' || value")  # an extension that goes into its own plan
     _delete(conn, [old], new)
+
+
+def _keep_questions(conn: sqlite3.Connection, old: int, new: int) -> None:
+    """What moss knows of a question goes along if the new plan still asks it."""
+    conn.execute("UPDATE OR IGNORE plan_question SET entry_id = ? WHERE entry_id = ?", (new, old))
+    row = conn.execute("SELECT questions FROM plan WHERE entry_id = ?", (new,)).fetchone()
+    left = _to_lines(None if row is None else row[0])
+    for (question,) in conn.execute("SELECT question FROM plan_question WHERE entry_id = ?", (new,)).fetchall():
+        if question not in left:
+            conn.execute("DELETE FROM plan_question WHERE entry_id = ? AND question = ?", (new, question))
 
 
 def _drop_answers(conn: sqlite3.Connection, entry_id: int) -> None:
@@ -1460,6 +1472,19 @@ def settle_questions(conn: sqlite3.Connection, actor: int, entry_ids: Iterable[i
                 if text in texts:
                     conn.execute("INSERT OR IGNORE INTO settled_question VALUES (?, ?)", (number, place))
                     end_undo(conn, actor)
+
+
+def add_questions(conn: sqlite3.Connection, actor: int, entry_id: int, texts: Iterable[str]) -> bool:
+    """These questions too, behind those that a running plan has. False: there is no room, or no such plan."""
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.status != "active" or found.health or not isinstance(found.content, Plan):
+            return False
+        questions = (*found.content.questions, *(_text(text, 3000) for text in texts))
+        if len(questions) > MAX_QUESTIONS or len("\n".join(questions)) > 3000:
+            return False
+        conn.execute("UPDATE plan SET questions = ? WHERE entry_id = ?", (_lines(questions, 3000), entry_id))
+        return True
 
 
 def settled(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> frozenset[int]:

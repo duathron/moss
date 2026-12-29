@@ -69,7 +69,7 @@ def test_f36_whatever_the_facts_ask_ends_the_talk_about_a_plan(t: Talk, message:
         t.say("Filou ist unser Hund")
         t.say("nein")
     number = seen(t.conn, add(t.conn, plan()))
-    assert "Wer macht was?" in t.say(f"ja {number}")
+    assert "Wer kümmert sich um" in t.say(f"ja {number}")
     t.say(message)
     assert M1 not in chat_plans._states or chat_plans._asked(M1, NOW + t.now) is None
     assert "Mal" not in t.say("ich")  # no step was taken over
@@ -232,7 +232,7 @@ def test_the_yes_to_a_plan_and_to_a_fact_each_go_on_with_their_own_part(t: Talk)
     t.until("animals")
     t.say("Filou")
     assert t.say("ja").startswith("Gemerkt: „Filou“.\n")
-    assert "Wer macht was?" in t.say(f"ja {number}")
+    assert "Wer kümmert sich um" in t.say(f"ja {number}")
     assert memory.entry(t.conn, M2, number).status == "active"
 
 

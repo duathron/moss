@@ -225,6 +225,7 @@ def connect(
         send_now = notify.reply_now(send_first, msg.sender)
         for reply in chat.respond(conn, member.id, msg, at, engine=engine, send_now=send_now, knew=knew):
             yield replace(reply, text=above + reply.text)
+            above = ""  # once, also if the first message only says who is speaking
 
     return tick, respond
 

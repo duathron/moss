@@ -593,7 +593,7 @@ def test_23_the_first_greeting_comes_again(chat: Chat, home: Path) -> None:
     chat.bridge.away = None
     chat.go("01-15 09:03")
     assert chat.to(MIKA) == [AGAIN.format("09:00")]
-    assert FIRST_CONTACT_TEXT in chat.say("01-15 09:04", "zeig")
+    assert chat.get("01-15 09:04", text("zeig"))[0] == FIRST_CONTACT_TEXT.strip()
     assert FIRST_CONTACT_TEXT not in chat.say("01-15 09:05", "zeig")
 
 

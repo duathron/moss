@@ -204,7 +204,8 @@ def say(conn: sqlite3.Connection, fake: Fake) -> Chat:
 def test_4_4_the_reply_and_the_message_of_sunday_say_what_the_last_time_changed(say: Chat, fake: Fake) -> None:
     feast(say.conn, OLD | {"Mitgebsel": "drop"})
     fake.answers.append(birthday(step("Einladungen verschicken", "2027-02-01"), step("Kuchen backen", "2027-02-19")))
-    reply = say("plane Geburtstag am 20.2.")
+    assert "letzten Mal" not in say("plane Geburtstag am 20.2.")  # not in the first answer, it is short
+    reply = say("alles")
     expected = [
         f"{GONE}„Deko“, „Mitgebsel“.",
         f"{SOONER}„Einladungen verschicken“.",
@@ -219,7 +220,8 @@ def test_4_4_what_claude_proposes_all_the_same_is_not_called_left_out(say: Chat,
     first = feast(say.conn, OLD | {"Mitgebsel": "drop", "Musik": "drop"})
     feast(say.conn, {"Musik": "done 1"}, title="Ergänzung: Geburtstag", extends=first)  # done in the end
     fake.answers.append(birthday(step("Dekoration besorgen", "2027-02-10"), step("Einladungen", "2027-02-17")))
-    reply = say("plane Geburtstag am 20.2.")
+    say("plane Geburtstag am 20.2.")
+    reply = say("alles")
     assert f"{GONE}„Mitgebsel“.\n" in reply and SOONER not in reply  # three days before is later than five
 
 
@@ -227,7 +229,8 @@ def test_4_4_five_titles_in_a_line(say: Chat, fake: Fake) -> None:
     dropped = "Luftballons Girlande Musik Zauberer Clown Piñata Feuerwerk".split()
     feast(say.conn, dict.fromkeys(dropped, "drop") | {"Torte": "done 1"})
     fake.answers.append(birthday(step("Kuchen backen", "2027-02-10")))
-    assert "„Clown“ und 2 weitere." in say("plane Geburtstag am 20.2.")
+    say("plane Geburtstag am 20.2.")
+    assert "„Clown“ und 2 weitere." in say("alles")
 
 
 def test_4_4_the_lines_speak_of_what_claude_was_told_and_of_nothing_else(say: Chat, fake: Fake) -> None:
@@ -235,7 +238,8 @@ def test_4_4_the_lines_speak_of_what_claude_was_told_and_of_nothing_else(say: Ch
     fake.answers.append(birthday(step("Torte", "2027-02-19")))
     assert "letzten Mal" not in say("plane Mikas Party am 20.2.") and told(fake) == []
     fake.answers.append(birthday(step("Torte", "2027-02-19"), titel="Party im Garten", anlass="Kinderfest"))
-    assert f"{GONE}„Deko“." in say("plane Geburtstag am 20.2.") and told(fake) == TOLD
+    say("plane Geburtstag am 20.2.")
+    assert f"{GONE}„Deko“." in say("alles") and told(fake) == TOLD
     number = open_plans(say.conn)[-1]
     feast(say.conn, {"Zauberer": "drop", "Torte": "done 1"}, on=date(2026, 12, 20))
     shown = say(f"zeig {number}")

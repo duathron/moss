@@ -189,7 +189,7 @@ def test_f36_a_message_that_is_taken_goes_no_further(w: World, seams: Seams, own
 @pytest.mark.parametrize("owner", [FACTS])
 def test_f36_an_empty_answer_is_an_answer(w: World, seams: Seams, owner: str) -> None:
     seams.answers[owner] = ""
-    assert say(w, OPEN) == ""
+    assert chat.respond(w.conn, M1, Inbound(CLI_LOCAL, OPEN), NOW_DT) == []  # and no empty message goes out
 
 
 @pytest.mark.parametrize("word", ["ok"])

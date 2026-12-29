@@ -212,6 +212,7 @@ class Thought:
     missing: tuple[date, ...]  # named in the texts and in no step; after `read_plan` each is a question of `plan` too
     is_secret: bool = False  # something in the answer is about a present between the parents, also if it was left out
     secret_for: tuple[Receivers, ...] = ()  # who gets these presents, also of those left out
+    hints: Mapping[str, keep.Hint] = field(default_factory=dict)  # question -> what Claude has said beside it
 
 
 # ---- cleaning --------------------------------------------------------------------------------------------------------
@@ -266,6 +267,7 @@ _FROM_TARGET: Final = re.compile(
     r"(?i)\s*zieltag\s+(minus|plus)\s+([0-9]{1,3})(?:\s+tage?)?\s*"
 )  # the day of a step if the target is told roughly
 _LONGEST: Final = 10_000  # only against nonsense: the limits of the store are checked per plan
+_MAY_BE_MISSING: Final = frozenset({"schritt", "annahme"})  # they only help to choose the time of a question
 
 
 def _fits(value: object, schema: Mapping[str, Any]) -> bool:
@@ -274,7 +276,8 @@ def _fits(value: object, schema: Mapping[str, Any]) -> bool:
         return False
     if isinstance(value, dict):
         fields = schema["properties"]
-        return value.keys() == fields.keys() and all(_fits(v, fields[k]) for k, v in value.items())
+        is_whole = fields.keys() - _MAY_BE_MISSING <= value.keys() <= fields.keys()
+        return is_whole and all(_fits(v, fields[k]) for k, v in value.items())
     if isinstance(value, list):
         return all(_fits(v, schema["items"]) for v in value)
     return "enum" not in schema or value in schema["enum"]
@@ -869,6 +872,22 @@ def is_about_a_present(text: _Text) -> bool:
     return "G" in text.kinds or _SECRET.search(text.folded) is not None
 
 
+_FEAST_OF_A_CHILD: Final = re.compile(r"\bkindergeburtstag")
+
+
+def may_be_for_a_parent(head: Sequence[str], texts: Iterable[str], names: Sequence[Name]) -> bool:
+    """Could something in a plan that both read be a present or a secret between the parents? In doubt yes. It is none
+    if the plan is the feast of somebody else by its title and occasion (`head`) and no text beside the present names a
+    parent."""
+    reader = Reader(names)
+    title = reader.read(*head)
+    if _whose_day(reader, [title]) is not None:
+        return True
+    is_theirs = not title.parents() and ("N" in title.kinds or _FEAST_OF_A_CHILD.search(title.folded) is not None)
+    found = [text for one in texts if is_about_a_present(text := reader.read(one))]
+    return any(_SECRET.search(text.folded) or text.parents() or not is_theirs for text in found)
+
+
 _TOO: Final = re.compile(r"\b(?:auch|ebenso|ebenfalls|eins|be?kommt|kriegt)\b|\beine[nrs]?(?= [!.?,])")
 
 
@@ -1190,7 +1209,12 @@ def read_plan(
     whose = _whose_day(reader, (headline, *order, letter))
     whole, why_private = _whole_gift(reader, headline, order, letter, back[_GIFT_FIELD], whose)
     raws = [back["warum_jetzt"], *back["schritte"], *back["fragen"]]
-    parts = [(part := reader.read(raw["text"]), _judged(reader, part, raw[_GIFT_FIELD])) for raw in raws]
+    # what moss assumes says as much as the question: both are judged as one
+    said = [" ".join(filter(None, (raw["text"], raw.get("annahme")))) for raw in raws]
+    parts = [
+        (part := reader.read(text), _judged(reader, part, raw[_GIFT_FIELD]))
+        for raw, text in zip(raws, said, strict=True)
+    ]
     marks = _part_gifts(whose, parts)
     of_questions = marks[1 + len(back["schritte"]) :]
 
@@ -1229,6 +1253,7 @@ def read_plan(
     ]
 
     asked: list[tuple[str, str, Receivers]] = []
+    hints: dict[str, keep.Hint] = {}
     answered: list[Receivers] = []  # moss knows it, so this one is not missing
     called = subject.title or subject.order or subject.occasion or ""  # never as Claude calls it now
     feast = called if _is_the_feast(called, names) else ""
@@ -1241,6 +1266,14 @@ def read_plan(
                 continue
         if text is not None and not _is_health(names, *head, text):
             asked.append((_key_text(text), text, mark))
+            guess = _stored((raw.get("annahme") or "").rstrip(" ."), 200)
+            if guess is not None and ("?" in guess or _is_health(names, *head, text, guess)):
+                guess = None
+            if guess is not None and invented is not None and invented in days_in(guess, today):
+                guess = None
+            place = (raw.get("schritt") or 0) - 1
+            of = back["schritte"][place]["text"] if 0 <= place < len(back["schritte"]) else ""
+            hints.setdefault(text, keep.Hint(_stored(of, 200), guess))
     every = _once(asked)
     # a day of the text stays, the last ones of Claude go
     questions = every[: min(MOST_QUESTIONS, memory.MAX_QUESTIONS - len(own))]
@@ -1287,6 +1320,7 @@ def read_plan(
         missing,
         whole is not None or any(mark is not None for mark in marks),
         tuple({mark for mark in (whole, *marks) if mark is not None}),
+        hints,
     )
 
 
@@ -2354,6 +2388,16 @@ def _as_plan(plan: Plan, part: _Part, title: str, origin: Literal["person", "tex
     return replace(plan, title=title, origin=origin, steps=steps, questions=part.questions)
 
 
+def _hints_for(thought: Thought, part: _Part) -> dict[str, keep.Hint]:
+    """What belongs to the questions of this part. The step only if whoever reads the question reads it too."""
+    steps = {step.text for step in part.steps}
+    return {
+        question: hint if hint.step in steps else replace(hint, step=None)
+        for question in part.questions
+        if (hint := thought.hints.get(question)) is not None
+    }
+
+
 def _gift_title(plan: Plan, receivers: Iterable[Receivers]) -> str:
     """ "Geschenk für Jonas", or without a name if one part does not say for whom."""
     found = list(receivers)
@@ -2558,6 +2602,8 @@ def _store_plan(
                     )
                 if stored is None:
                     raise memory.EntryError
+                if (reader := writer if owner is None else owner) is not None:
+                    keep.note_hints(conn, reader, stored, _hints_for(thought, part))
                 if extends is not None and owner == private_to:
                     memory.set_marker(conn, f"extends-{stored}", str(extends))
                 if owner is None:
@@ -3128,7 +3174,10 @@ def refine(
             ],
             fixed=[day for one in whole for day in fixed_days(one)],
         )
+        settled |= _asked_anew([q for one in whole for q in one.questions], thought.plan.questions)
     replaced = {i: old for i, n in enumerate(thought.replaces) if isinstance(old := sheet.means(sent, n), int)}
+    old_texts = {step.id: step.text for one in whole for step in one.steps}
+    renamed = {old_texts[old]: thought.plan.steps[i].text for i, old in replaced.items() if old in old_texts}
     public = {q for one in whole for q in one.questions}
     counts = Result("nothing", settled=len(settled), is_secret=thought.is_secret or entry.private)
     if is_silent:
@@ -3170,6 +3219,15 @@ def refine(
                     memory._supersede(conn, old.id, running.original.id)
                 _settle(conn, asked_by, running, settled, is_told_to_both)
                 return _keep_answers(conn, asked_by, entry, running, said, used, counts, private, for_both, now)
+        is_open = private or (is_told_to_both and for_both and not thought.is_secret)
+        if old is None and not thought.plan.steps and is_open:  # only questions: they need no plan of their own
+            original = running.original
+            with memory._transaction(conn):
+                if memory.add_questions(conn, asked_by, original.id, thought.plan.questions):
+                    keep.note_hints(conn, asked_by, original.id, _hints_for(thought, _Part((), thought.plan.questions)))
+                    _store_words(conn, words, asked_by, original.id, {}, private, now)
+                    _settle(conn, asked_by, running, settled, is_told_to_both)
+                    return _keep_answers(conn, asked_by, entry, running, said, used, counts, private, for_both, now)
     else:
         thought, kept = _with_old_steps(thought, plan, replaced, named, today, private)
         marked = zip(thought.plan.steps, thought.step_gifts, strict=True)
@@ -3199,6 +3257,9 @@ def refine(
             extends=running.original.id if running and (thought.gift is None or private) else None,
         )
         _mark_plans(conn, sheet, back, result)
+        for reader, stored in ((asked_by, result.number), *result.private):
+            if stored is not None:
+                keep.rename_steps(conn, reader, stored, renamed)
         if running is None:  # what adds to a plan does not have all its steps
             _mark_last_time(conn, result, learned, private)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)
@@ -3482,6 +3543,30 @@ def _still_open(
         if q not in settled
         and (not q.startswith(NOT_PLANNED) or any(d >= today and d not in days for d in days_in(q, today)))
     ]
+
+
+def _asks_for(question: str) -> tuple[bool, set[str]]:
+    """Does it ask for a day, and what it is about."""
+    folded = _fold(question)
+    return bool({*_tokens(folded)} & _DAY_WORDS), _long_words(" ".join(_tokens(folded))) - _ABOUT_THE_DAY
+
+
+def _asked_anew(old: Iterable[str], new: Iterable[str]) -> set[str]:
+    """The old questions that a new one asks in other words: "Feiert ihr am Geburtstag selbst oder an einem anderen
+    Tag?" beside "An welchem Datum wollt ihr feiern?" In doubt the old one stays."""
+    found = set()
+    fresh = [(_key_text(q), *_asks_for(q)) for q in new if not q.startswith(NOT_PLANNED)]
+    keys = {k for k, _, _ in fresh}
+    for question in old:
+        if question.startswith(NOT_PLANNED) or _key_text(question) in keys:
+            continue
+        for_day, about = _asks_for(question)
+        for _, is_day, words in fresh:
+            shared = about & words
+            is_same = len(shared) >= 2 and len(shared) >= 0.6 * len(about | words)
+            if is_same or (for_day and is_day and shared):
+                found.add(question)
+    return found
 
 
 def _with_old_questions(thought: Thought, old: Sequence[str]) -> Thought:

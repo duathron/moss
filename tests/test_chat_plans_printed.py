@@ -310,6 +310,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
     bare = re.sub(r"(?:geht an \w+\. )?\w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
+    bare = re.sub(r"du oder \w+\?", "", bare)
     assert [t for t in stored_texts(f) if t in bare] == [], reply
     said = re.search(r"\d+\.\d+\.|Freitag", text)
     assert said is not None or re.search(r"verschiebe \d+ auf \d", reply) is None, reply  # moss makes up no day
@@ -543,18 +544,18 @@ def test_the_question_after_the_yes(w: World, me: int) -> None:
         f.say(f"zeig {number}")
         reply = f.say(f"ja {number}")
         check_text(f, "", reply)
-        free = [s.id for s in content.steps if s.owner == "open"]
-        named = re.search(r"Noch hat niemand ([\d, und]+)\. Wer macht \w+\? Schreib (.+) und dahinter", reply)
-        assert (named is None) is (entry.private or not free), reply
-        if named is None:
+        first = min((s for s in content.steps if s.status == "open"), key=lambda s: s.due_on, default=None)
+        is_soon = first is not None and first.due_on <= TODAY + chat_plans.WHO_AHEAD
+        named = re.search(r"Wer kümmert sich um „(.+)“, du oder (.+)\? Ohne Antwort", reply)
+        assert (named is None) is (entry.private or first is None or first.owner != "open" or not is_soon), reply
+        if named is None or first is None:
             continue
-        numbers = " ".join(re.findall(r"\d+", named[1]))
-        assert numbers == " ".join(map(str, free)), reply
+        assert named[1] == first.text, reply  # only the one that comes next
         here, asked = f.saved(), asked + 1
-        for who in re.split(", | oder ", named[2]):
+        for who in ("ich", "beide", named[2]):
             f.back(here)
-            check(f, f"{who} {numbers}")
-    assert asked > 1
+            assert first.text in f.say(who)
+    assert asked > 0
 
 
 @BOTH

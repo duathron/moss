@@ -695,7 +695,7 @@ def test_nobody_is_asked_for_a_day_that_moss_knows(conn: sqlite3.Connection, fak
         fake.answers = [invents("Wer hilft?", title=name) | {"schritte": plates}]
         say(f"antwort {number}: Es kommen neun Kinder", me=me)
         said = say("fertig", me=me)
-        assert "Ergänzung" in said and "Wer hilft?" in said and "13. März" not in said and "wollt ihr" not in said, said
+        assert "noch vor:" in said and "Wer hilft?" in said and "13. März" not in said and "wollt ihr" not in said, said
         say(f"nein {open_plans(conn, me)[0]}", me=me)
         # Sunday
         fake.answers = [invents("Wo?", title=name)]
@@ -748,7 +748,8 @@ def test_the_day_of_an_errand_is_not_that_of_the_feast(conn: sqlite3.Connection,
         set_status(conn, made.number or 0, "rejected")
         # in an order, whatever Claude calls it
         fake.answers = [invents(*asks, title="Kindergeburtstag")]
-        said = say(f"plane {errand} am 6.2.", me=me)
+        say(f"plane {errand} am 6.2.", me=me)
+        said = say("alles", me=me)
         assert "06.02." not in fake.text and all(one in said for one in asks), said
         say(f"nein {open_plans(conn, me)[0]}", me=me)
         # in what is added to a proposal and to a plan that runs

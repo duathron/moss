@@ -54,8 +54,7 @@ def w(tmp_path: Path) -> Iterator[World]:
 def say(w: World, text: str, engine: Any = None, delay: int = 0, member: int = M1, now: datetime | None = None) -> str:
     base = NOW_DT if now is None else now
     out = chat.respond(w.conn, member, Inbound(CLI_LOCAL, text), base + timedelta(seconds=delay), engine=engine)
-    assert len(out) == 1
-    return out[0].text
+    return "\n".join(one.text for one in out)  # who is speaking stands in a message of its own
 
 
 def engine_for(llm_: Any, w: World | None = None, **kw: Any) -> brain.Engine:
@@ -84,7 +83,8 @@ def test_e1_the_scenarios_cover_enough_sentences() -> None:
 )
 def test_e1_engine_none_is_byte_equal_to_the_base(tmp_path: Path, index: int) -> None:
     def respond(conn: Any, member: int, msg: Inbound, now: datetime) -> list[Outbound]:
-        return chat.respond(conn, member, msg, now, engine=None)
+        out = chat.respond(conn, member, msg, now, engine=None)
+        return [Outbound(msg.sender, "\n".join(one.text for one in out))]
 
     got = replay(tmp_path, SCENARIOS[index], respond)
     assert got == golden()[index]

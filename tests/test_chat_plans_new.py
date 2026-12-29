@@ -790,47 +790,23 @@ def test_t16_an_unread_day_is_asked_for(w: World, day: str) -> None:
     assert dump(w.conn) == before
 
 
-# ---- a bare word after "Wer macht was?" ------------------------------------------------------------------------------
+# ---- a bare word after "Wer kümmert sich um …?" ----------------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("parents")
-@pytest.mark.parametrize(("text", "who", "several"), [
-        ("Ich!", "ich", False),
-        ("wir beide", "beide", True),
-        ("der andere", "der andere", True),
-    ])  # fmt: skip
-def test_who_without_a_number_gets_the_commands(w: World, text: str, who: str, several: bool) -> None:
-    number = seen(w.conn, add(w.conn, feast(*[step("Ort buchen"), step("Kuchen backen")][: 1 + several])))
-    assert "Wer macht" in say(w, f"ja {number}")
-    before, [a, *more] = dump(w.conn), ids(w, number)
-    for delay in (1, 2):  # the question stands until something else comes
-        reply = say(w, text, delay=delay)
-        if several:
-            [b] = more
-            assert reply == (
-                f"{SAME} Welchen Schritt?\n{who} {a}: „Ort buchen“\n{who} {b}: „Kuchen backen“\nAlle: {who} {a} {b}"
-            )
-        else:
-            assert reply == f"{SAME} Meinst du „Ort buchen“? Dann schreib: {who} {a}"
-        assert dump(w.conn) == before
-    say(w, f"{who} {a}", delay=3)
+@pytest.mark.parametrize(("text", "who"), [("Ich!", "ich"), ("wir beide", "beide"), ("der andere", "der andere")])
+def test_who_without_a_number_is_the_answer(w: World, text: str, who: str) -> None:
+    """An `ok` in between is no answer, and it ticks off no reminder."""
+    put_row(w.conn, 1, NOW - 60)
+    number = seen(w.conn, add(w.conn, feast(step("Ort buchen"), step("Kuchen backen"))))
+    assert "Wer kümmert sich um „Ort buchen“" in say(w, f"ja {number}")
+    before = dump(w.conn)
+    assert say(w, "ok", delay=1) == chat_plans.WHO_THEN and dump(w.conn) == before
+    say(w, text, delay=2)
     found = memory.entry(w.conn, M1, number)
     assert found is not None and isinstance(found.content, Plan)
     owner = ("both", None) if who == "beide" else ("member", M1 if who == "ich" else M2)
-    assert (found.content.steps[0].owner, found.content.steps[0].member_id) == owner
-
-
-@pytest.mark.usefixtures("parents")
-def test_who_after_an_ok_in_between(w: World) -> None:
-    """The `ok` ticks off no reminder, neither after the question nor after its commands, and `ich` still counts."""
-    put_row(w.conn, 1, NOW - 60)
-    number = seen(w.conn, add(w.conn, feast(step("Ort buchen"))))
-    say(w, f"ja {number}")
-    before = dump(w.conn)
-    said = {"ok": "Schreib ich, beide", "ich": "Dann schreib: ich"}
-    for i, text in enumerate(("ok", "ich", "ok", "ich", "ich", "ok"), 1):
-        assert said[text] in say(w, text, delay=500 * i)  # each answer is a sentence about it
-        assert dump(w.conn) == before
+    assert [(one.owner, one.member_id) for one in found.content.steps] == [owner, ("open", None)]
 
 
 @pytest.mark.usefixtures("parents")

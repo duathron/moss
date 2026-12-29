@@ -136,6 +136,7 @@ NO_TEXT_TEXT = "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mic
 
 # The memory (part V3): the answers to `ja`, `nein` and `ja 14`. No text names the number: one that does not exist and
 # one that belongs to the other parent read the same.
+PLANNED_TEXT = "Eingeplant."  # to a "passt": it is clear which plan is meant
 ACTIVATED_TEXTS = {
     "plan": "Eingeplant: „{text}“.",
     "rhythm": "Gemerkt: „{text}“.",

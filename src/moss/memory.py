@@ -57,6 +57,7 @@ BY_YES: Final = "4"  # both parents see it after the yes of its writer
 STAYS: Final = "5"  # only its writer, after the yes too
 _OTHER_MARKERS: Final = (
     *("intro", "outlook", "sending", "daily-*", "weekly-*", "failed-*"),
+    "stale-*-*",  # when this parent was last told of a trouble with the backups, by its number in `copies`
     *("visits-*", "told-*-*", "last-*", "owed-*", LAST_REMINDER),
     # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
     *("settling-passed-*", "settling-later-*", "settling-head-*", "settling-missing-*", "settling-sunday-*"),
@@ -97,7 +98,7 @@ UndoAction = Literal[
     "done", "drop", "move", "assign", "wait", "receipt", "later", "remind", "stock", "did", "said", "goes"
 ]
 NoticeKind = Literal["daily", "weekly", "followup", "deadline", "rhythm"]
-Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved", "over"]
+Mark = Literal["shown", "asked", "announced", "told", "quiet", "moved", "over", "stale"]
 
 
 class EntryError(Exception):

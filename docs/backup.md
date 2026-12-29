@@ -23,7 +23,8 @@ gpg --version
 
 ## 1. Make the key pair, once
 
-On the Mac with your password manager, not on the Pi. The private key goes to the clipboard and is never shown:
+On the Mac with your password manager, not on the Pi. The private key goes to the clipboard and is never shown. From
+then on **copy nothing else** before the key lies in the password manager: whoever copies a command has replaced it.
 
 ```sh
 pbcopy < /dev/null
@@ -32,16 +33,56 @@ GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME &&
 gpg --batch --passphrase '' --quick-generate-key moss-backup default default never &&
 gpg --armor --export moss-backup > "$K" && chmod 600 "$K" &&
 gpg --armor --export-secret-keys moss-backup | pbcopy
-```
-
-This must print `2`. If not, do **Remove the key** below and begin step 1 again:
-
-```sh
 pbpaste | grep -c 'PRIVATE KEY BLOCK'
 ```
 
-Paste it as a note into the password manager: about 15 lines, with the lines `BEGIN` and `END`. Then do **Remove the
-key** below. Do steps 2 and 3 once before moss gets real data: only that shows that the note is right.
+It must end with `2`. If not, do **Remove the key** below and begin step 1 again.
+
+Paste it into the password manager as a **note with several lines**, about 15 with the lines `BEGIN` and `END`. Not into
+the field for a password: that one makes a single line of it, and `gpg` refuses such a key.
+
+**Now look whether it is right in there, before you remove the key here.** Put this line into the terminal first and
+press Enter; it waits. Only then copy the note out of the password manager, come back and press Enter once more:
+
+```sh
+printf 'Copy the note, then press Enter here. '; read -r x; pbpaste | gpg --show-keys; gpg --show-keys "$K"
+```
+
+**Good:** two keys. The first begins with `sec`, the second with `pub`, and the long line of letters and digits below is
+the same in both. If it says `no valid OpenPGP data found`, the note is broken or something else was in the clipboard.
+The key still lies here: `gpg --armor --export-secret-keys moss-backup | pbcopy` puts it into the clipboard again.
+
+Then do **Remove the key** below. Do steps 2 and 3 once before moss gets real data: only that shows that a backup can
+be opened with it.
+
+**Never paste the key at the prompt of the shell**, only after a program has asked for it. If it happened, its lines
+stand in the history of the shell. In that window:
+
+```sh
+unset HISTFILE
+grep -rls 'PGP PRIVATE KEY' ~/.zsh_history ~/.zsh_sessions
+```
+
+Open each file it names, for example with `nano ~/.zsh_history`, delete everything from the line with `BEGIN` to the line
+with `END`, and save. Close the window, open a new one and type the second line again: it must name no file.
+
+If it happened **on the Pi**, in that window there:
+
+```sh
+unset HISTFILE
+grep -n 'PRIVATE KEY BLOCK' ~/.bash_history
+```
+
+If it shows nothing, the key is not in the file: close the window, and that was all. Else each line begins with its
+number. Delete from the line with `BEGIN` to the next one with `END`, here with 210 and 224 as an example; if both stand
+in one line, write its number twice. Look again after each time, for the numbers change:
+
+```sh
+sed -i '210,224d' ~/.bash_history
+grep -n 'PRIVATE KEY BLOCK' ~/.bash_history
+```
+
+When nothing is shown any more, close the window.
 
 The public key is now in `~/moss-backup-public.asc`. It is not secret, but nobody else may change it. If moss runs on
 the Pi, bring it there as in step 4 of `docs/pi.md`: copy it into your home folder, and the command there puts it in its
@@ -84,10 +125,11 @@ in the folder is dated in the future; set the clock right or move that file away
 ## 3. Get a backup back
 
 This writes a new file and never over an old one. Type the block with the names from the top first, also in this window.
-Then the private key. **On the Mac** copy the note, then:
+Then the private key. **On the Mac** start this first; it waits. Then copy the note, come back and press Enter:
 
 ```sh
-GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME && pbpaste | gpg --import
+GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME &&
+printf 'Copy the note, then press Enter here. ' && read -r x && pbpaste | gpg --import
 ```
 
 **On the Pi** paste the note only after `Paste now` appears in a line of its own, then press Return and Ctrl-D. You see
@@ -116,7 +158,8 @@ you are done.
 
 ## 4. Swap it in
 
-On the Pi with `mossd` none of this by hand: `docs/pi.md`, "Every day". `sudo mossd swap` also finishes a broken swap.
+On the Pi with `mossd` neither this nor step 3 by hand: `docs/pi.md`, "Every day". `sudo mossd restore` also takes a key
+that the password manager has made one line of, and `sudo mossd swap` also finishes a broken swap.
 
 Stop moss first, and start it only when the command is done:
 
@@ -239,5 +282,72 @@ After an error the next hour tries again by itself. What you had moss forget sta
 and what is deleted may lie in iCloud under "Recently Deleted" for some weeks more.
 
 To end it: on the Mac `launchctl bootout "gui/$(id -u)/de.moss.fetch"`, then delete
-`~/Library/LaunchAgents/de.moss.fetch.plist`; on the Pi `sudo rm /etc/ssh/moss-abholen.keys`. After a new version of
-moss in the repo, run `sh deploy/mac/setup.sh` again: the job uses a copy of its own.
+`~/Library/LaunchAgents/de.moss.fetch.plist`; on the Pi
+`sudo rm /etc/ssh/moss-abholen.keys /var/lib/moss-abholen/angekommen`. Without the second file moss forgets that a Mac
+ever fetched, and stops saying every week that it does not come.
+
+After a new version of moss in the repo, run `sh deploy/mac/setup.sh` again: the job uses a copy of its own.
+
+## 6. From the Raspberry Pi into Google Drive
+
+The Pi can also bring the encrypted backups into the Google Drive of the moss account by itself, whether your Mac is on
+or not. The other copies stay, and the Mac goes on fetching.
+
+**Read, not tried.** This was tested with a made-up Google only. What Google does stands here as its documentation says
+it. If something is different, the upload stops, nothing is deleted, and moss tells you.
+
+What moss can do there: make files, and see and delete the ones it has made itself. It sees nothing else in that Drive.
+Only files leave the Pi that have the name of a backup and are encrypted; Google cannot read them. They lie in the folder
+`moss-Sicherungen`, for 14 days and always the last three. One counts as there only when Google names the same size and
+the same checksum. What you had moss forget stays in the older ones for these 14 days, as everywhere.
+
+1. **Switch on the Drive API, once.** In the browser at `console.cloud.google.com`, in the project that the calendar
+   uses: "APIs & Services", "Library", search for "Google Drive API", "Enable". The app must stand on "In production", as
+   for the calendar (`docs/calendar.md`, 2.3), or this login too ends after seven days.
+2. **Log in.** As for the calendar the browser runs on the Mac, and a tunnel leads the answer to the Pi. On the Mac:
+
+   ```sh
+   ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 NAME@moss.local
+   ```
+
+   In that window:
+
+   ```sh
+   sudo mossd drive login
+   ```
+
+   Open the printed address in the browser on the Mac, choose **the account of moss**, and allow what it asks for. Show
+   the address to nobody while it waits. **Good:** `Angemeldet, nur für Dateien, die moss selbst anlegt.`
+3. **Look, after some minutes.** `sudo mossd status` says `in Google Drive: vor … Minuten`. And at `drive.google.com`,
+   as the moss account, there is the folder `moss-Sicherungen` with the backups in it.
+
+If the folder is not there although `status` is content, you chose the wrong account. Signed in as that one, delete the
+folder, remove the access of moss at `myaccount.google.com/connections`, and do step 2 again. If you remove the access
+of the **moss** account there, the login for the calendar ends too: then do both again.
+
+The Pi looks at 4, 10, 16 and 22 o'clock and brings up what is new. If nothing has arrived for two days, moss says so
+in the briefing, and again every week. `journalctl -u moss-upload -n 20` says why:
+
+| It says | What to do |
+|---|---|
+| `Google nimmt die Anmeldung nicht an`, `nicht bei Google angemeldet` | `sudo mossd drive login` |
+| `Status 403` | Is the Google Drive API switched on (1)? Is the Drive full? |
+| `Google ist nicht erreichbar` | Is the internet there? The next run tries again |
+| `zeigt noch nicht alles` | Nothing, the next run looks again. Stands there for days: ask |
+| `andere Größe oder Prüfsumme`, `Nicht verschlüsselt`, `keinen Ort bei sich` | Stop and ask. Nothing was deleted |
+
+**Get one back from there.** In the browser on the Mac, as the moss account, download the newest file from the folder.
+Do not rename it: moss reads the day from its name. Then bring it to the Pi, here with an invented name:
+
+```sh
+scp ~/Downloads/moss-20270101T023000Z.db.gpg NAME@moss.local:
+```
+
+On the Pi, and then on as in `docs/pi.md`, "Every day":
+
+```sh
+sudo mossd restore moss-20270101T023000Z.db.gpg
+```
+
+To end it: remove the access as above, then on the Pi delete the two folders `/var/lib/moss/drive` and
+`/var/lib/moss-stand/upload`. The files stay in the Drive until you delete them there.

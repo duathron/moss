@@ -1,10 +1,14 @@
-"""The one way to Google (part V11, task 2): the login, the key of the hour, and two calls that only read.
+"""The one way to Google (part V11, task 2; Drive since W10): the login, the key of the hour, two calls that only read
+calendars, and `drive_call` for the Drive.
 
-`calendar.py` is the only caller. The chat process never has access to Google.
+`calendar.py` and `drive.py` are the only callers, `drive_call` belongs to `drive.py`. The chat process never has access
+to Google.
 
-- Two hosts, both constants: `AUTH_HOST` gives keys, `API_HOST` gives calendars. There is no call that changes anything.
-- The scope is reading only. If Google grants more or less, nothing is stored and nothing is read.
-- On the device lies only the long-lived key of the moss account, `KEY_FILE`. The key of the hour stays in memory.
+- Two hosts, both constants: `AUTH_HOST` gives keys, `API_HOST` gives calendars and the Drive. An address that Google
+  names for an upload counts only if it is on `API_HOST` too.
+- Two logins, each a `Grant` with its scope and a key file of its own: `CALENDAR` can only read, `DRIVE` reaches only
+  files that moss has made itself. If Google grants more or less, nothing is stored and nothing is read.
+- On the device lie only the long-lived keys of the moss account. The key of the hour stays in memory.
 - Of an event Google is asked for exactly the fields in `EVENT_FIELDS`. Of the guests that is one entry at most, without
   a name or an address: only whether it is this calendar and what it answered.
 - What Google says in an error is never read, only the status. Every error is a fixed sentence: no address, no key.
@@ -33,7 +37,7 @@ from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
 from datetime import time as clock
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from moss.leakcheck import _no_follow
 from moss.parse import TZ
@@ -42,9 +46,12 @@ AUTH_HOST: Final = "oauth2.googleapis.com"
 API_HOST: Final = "www.googleapis.com"
 CONSENT: Final = "https://accounts.google.com/o/oauth2/v2/auth"  # only printed, for the browser of the owner
 SCOPE: Final = "https://www.googleapis.com/auth/calendar.readonly"
+DRIVE_SCOPE: Final = "https://www.googleapis.com/auth/drive.file"  # only what was made with this very login
+UPLOAD_PATH: Final = "/upload/drive/v3/files"
 FOLDER: Final = "~/.config/moss"
 CLIENT_FILE: Final = "google-client.json"  # as the Google console gives it for a desktop program
 KEY_FILE: Final = "google-token.json"
+DRIVE_KEY_FILE: Final = "google-drive-token.json"
 
 SECONDS: Final = 20.0  # for one call
 MAX_ANSWER: Final = 8 * 1024 * 1024  # all pages of one answer together
@@ -63,15 +70,38 @@ EVENT_FIELDS: Final = (
 )
 
 NOT_REACHED: Final = "Google ist nicht erreichbar."
-USELESS: Final = "Die Antwort des Kalenders ist unbrauchbar."
+USELESS: Final = "Die Antwort von Google ist unbrauchbar."
 REFUSED: Final = "Google nimmt die Anmeldung nicht an. Bitte neu anmelden mit --login."
-WRONG_SCOPE: Final = "Google hat andere Rechte gegeben als nur Kalender lesen. Es wurde nichts gespeichert."
 _VISIBLE: Final = re.compile(r"[\x21-\x7e]{1,4096}")
 
 Problem = Literal["login", "unreadable"]
 
 
-class CalendarError(Exception):
+class Grant(NamedTuple):
+    """One login: what moss may do with it, where its long-lived key lies, and what to say if Google grants another."""
+
+    scope: str
+    key_file: str
+    wrong: str
+
+
+CALENDAR: Final = Grant(
+    SCOPE, KEY_FILE, "Google hat andere Rechte gegeben als nur Kalender lesen. Es wurde nichts gespeichert."
+)
+DRIVE: Final = Grant(
+    DRIVE_SCOPE,
+    DRIVE_KEY_FILE,
+    "Google hat andere Rechte gegeben als nur für die eigenen Dateien von moss. Es wurde nichts gespeichert.",
+)
+
+
+class Answer(NamedTuple):
+    status: int
+    body: bytes  # only of a 200
+    place: str | None  # where Google wants the bytes of an upload: a path on `API_HOST`, else None
+
+
+class GoogleError(Exception):
     """str(exc) is always a fixed sentence, with a status code at most: never a name, an address, a key or a title.
 
     `problem` is what is noted for the parents. None: this error does not say whether the login still holds.
@@ -80,6 +110,9 @@ class CalendarError(Exception):
     def __init__(self, text: str, problem: Problem | None = "unreadable") -> None:
         super().__init__(text)
         self.problem = problem
+
+
+CalendarError = GoogleError  # what `calendar.py` calls it, also for its own errors
 
 
 # ---- one call ----------------------------------------------------------------------------------------------------
@@ -142,9 +175,19 @@ class _Watchdog:
         self._timer.join()
 
 
-def _exchange(method: str, host: str, path: str, body: bytes | None, headers: dict[str, str], most: int) -> bytes | int:
-    end = time.monotonic() + SECONDS
-    conn = _https(host, _tls_context(), SECONDS)
+def _on_api_host(location: str | None) -> str | None:
+    """The path of an address for an upload, or None if it leads anywhere else. Only the path is ever used."""
+    start = f"https://{API_HOST}"
+    if location is None or not _VISIBLE.fullmatch(location) or not location.startswith(f"{start}{UPLOAD_PATH}?"):
+        return None
+    return location.removeprefix(start)
+
+
+def _exchange(
+    method: str, host: str, path: str, body: bytes | None, headers: dict[str, str], most: int, seconds: float
+) -> Answer:
+    end = time.monotonic() + seconds
+    conn = _https(host, _tls_context(), seconds)
     try:
         conn.connect()
         watch = _Watchdog(conn.sock, max(end - time.monotonic(), 0.001))
@@ -152,40 +195,43 @@ def _exchange(method: str, host: str, path: str, body: bytes | None, headers: di
             conn.request(method, path, body=body, headers={"Accept-Encoding": "identity"} | headers)
             response = conn.getresponse()
             if response.status != 200:  # also a redirect: nobody follows it
-                return response.status
+                return Answer(response.status, b"", None)
             if response.getheader("Content-Encoding") is not None:
                 raise ValueError
+            place = _on_api_host(response.getheader("Location"))
             raw = response.read(most + 1)
         finally:
             watch.stop()
         if watch.fired:
             raise TimeoutError
-        return raw
+        return Answer(200, raw, place)
     finally:
         with contextlib.suppress(Exception):
             conn.close()
 
 
-def _call(method: str, host: str, path: str, body: bytes | None, headers: dict[str, str], most: int) -> bytes | int:
+def _call(
+    method: str, host: str, path: str, body: bytes | None, headers: dict[str, str], most: int, seconds: float = SECONDS
+) -> Answer:
     """The body of a 200, or the other status. The text of an exception is never kept: it can hold an address."""
     try:
-        raw = _exchange(method, host, path, body, headers, most)
+        answer = _exchange(method, host, path, body, headers, most, seconds)
     except ssl.SSLCertVerificationError:
-        raise CalendarError("Das Zertifikat von Google ist nicht gültig. Stimmt die Uhr des Geräts?") from None
+        raise GoogleError("Das Zertifikat von Google ist nicht gültig. Stimmt die Uhr des Geräts?") from None
     except Exception:
-        raise CalendarError(NOT_REACHED) from None
-    if isinstance(raw, bytes) and len(raw) > most:
-        raise CalendarError("Die Antwort des Kalenders ist zu groß.")
-    return raw
+        raise GoogleError(NOT_REACHED) from None
+    if len(answer.body) > most:
+        raise GoogleError("Die Antwort von Google ist zu groß.")
+    return answer
 
 
-def _object(raw: bytes) -> dict[str, Any]:
+def object_in(raw: bytes) -> dict[str, Any]:
     try:
         found = json.loads(raw)
     except ValueError, RecursionError:
         found = None
     if not isinstance(found, dict):
-        raise CalendarError(USELESS)
+        raise GoogleError(USELESS)
     return found
 
 
@@ -197,9 +243,9 @@ def _folder() -> Path:
     try:
         info = os.lstat(folder)
     except OSError:
-        raise CalendarError(f"Der Ordner {FOLDER} fehlt.", "login") from None
+        raise GoogleError(f"Der Ordner {FOLDER} fehlt.", "login") from None
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise CalendarError(f"Der Ordner {FOLDER} muss dir gehören und für andere zu sein (chmod 700).", "login")
+        raise GoogleError(f"Der Ordner {FOLDER} muss dir gehören und für andere zu sein (chmod 700).", "login")
     return folder
 
 
@@ -210,16 +256,16 @@ def _private(name: str, missing: str) -> dict[str, Any]:
         with open(path, "rb", opener=_no_follow) as file:
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise CalendarError(f"{name} muss dir gehören und für andere zu sein (chmod 600).", "login")
+                raise GoogleError(f"{name} muss dir gehören und für andere zu sein (chmod 600).", "login")
             raw = file.read(MAX_KEY_ANSWER)
     except FileNotFoundError:
-        raise CalendarError(missing, "login") from None
+        raise GoogleError(missing, "login") from None
     except OSError:
-        raise CalendarError(f"{name} lässt sich nicht lesen.", "login") from None
+        raise GoogleError(f"{name} lässt sich nicht lesen.", "login") from None
     try:
-        return _object(raw)
-    except CalendarError:
-        raise CalendarError(f"{name} ist unbrauchbar.", "login") from None
+        return object_in(raw)
+    except GoogleError:
+        raise GoogleError(f"{name} ist unbrauchbar.", "login") from None
 
 
 def _client() -> dict[str, str]:
@@ -227,59 +273,59 @@ def _client() -> dict[str, str]:
     found = _private(CLIENT_FILE, f"{CLIENT_FILE} fehlt in {FOLDER}.").get("installed")
     form = {name: found.get(name) for name in ("client_id", "client_secret")} if isinstance(found, dict) else {}
     if not form or not all(isinstance(value, str) and _VISIBLE.fullmatch(value) for value in form.values()):
-        raise CalendarError(f"{CLIENT_FILE} ist nicht die Datei für eine Desktop-App.", "login")
+        raise GoogleError(f"{CLIENT_FILE} ist nicht die Datei für eine Desktop-App.", "login")
     return {name: str(value) for name, value in form.items()}
 
 
-def _save(refresh: str) -> None:
+def _save(name: str, refresh: str) -> None:
     """In one step: a crash leaves the old file or the new one."""
     folder = _folder()
-    new = folder / f"{KEY_FILE}.new"
+    new = folder / f"{name}.new"
     try:
         new.unlink(missing_ok=True)
         with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as file:
             file.write(json.dumps({"refresh_token": refresh}).encode())
             file.flush()
             os.fsync(file.fileno())
-        os.replace(new, folder / KEY_FILE)
+        os.replace(new, folder / name)
     except OSError:
         with contextlib.suppress(OSError):
             new.unlink(missing_ok=True)
-        raise CalendarError("Der Schlüssel ließ sich nicht speichern.") from None
+        raise GoogleError("Der Schlüssel ließ sich nicht speichern.") from None
 
 
 # ---- the keys ----------------------------------------------------------------------------------------------------
 
 
-def _keys(form: dict[str, str]) -> dict[str, Any]:
-    """Ask for keys. What comes back is good for reading calendars and for nothing else."""
+def _keys(grant: Grant, form: dict[str, str]) -> dict[str, Any]:
+    """Ask for keys. What comes back is good for exactly this grant and for nothing else."""
     body = urllib.parse.urlencode(form).encode()
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     try:
-        raw = _call("POST", AUTH_HOST, "/token", body, headers, MAX_KEY_ANSWER)
-        if isinstance(raw, bytes):
-            found = _object(raw)
-    except CalendarError as exc:
-        raise CalendarError(str(exc), None) from None
-    if isinstance(raw, int):
-        if raw in (400, 401):  # revoked, expired, or a client that is gone
-            raise CalendarError(REFUSED, "login")
-        raise CalendarError(f"Google antwortet bei der Anmeldung mit Status {raw}.", None)
+        status, raw, _ = _call("POST", AUTH_HOST, "/token", body, headers, MAX_KEY_ANSWER)
+        if status == 200:
+            found = object_in(raw)
+    except GoogleError as exc:
+        raise GoogleError(str(exc), None) from None
+    if status != 200:
+        if status in (400, 401):  # revoked, expired, or a client that is gone
+            raise GoogleError(REFUSED, "login")
+        raise GoogleError(f"Google antwortet bei der Anmeldung mit Status {status}.", None)
     scope, access = found.get("scope"), found.get("access_token")
-    if not isinstance(scope, str) or set(scope.split()) != {SCOPE}:
-        raise CalendarError(WRONG_SCOPE, "login")
+    if not isinstance(scope, str) or set(scope.split()) != {grant.scope}:
+        raise GoogleError(grant.wrong, "login")
     if not isinstance(access, str) or not _VISIBLE.fullmatch(access):
-        raise CalendarError(USELESS, None)
+        raise GoogleError(USELESS, None)
     return found
 
 
-def access() -> str:
+def access(grant: Grant = CALENDAR) -> str:
     """The key of the hour."""
     client = _client()
-    refresh = _private(KEY_FILE, "moss ist nicht bei Google angemeldet. Bitte --login.").get("refresh_token")
+    refresh = _private(grant.key_file, "moss ist nicht bei Google angemeldet. Bitte --login.").get("refresh_token")
     if not isinstance(refresh, str) or not _VISIBLE.fullmatch(refresh):
-        raise CalendarError(f"{KEY_FILE} ist unbrauchbar.", "login")
-    return str(_keys(client | {"grant_type": "refresh_token", "refresh_token": refresh})["access_token"])
+        raise GoogleError(f"{grant.key_file} ist unbrauchbar.", "login")
+    return str(_keys(grant, client | {"grant_type": "refresh_token", "refresh_token": refresh})["access_token"])
 
 
 # ---- reading -----------------------------------------------------------------------------------------------------
@@ -290,19 +336,19 @@ def _pages(key: str, path: str, query: list[tuple[str, str]], kind: str) -> Iter
     left, more = MAX_ANSWER, query
     for _ in range(MAX_PAGES):
         target = f"/calendar/v3/{path}?{urllib.parse.urlencode(more)}"
-        raw = _call("GET", API_HOST, target, None, {"Authorization": f"Bearer {key}"}, left)
-        if isinstance(raw, int):
-            raise CalendarError(*((REFUSED, "login") if raw == 401 else (f"Google antwortet mit Status {raw}.",)))
+        status, raw, _ = _call("GET", API_HOST, target, None, {"Authorization": f"Bearer {key}"}, left)
+        if status != 200:
+            raise GoogleError(*((REFUSED, "login") if status == 401 else (f"Google antwortet mit Status {status}.",)))
         left -= len(raw)
-        page = _object(raw)
+        page = object_in(raw)
         if page.get("kind") != kind:
-            raise CalendarError(USELESS)
+            raise GoogleError(USELESS)
         yield {"items": []} | page  # an empty list may be left out
         mark = page.get("nextPageToken")
         if mark is None:
             return
         if not isinstance(mark, str) or not _VISIBLE.fullmatch(mark):
-            raise CalendarError(USELESS)
+            raise GoogleError(USELESS)
         more = [*query, ("pageToken", mark)]
 
 
@@ -326,8 +372,16 @@ def events(key: str, source_id: str, first: date, last: date) -> Iterator[dict[s
     path = f"calendars/{urllib.parse.quote(source_id, safe='')}/events"
     for page in _pages(key, path, query, "calendar#events"):
         if page.get("accessRole") not in READERS:  # only "busy" is shared now: that is no empty calendar
-            raise CalendarError("Der Kalender ist nicht mehr zum Lesen geteilt.")
+            raise GoogleError("Der Kalender ist nicht mehr zum Lesen geteilt.")
         yield page
+
+
+def drive_call(
+    key: str, method: str, path: str, body: bytes | None = None, kind: str = "", seconds: float = SECONDS
+) -> Answer:
+    """One call of `drive.py`. Anything but a 200 is an answer too: that module knows what it means."""
+    headers = {"Authorization": f"Bearer {key}"} | ({"Content-Type": kind} if kind else {})
+    return _call(method, API_HOST, path, body, headers, MAX_ANSWER, seconds)
 
 
 # ---- the login ---------------------------------------------------------------------------------------------------
@@ -375,12 +429,12 @@ def _wait_for_code(server: socket.socket, state: str) -> str:
             _reply(sock, "200 OK", "Fertig. Weiter geht es im Terminal, dieses Fenster kann zu.")
         if code is not None:
             if not code:
-                raise CalendarError("Die Anmeldung wurde im Browser abgelehnt. Es wurde nichts gespeichert.")
+                raise GoogleError("Die Anmeldung wurde im Browser abgelehnt. Es wurde nichts gespeichert.")
             return code
-    raise CalendarError("Es kam keine Antwort aus dem Browser. Es wurde nichts gespeichert.")
+    raise GoogleError("Es kam keine Antwort aus dem Browser. Es wurde nichts gespeichert.")
 
 
-def login(port: int, tell: Callable[[str], None]) -> int | None:
+def login(port: int, tell: Callable[[str], None], grant: Grant = CALENDAR) -> int | None:
     """Get the long-lived key and store it. `port` 0: any free one. Returns how many days it lasts, if Google tells."""
     client = _client()
     verifier, state = secrets.token_urlsafe(64), secrets.token_urlsafe(32)
@@ -391,13 +445,13 @@ def login(port: int, tell: Callable[[str], None]) -> int | None:
             server.bind(("127.0.0.1", port))
             server.listen()
         except OSError:
-            raise CalendarError("Dieser Port ist belegt. Bitte einen anderen nehmen.") from None
+            raise GoogleError("Dieser Port ist belegt. Bitte einen anderen nehmen.") from None
         back = f"http://127.0.0.1:{server.getsockname()[1]}"
         query = {
             "client_id": client["client_id"],
             "redirect_uri": back,
             "response_type": "code",
-            "scope": SCOPE,
+            "scope": grant.scope,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "state": state,
@@ -407,9 +461,9 @@ def login(port: int, tell: Callable[[str], None]) -> int | None:
         tell(f"{CONSENT}?{urllib.parse.urlencode(query)}")
         code = _wait_for_code(server, state)
     form = {"grant_type": "authorization_code", "code": code, "code_verifier": verifier, "redirect_uri": back}
-    found = _keys(client | form)
+    found = _keys(grant, client | form)
     refresh, seconds = found.get("refresh_token"), found.get("refresh_token_expires_in")
     if not isinstance(refresh, str) or not _VISIBLE.fullmatch(refresh):
-        raise CalendarError("Google hat keinen dauerhaften Schlüssel gegeben. Es wurde nichts gespeichert.")
-    _save(refresh)
+        raise GoogleError("Google hat keinen dauerhaften Schlüssel gegeben. Es wurde nichts gespeichert.")
+    _save(grant.key_file, refresh)
     return round(seconds / 86400) if type(seconds) is int and seconds > 0 else None

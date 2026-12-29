@@ -1,6 +1,7 @@
 """Entry point: python -m moss --channel cli|signal --db PATH [--llm claude], or --channel signal --echo --db PATH
 
-With `--channel signal --alive FILE` the file says that moss works (`moss.alive`)."""
+With `--channel signal --alive FILE` the file says that moss works (`moss.alive`). With `--copies FOLDER` the
+briefing says when the backups fail (`moss.copies`)."""
 
 import argparse
 import contextlib
@@ -47,6 +48,7 @@ from moss.channel import ChannelAdapter, Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
 from moss.channels.signal import CHANNEL as SIGNAL
 from moss.channels.signal import SOCKET, Refused, SignalChannel, SignalError, open_bridge
+from moss.copies import Watch
 from moss.lookahead import Thinking
 from moss.scheduler import TICK_SECONDS, TZ
 from moss.store import StoreError, only_moss, open_store, scrub, scrub_is_due
@@ -74,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--llm", choices=["claude"])
     parser.add_argument("--echo", action="store_true")
     parser.add_argument("--alive", type=Path, metavar="FILE")
+    parser.add_argument("--copies", type=Path, metavar="FOLDER")
     return parser
 
 
@@ -107,6 +110,7 @@ def connect(
     engine: Engine | None,
     name: str,
     only_address: str | None,
+    copies: Callable[[int], dict[int, str] | None] = lambda now: None,
 ) -> tuple[Callable[[], None], Respond]:
     """What moss does every 30 seconds, and what it does with a message.
 
@@ -132,7 +136,8 @@ def connect(
                 told[member.id] = now()
 
     scrub_from = 0  # when the next try may be
-    round_ = notify.Round(conn, name, only_address, channel.send if spoken is None else send, end_talk, ahead(engine))
+    way_out = channel.send if spoken is None else send
+    round_ = notify.Round(conn, name, only_address, way_out, end_talk, ahead(engine), copies)
 
     paid = {"input_tokens": 0, "output_tokens": 0}  # so much is counted already
 
@@ -301,7 +306,8 @@ def start(args: argparse.Namespace) -> int:
             channel = CliChannel()
         engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
         name, only = (SIGNAL, None) if on_signal else (CLI_LOCAL.channel, CLI_LOCAL.id)
-        tick, respond = connect(conn, channel, engine, name, only)
+        about_copies = () if args.copies is None else (Watch(args.copies).wrong,)
+        tick, respond = connect(conn, channel, engine, name, only, *about_copies)
         if on_signal:
             if args.alive is not None:
                 tick = after(tick, conn, bridge.is_connected, args.alive, wall_clock)

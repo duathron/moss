@@ -90,7 +90,7 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert "Theater am 20.2." in claude.text and "plane" not in claude.text
     assert reply == (
         f"{chat_plans.plan_text(say.conn, M1, number, NOW)}\n"
-        "Die Fragen kannst du in den nächsten 10 Minuten auch einfach so beantworten."
+        "Die Fragen kannst du bis morgen auch einfach so beantworten."
     )
     assert "a) „Wo?“" in reply
     assert content(say.conn, number).target_on == date(2027, 2, 20)
@@ -544,8 +544,8 @@ def test_zurueck_takes_the_last_answer_away(say: Chat, claude: Fake) -> None:
     assert say("zurück").startswith("Du hast noch nichts geantwortet.")
 
 
-@pytest.mark.parametrize(("delay", "is_answer"), [(9 * 60, True), (11 * 60, False)])
-def test_t30_free_answers_end_after_ten_minutes(say: Chat, claude: Fake, delay: int, is_answer: bool) -> None:
+@pytest.mark.parametrize(("delay", "is_answer"), [(11 * 60, True), (24 * 3600 + 1, False)])
+def test_t30_free_answers_end_after_a_day(say: Chat, claude: Fake, delay: int, is_answer: bool) -> None:
     number = started(say, claude)
     assert say("Zu Hause mit acht Kindern", delay=delay).startswith("Notiert für") is is_answer
     if not is_answer:

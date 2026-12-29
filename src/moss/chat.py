@@ -9,9 +9,10 @@ Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, 
 question after a doctor, if nothing else waits; `sundays.answer`, the same for a question of the first two weeks;
 `_only_a_wish`, "das ist privat" about the last offer or save; `chat_plans.notes_answer`, the same for the question
 in the evening about notes; the answer to a choice; `erledigt` while something is asked, which lets no question go;
-the yes or no; `protocol.claim`; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped
-`Kopf leeren`; `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`;
-`sundays.not_understood`; `brain.understand`, and for another intent its owner. If nobody claims a message, it is as
+`chat_talk.all_yes`, "alle ja" to a proposal; the yes or no; `chat_talk.answers`, to the questions of a proposal;
+`protocol.claim`; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped `Kopf leeren`;
+`more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `sundays.not_understood`;
+`brain.understand`, and for another intent its owner. If nobody claims a message, it is as
 if they were not asked. Below the answer stands the next question of the first day (`sundays.go_on`).
 
 Everything that only shapes the reply runs BEFORE `confirm.answer`, so a failure there decides nothing and the offer
@@ -47,6 +48,7 @@ from moss import (
     chat_match,
     chat_over,
     chat_plans,
+    chat_talk,
     confirm,
     family,
     keep,
@@ -321,6 +323,9 @@ def _answered_text(
     core = entry_text(answered)
     if answered.about == "gathered":
         return core, None
+    family_too = partial(chat_talk.after_family, conn, member_id, answered, now)
+    if (more := _safely(conn, member_id, family_too, None)) is not None:
+        return core, more
     facts = partial(_safely, conn, member_id, partial(chat_facts.after, conn, member_id, answered, now), None)
     by_facts = answered.outcome == "forgotten" or (answered.outcome == "activated" and answered.kind == "fact")
     if by_facts:  # of a reminder too, and whatever `chat_plans` says: names may be open now
@@ -403,7 +408,10 @@ def _understood_text(
                     asked = partial(chat_over.ask_for_both, conn, member_id, text, fresh, looked, only_next=True)
                     said = _safely(conn, member_id, asked, None)
             if said is None:
-                said = OWNERS[outcome.intent].handle(conn, member_id, text, fresh, engine, send_now, outcome)
+                order = chat_talk.tell_family(conn, member_id, text, fresh) if outcome.intent == "vorhaben" else text
+                said = OWNERS[outcome.intent].handle(conn, member_id, order, fresh, engine, send_now, outcome)
+                if order != text and (asked_too := chat_talk.ask_family(conn, member_id, fresh)) is not None:
+                    said = f"{said}\n{asked_too}"
             core = said
     elif isinstance(found := _unclear(conn, member_id, text, fresh, engine, understood), str):
         return found, None
@@ -420,7 +428,10 @@ def _understood_text(
             return taken.said, None
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
-        if core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
+        still_open = partial(chat_talk.not_understood, conn, member_id, fresh)
+        if core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
+            core = named
+        elif core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
             core = "\n".join(filter(None, (core, chat_plans.about_a_letter(text))))
         if taken is not None:
             return core, taken.said
@@ -715,6 +726,10 @@ def _new_text(
         text = timed
         if (belongs := _where_it_belongs(conn, member_id, text, now_ts, turn)) is not None:
             return *belongs, True
+    with confirm.undone_on_error(conn, member_id):
+        taken = chat_talk.answers(conn, member_id, text, now_ts, engine, send_now)
+    if taken is not None:
+        return taken, None, True
     command, later = state.command(text), snooze(text, now)
     dropped = answered.outcome == "dropped"
     thoughts = turn.was.thoughts if answered.lost == "thoughts" else ()
@@ -1073,6 +1088,7 @@ def respond(
         settling.begin(conn, member_id, now_ts)
         turn.was = settling.before(conn, member_id, now_ts, knew)
         end = state.paused_until(conn, member_id, now_ts)
+        whole, family = None, list[confirm.Answer]()
         visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
         done = visit
         settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
@@ -1090,10 +1106,19 @@ def respond(
         if done is None:
             done = _done_while_asked(conn, member_id, msg.text, now_ts, knew)
         if done is None:
-            read = partial(chat_plans.before_yes, conn, member_id, msg.text, now_ts)
-            answered = confirm.answer(conn, member_id, _safely(conn, member_id, read, None) or msg.text, now_ts)
+            knows = (lambda number: True) if knew is None else knew.plan
+            whole = chat_talk.all_yes(conn, member_id, msg.text, now_ts, knows)
+            done = None if whole is None else whole.reply
+        if done is None:
+            typed = msg.text if whole is None else whole.instead
+            family = [confirm.answer(conn, member_id, f"ja {n}", now_ts) for n in (whole.family if whole else ())]
+            read = partial(chat_plans.before_yes, conn, member_id, typed, now_ts)
+            answered = confirm.answer(conn, member_id, _safely(conn, member_id, read, None) or typed, now_ts)
         else:
             answered = confirm.Answer("none", None)
+        beside = (
+            "" if whole is None or done is not None else "\n".join([*map(entry_text, family), whole.beside]).strip()
+        )
         core, more, claimed = done or "", None, False
         if done is not None:
             pass  # nothing else reads it
@@ -1104,6 +1129,7 @@ def respond(
                 core = "\n".join(filter(None, (_safely(conn, member_id, stays, None), core)))
         else:
             core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
+            core = f"{beside}\n{core}" if beside else core
             if (how := _way_out(answered)) is not None:
                 own = answered.saved_id if answered.for_member is None else None
                 turn.said = receipt.LastText("info", now_ts, own, thing=how)

@@ -1348,6 +1348,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.shared_calendar",
         "thinking.is_birthday",
         "thinking.is_about_a_present",
+        "thinking.with_the_child",
         "thinking._fold",  # only the spelling of a text
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
@@ -1433,6 +1434,7 @@ def by_hand(source: str) -> list[str]:
 # An answer stands bare behind its question in quotation marks.
 NO_MESSAGE = [
     "answer_text: text",
+    *["split_answer: text"] * 2,  # a line that goes on with the one above
     *["_question_after: occasion"] * 3,
     "asks_by_itself: occasion",
     "_note: text",
@@ -1443,6 +1445,9 @@ NO_MESSAGE = [
     "before_yes: ja ",  # a message to moss
     "_addition: text",
     "_plan_visit: title",
+    "speaks_about: title",
+    "speaks_about: occasion",
+    "_about_steps: text",
 ]
 
 

@@ -156,7 +156,7 @@ def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
 def test_f27_not_while_a_talk_of_v8_is_running(t: Talk) -> None:
     number = add(t.conn, plan(questions=("Wer kommt?",)))
     assert chat_plans.ANSWER_FREELY in t.say(f"zeig {number}")
-    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert f"Fragen beantworten: antwort {number}: …" in t.say(PLAY, UNCLEAR)
     assert words(t) == []
     chat_plans.end_talk(M1)
     chat_plans._talk_about(M1, NOW + t.now)

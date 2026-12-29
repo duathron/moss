@@ -14,7 +14,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
@@ -30,6 +30,7 @@ from moss.scheduler import TZ
 from moss.store import asking, person_of
 from moss.thinking import NOT_PLANNED
 from moss.visible import MAX_TEXT, is_help, plain
+from moss.words import is_known
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +154,17 @@ def lettered(plan: Plan) -> dict[str, str]:
     return dict(zip(ascii_lowercase, plan.questions, strict=False))
 
 
+def open_letters(conn: sqlite3.Connection, member_id: int, entry: memory.Entry) -> dict[str, str]:
+    """`lettered` without what this parent has answered already, noted or stored. Every letter stays as it is. A day
+    without a step stays open until a step has it."""
+    if not isinstance(entry.content, Plan):
+        return {}
+    noted = {note.question for note in memory.notes(conn, member_id).get(entry.id, ())}
+    stored = {one.question for one in keep.answers(conn, member_id).get(entry.id, ())}
+    done = noted | {question for question in stored if question and not question.startswith(NOT_PLANNED)}
+    return {letter: question for letter, question in lettered(entry.content).items() if question not in done}
+
+
 def _title(conn: sqlite3.Connection, member_id: int, plan: Plan, today: date) -> str:
     """Title and day. A check-up has its child and the latest day on which it is still possible, both with the year."""
     child = ""
@@ -197,7 +209,7 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
     learned = memory.marker(conn, f"learned-{number}")
     if learned is not None:  # only what Claude was really told
         lines += last_time.lines(conn, plan, int(learned))
-    questions = lettered(plan)
+    questions = open_letters(conn, member_id, found)
     days = [f"{letter}) {quote(q)}" for letter, q in questions.items() if q.startswith(NOT_PLANNED)]
     if days:
         lines += ["Das kann eine Frist sein, und ich habe keinen Schritt dafür:", *days]
@@ -245,7 +257,8 @@ def _guessed(conn: sqlite3.Connection, member_id: int, found: memory.Entry) -> l
 
 # ---- what a message can be ---------------------------------------------------------------------------------------
 
-TALK_SECONDS: Final = 600  # so long an answer needs no letter and no number
+TALK_SECONDS: Final = 600  # so long an "ok" or "ja" can belong to what moss has said
+ANSWER_SECONDS: Final = 24 * 3600  # so long an answer to the questions of a proposal needs no letter and no number
 MAX_ANSWER: Final = 200  # characters of an answer without a letter
 MAX_HITS: Final = 5
 MOST_ANSWERS: Final = 10  # stored ones that `zeig` names, the newest
@@ -303,10 +316,11 @@ class Bare:
 
 @dataclass(frozen=True, repr=False)
 class Part:
-    """One answer; `letter` is the one of its question."""
+    """One answer; `letter` is the one of its question, `step` the number of the step it is about."""
 
     letter: str | None
     text: str
+    step: int | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -1000,28 +1014,102 @@ def find_steps(words: str, entries: Iterable[memory.Entry]) -> Matches:
 # ---- answers -----------------------------------------------------------------------------------------------------
 
 _MARK: Final = re.compile(r"\(?([a-o])\s*[:)]", re.IGNORECASE)
-_NEXT_MARK: Final = re.compile(r"(?<=[\s,;])\(?([a-oA-O])\s*[:)]")
-
-
+_YES_OR_NO: Final = r"(?:ja|jep|ok|okay|passt|nein|ne|nee|nö)\b"
+_NO_DAY_BEHIND: Final = rf"(?!\s*(?:\d|(?:{'|'.join(sorted(parse._MONTH_NUMBER))})\b))"
+# As people type it in front of an answer: "a.", "A)", "B:", "G, fällt aus", "F muffins". Not "d. h." and "e-mail".
+_LINE_LETTER: Final = re.compile(r"[\s•*-]*\(?([a-o])(?:\s*[:).,](?!\s?h\.)|(?=\s+(?!mails?\b)\w))", re.IGNORECASE)
+# "5. Ja", "7 ja", "6) später". Not "5 Kinder" and "5. Februar".
+_LINE_STEP: Final = re.compile(
+    rf"[\s•*-]*\(?([1-9]\d{{0,8}})(?:\s*[:)](?!\d)|\s*\.{_NO_DAY_BEHIND}|(?=\s+{_YES_OR_NO}))", re.IGNORECASE
+)
+_NEXT_LETTER: Final = re.compile(r"(?<=[\s,;])\(?([a-oA-O])\s*(?:([:)])|(\.)(?=\s)(?!\s?[hH]\.))")
+_NEXT_STEP_SAID: Final = re.compile(rf"(?<=[\s,;])\(?([1-9]\d{{0,8}})\s*[.:)]?(?=\s+{_YES_OR_NO})", re.IGNORECASE)
+_NAMED_BY_LETTER: Final = re.compile(
+    r"(?:\b(?:plan|gruppe|klasse|team|haus|block|halle|variante|teil|stufe|vitamin)|\bz\.)\s*\Z", re.IGNORECASE
+)
 _BETWEEN: Final = re.compile(r"(?:[\s,;/]|\bund\b)+\Z", re.IGNORECASE)
+_ANY_QUESTIONS: Final = re.compile(  # "Noch Fragen offen?": the plan that comes next answers it
+    r"(?:(?:hast|gibt|sind|ist|du|es|noch|sonst|weitere|irgendwelche|alle|alles) )*(?:rueck)?fragen?"
+    r"(?: (?:noch|offen|dazu|geklaert|uebrig))*"
+)
 
 
-def split_answer(text: str, letters: Sequence[str]) -> tuple[Part, ...] | None:
-    """`a: Halle b: 8` as two answers. A letter without a question is part of the text. None: an answer is empty."""
+type _AtMark = tuple[int, int, str | None, int | None]
+
+
+def _marks_in(line: str, letters: Sequence[str], steps: Collection[int]) -> list[_AtMark]:
+    """The marks of one line: where each begins and ends, and the letter or the step it names. None at all unless the
+    line begins with one."""
+
+    def of(found: re.Match[str] | None) -> _AtMark | None:
+        if found is None:
+            return None
+        if found[1].isdecimal():
+            return (found.start(), found.end(), None, int(found[1])) if int(found[1]) in steps else None
+        return (found.start(), found.end(), found[1].lower(), None) if found[1].lower() in letters else None
+
+    first = of(_LINE_LETTER.match(line)) or of(_LINE_STEP.match(line))
+    if first is None:
+        return []
+    marks, is_capital = [first], line[: first[1]].strip(" (•*-")[:1].isupper()
+    behind = [*_NEXT_LETTER.finditer(line, first[1]), *_NEXT_STEP_SAID.finditer(line, first[1])]
+    for found in sorted(behind, key=lambda one: one.start()):
+        if (mark := of(found)) is None or mark[0] < marks[-1][1]:
+            continue
+        if mark[2] is not None and found[1].isupper() and not is_capital:
+            # a phone writes a capital only at the start of a line or sentence: "a: Plan B: Zoo" is one answer
+            last = marks[-1][2]
+            goes_on = found[3] is not None and last is not None and ord(mark[2]) == ord(last) + 1
+            if not goes_on or _NAMED_BY_LETTER.search(line[: mark[0]]):
+                continue
+        if found.re is _NEXT_LETTER and found[3] is not None and _NAMED_BY_LETTER.search(line[: mark[0]]):
+            continue
+        marks.append(mark)
+    return marks
+
+
+def split_answer(text: str, letters: Sequence[str], steps: Collection[int] = ()) -> tuple[Part, ...] | None:
+    """`a: Halle b: 8` as two answers, and so "a. Halle", "B) 8", "G, fällt aus", "F muffins" and, for the `steps` of
+    the plan, "5. Ja". A line without a mark goes on with the one right above it, or is an answer of its own. A letter
+    without a question is part of the text. None: an answer is empty."""
     text = _one_form(text)
-    first = _MARK.match(text)
-    if first is None or first[1].lower() not in letters:
-        return (Part(None, text),) if text else None
-    marks = [first]
-    for m in _NEXT_MARK.finditer(text, first.end()):
-        # a phone writes a capital only at the start of a line: "a: Plan B: Zoo" is one answer
-        capital = first[1].isupper() or text[m.start() - 1] == "\n"
-        if m[1].lower() in letters and (m[1].islower() or capital):
-            marks.append(m)
-    ends = [*(m.start() for m in marks[1:]), len(text)]
-    parts = [Part(m[1].lower(), text[m.end() : end].strip()) for m, end in zip(marks, ends, strict=True)]
-    parts[:-1] = [Part(part.letter, _BETWEEN.sub("", part.text)) for part in parts[:-1]]
-    return tuple(parts) if all(part.text for part in parts) else None
+    parts: list[Part] = []
+    goes_on = False
+    for line in text.splitlines():
+        marks = _marks_in(line, letters, steps)
+        if not marks:
+            if not line.strip():
+                goes_on = False
+            elif goes_on:
+                parts[-1] = replace(parts[-1], text=f"{parts[-1].text}\n{line.strip()}".strip())
+            else:
+                parts.append(Part(None, line.strip()))
+            continue
+        goes_on = True
+        ends = [*(mark[0] for mark in marks[1:]), len(line)]
+        found = [Part(one[2], line[one[1] : end].strip(), one[3]) for one, end in zip(marks, ends, strict=True)]
+        parts += [replace(part, text=_BETWEEN.sub("", part.text)) for part in found[:-1]] + found[-1:]
+    if len(parts) > 1:
+        parts = [part for part in parts if part.letter or part.step or not _says_nothing(part.text)] or parts[:1]
+    return tuple(parts) if parts and all(part.text for part in parts) else None
+
+
+def _says_nothing(line: str) -> bool:
+    words = _words(line)
+    return {*words} <= _NOTHING or _ANY_QUESTIONS.fullmatch(" ".join(words)) is not None
+
+
+# "Alle ja", "alles ja", "ja zu allem", "passt alles": yes to the whole proposal, with or without answers behind it.
+_ALL_YES: Final = re.compile(
+    r"\W*(?:(?:ok|okay|super|gut|danke|ja)\b[\s,.!]*)?(?:all(?:e|es|en|em) (?:ja|passt|annehmen|einplanen)"
+    r"|ja (?:zu )?(?:alle|alles|allen|allem)|passt (?:so )?alles(?: so)?)(?: bitte| danke)?"
+    r"(?=\s*(?:\Z|[,.;:!\n👍]|\(?[a-o]\s*[.:)]))[\s,.;:!👍]*",
+    re.IGNORECASE,
+)
+_OBJECTS: Final = re.compile(
+    r"\b(?:ausser|bis auf|aber|nur|nicht|nichts|kein\w*|ohne|statt|sondern|nein|nee?|noe|weg|streich\w*|spaeter"
+    r"|falls|wenn)\b"
+)
 
 
 def _bare(text: str) -> Bare | None:
@@ -1039,6 +1127,11 @@ def _bare(text: str) -> Bare | None:
 
 def _is_running(talk: Talk | None, now: int) -> bool:
     return talk is not None and talk.since is not None and 0 <= now - talk.since <= TALK_SECONDS
+
+
+def _takes_answers(talk: Talk | None, now: int) -> bool:
+    """Can a message without a letter still answer the questions? Until the parent begins something else, or a day."""
+    return talk is not None and talk.since is not None and 0 <= now - talk.since <= ANSWER_SECONDS
 
 
 def _yes_or_no(text: str, is_asked: bool) -> Bare | None:
@@ -1094,7 +1187,7 @@ def reading(
         if parts[0].letter is not None:
             return parts
     bare = _yes_or_no(text, _is_running(talk, now))
-    if bare is not None or not _is_running(talk, now):
+    if bare is not None or not _takes_answers(talk, now):
         return bare
     if len(text) > MAX_ANSWER or len(text.splitlines()) != 1 or _for_somebody_else(text, now, is_other):
         return None
@@ -1212,6 +1305,8 @@ class _State:
     `notes`: the same for the question in the evening about what waits for `fertig`.
     `moved`: the step of a proposal that was moved last, for `zurück`; a running plan has the table `undo` for it.
     `about`: for "mach ich morgen früh" right after it.
+    `is_new`: moss has not looked yet whether a proposal was shown before a restart.
+    `told`: the facts out of a longer message that moss has asked about below its plan.
     `no_present`: the plans of which this parent has said that a present there is for none of the parents."""
 
     before: _Last = _Last()
@@ -1231,6 +1326,8 @@ class _State:
     moved: _MovedStep | None = None
     about: About | None = None
     no_present: set[int] = field(default_factory=set)
+    is_new: bool = True
+    told: tuple[int, ...] = ()
 
 
 _states: dict[int, _State] = {}
@@ -1278,7 +1375,7 @@ def _current(number: int) -> int:
     return number
 
 
-def _talk(member_id: int) -> Talk | None:
+def talk_with(member_id: int) -> Talk | None:
     shown = _state(member_id).shown
     return None if shown is None or shown is _state(member_id).unread else Talk(tuple(shown.questions), shown.since)
 
@@ -1409,7 +1506,7 @@ def _parents(conn: sqlite3.Connection, viewer: int) -> tuple[_Parent, ...]:
 
 GAP: Final = "…"
 # Only the questions: a yes to the whole proposal always needs its number, see `_which_proposal`.
-ANSWER_FREELY: Final = "Die Fragen kannst du in den nächsten 10 Minuten auch einfach so beantworten."
+ANSWER_FREELY: Final = "Die Fragen kannst du bis morgen auch einfach so beantworten."
 NOTHING_CHANGED: Final = "Es hat sich nichts geändert."
 OK_ALONE: Final = (
     "Ja oder ok allein ändert hier nichts, schreib bitte den Befehl dazu. Eine Erinnerung hakst du mit erledigt ab."
@@ -1565,7 +1662,7 @@ def _show_proposal(conn: sqlite3.Connection, member_id: int, number: int, now: i
         questions = lettered(found.content) if can_answer else {}
         # without a question of moss nothing is an answer
         _shown_now(member_id, number, questions, now, runs=bool(questions))
-        if questions:
+        if questions and found is not None and open_letters(conn, member_id, found):
             shown = f"{shown}\n{ANSWER_FREELY}"
     return shown
 
@@ -2034,17 +2131,18 @@ def _gift_in(
     question it answers. `waiting`: what comes to the plan with them."""
     beside = [plan.title, *([] if plan.note is None else [plan.note])]
     others = [*_read_together(conn, member_id, entry, plan), *waiting]
-    gift = _gift(
-        conn,
-        member_id,
-        lambda names: [
+
+    def judge(names: Sequence[privacy.Name]) -> list[thinking.Receivers]:
+        names = thinking.with_the_child(conn, entry, names)
+        return [
             thinking.gift_for([*beside, *(text for text, _ in new)], names),
             *(
                 thinking.gift_beside(text, beside if question is None else [*beside, question], names, others)
                 for text, question in new
             ),
-        ],
-    )
+        ]
+
+    gift = _gift(conn, member_id, judge)
     if gift == "unclear" and _is_for_somebody_else(conn, member_id, plan.title, [text for text, _ in new]):
         return ""
     return gift
@@ -3835,7 +3933,7 @@ def _which_proposal(conn: sqlite3.Connection, member_id: int, bare: Bare, now: i
     _talk_about(member_id, now)
     word: CommandWord = "ja" if bare.yes else "nein"
     which = "" if bare.yes else ", wenn du den ganzen Vorschlag meinst"
-    talk = _talk(member_id)
+    talk = talk_with(member_id)
     one = (
         f"Meinst du nur Frage {talk.letters[0]}, dann schreib: {talk.letters[0]}: nein"
         if talk is not None and talk.letters
@@ -4690,7 +4788,31 @@ def _after_a_run(
         if number in mine and not private:
             memory.set_marker(conn, f"guessed-{number}", "1")
         lines.append(_show_proposal(conn, member_id, number, now) or ENTRY_FAILED_TEXT)
+    if old is None and (unknown := _who_are_you(conn, member_id, now)) is not None:
+        lines.append(unknown)
     return "\n".join([*hints, *lines])
+
+
+WHO_ARE_YOU: Final = "Eure Familie kenne ich noch nicht. Damit ich besser mitdenken kann, schreib: Fragen"
+
+
+def _who_are_you(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """Once for each parent, below the first plan: without a parent on the list moss cannot tell who is who. Not beside
+    the first greeting, which says the same."""
+    greeted = conn.execute("SELECT greeted_at FROM member_state WHERE member_id = ?", (member_id,)).fetchone()
+    knows_a_parent = any(
+        isinstance(entry.content, Fact) and entry.content.role == "parent"
+        for status in ("active", "proposed")
+        for entry in memory.entries(conn, member_id, "fact", status)
+    )
+    if (
+        knows_a_parent
+        or (greeted is not None and greeted[0] == now)
+        or memory.marker(conn, f"family-{member_id}") is not None
+    ):
+        return None
+    memory.set_marker(conn, f"family-{member_id}", _today(now).isoformat())
+    return WHO_ARE_YOU
 
 
 def _hints(
@@ -4765,11 +4887,70 @@ def _take_back(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     return f"Gestrichen: {quote(_short_reply(last))}. {rest}"
 
 
+_IS_USED_UP: Final = re.compile(
+    r"\b(?:ist|sind|wird|werden|fast|haben) (?:\w+ ){0,2}(?:alle|leer|aufgebraucht|knapp)\W*\Z"
+)
+_BEGINS_ANEW: Final = re.compile(  # said long after the questions, it is rather something new than an answer
+    r"\A(?:und |bitte |noch )?(?:(?:wir|ich) (?:muss|muessen|brauchen?|will|wollen|moechten?|soll\w*|fahren?|gehen?"
+    r"|hab|haben?|bekommen?|kaufen?|hole?n?)|kauf\w*|bestell\w*|besorg\w*|buch\w*|ruf\w*|mach\w*|hol\w*|bring\w*"
+    r"|denkt?|merk\w*|notier\w*)\b|\bnicht vergessen\b"
+)
+_ANOTHER_FEAST: Final = re.compile(r"\b\w{3,}fest\b|\w*(?:taufe|hochzeit|jubilaeum)\b")
+_NO_NAME_OF_IT: Final = _set("vorhaben geburtstag geburtstages feier planen fuer von mit und der die das am im zum")
+
+
+def speaks_about(conn: sqlite3.Connection, member_id: int, number: int, text: str, now: int) -> bool | None:
+    """Does the text name the day, the person or the thing of this plan? False: it names another day, or the birthday
+    of somebody else. None: it says nothing about that."""
+    entry = memory.entry(conn, member_id, _current(number))
+    if entry is None or not isinstance(entry.content, Plan):
+        return False
+    plan, today = entry.content, _today(now)
+    days, names_a_day = _named_days(text, today)
+    known = {*_words(f"{plan.title} {plan.occasion or ''}")} - _NO_NAME_OF_IT
+    told = (memory.entry(conn, member_id, one) for one in _state(member_id).told)
+    known |= {word for one in told if one is not None for word in _words(memory.label(one.content))}
+    called = {
+        key(word)
+        for n, word in enumerate(_WORD.findall(text))
+        if not word.isdecimal() and (not is_known(word, n == 0) or key(word) in thinking._KIN | thinking._RELATED)
+    }
+    is_named = any(word in known or word.removesuffix("s") in known for word in _words(text) if len(word) > 2)
+    if any(_is_on(plan, day) for day in days):
+        return True
+    if thinking.is_birthday(text) and called and not is_named:
+        return False
+    if names_a_day and days:
+        return False
+    is_feast = _IS_A_FEAST.search(thinking._fold(plan.title)) is not None
+    return True if is_named or (is_feast and is_about_a_party(text)) else None
+
+
+def _is_something_else(conn: sqlite3.Connection, member_id: int, number: int, text: str, talk: Talk, now: int) -> bool:
+    """A message without a letter that is no answer, though the questions still wait: "Milch ist alle", the birthday of
+    somebody else. After `TALK_SECONDS` also what names another day or begins like something new."""
+    if _MARK.match(_one_form(text)) or not _takes_answers(talk, now):
+        return False
+    folded = thinking._fold(text)
+    if _IS_USED_UP.search(folded):
+        return True
+    is_about = speaks_about(conn, member_id, number, text, now)
+    # "am 6.3. ist Sommerfest", but "die Feier ist am 27.2." can be the answer to "am Geburtstag selbst?"
+    is_occasion = thinking.is_birthday(text) or _ANOTHER_FEAST.search(folded) is not None
+    is_other = is_about is False and is_occasion
+    if is_other or _is_running(talk, now):
+        return is_other
+    return is_about is False or (is_about is None and _BEGINS_ANEW.search(folded) is not None)
+
+
 def _free_answer(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, parents: Sequence[_Parent]
 ) -> str | None:
     """An answer with a letter, or without anything as long as the talk runs. None: the message is for the others."""
-    talk, names = _talk(member_id), [p.name for p in parents if p.name is not None]
+    talk, names = talk_with(member_id), [p.name for p in parents if p.name is not None]
+    last = _state(member_id).shown
+    if last is not None and talk is not None and _is_something_else(conn, member_id, last.number, text, talk, now):
+        return None
     active = memory.entries(conn, member_id, "plan", "active") if _is_running(talk, now) else ()
     got = reading(text, talk, now=now, parents=names, active=active, is_other=chat_facts.is_command)
     try:
@@ -4793,7 +4974,41 @@ def _free_answer(
         return no.reply
 
 
-def _note_answer(
+@dataclass(frozen=True, repr=False)
+class _Taken:
+    """What of a message was noted for this plan. `asked`: the questions by their letters. `before`: what was noted
+    already. `left_out`: why a part of the message was not taken."""
+
+    entry: memory.Entry
+    plan: Plan
+    asked: Mapping[str, str]
+    before: tuple[thinking.Reply, ...]
+    kept: tuple[str, ...]
+    left_out: str
+
+
+_QUOTES: Final = re.compile('[„“”«»"]')  # the store keeps none and would leave a gap
+_OTHER_STEP: Final = re.compile(r"\b(mit|wie|nach|vor|zu)( nr\.?| schritt| punkt)? (\d{1,9})\b(?!\.\d)", re.IGNORECASE)
+
+
+def _about_steps(plan: Plan, parts: Iterable[Part]) -> tuple[Part, ...]:
+    """The number of a step means nothing to Claude and changes with the proposal: its text stands there instead. A mere
+    yes to a step says nothing new, it is in the plan."""
+    texts = {step.id: step.text for step in plan.steps}
+
+    def named(m: re.Match[str]) -> str:
+        return f"{m[1]} {texts[int(m[3])]}" if int(m[3]) in texts else m[0]
+
+    found = []
+    for part in (replace(part, text=_QUOTES.sub("", part.text)) for part in parts):
+        if part.step is None:
+            found.append(part)
+        elif (bare := _yes_or_no(part.text, True)) is None or not bare.yes:
+            found.append(Part(None, f"{texts[part.step]}: {_OTHER_STEP.sub(named, part.text)}"))
+    return tuple(found)
+
+
+def _take_answers(
     conn: sqlite3.Connection,
     member_id: int,
     number: int,
@@ -4801,29 +5016,45 @@ def _note_answer(
     asked: Mapping[str, str] | None,
     now: int,
     named: frozenset[str],
-) -> str:
+) -> _Taken | str:
     """Only noted, for this parent alone: `fertig` sends it. `asked`: the questions the parent has read, by their
     letters; None: the ones the plan has now. What comes of it stands in the plan, so a present is judged as in a
-    note."""
+    note. A text: moss wants to know something first, or both read it already."""
     entry, plan = _plan_for_claude(conn, member_id, "antwort", number, now)
     held = chat_facts.hold(conn, member_id, text, now)  # now, because it is sent later
     if held is not None:
         return held
     questions = lettered(plan) if asked is None else asked
-    parts = split_answer(text, tuple(questions))
+    parts = split_answer(text, tuple(questions), {step.id for step in plan.steps if step.id is not None})
     if parts is None or GAP in text:
         raise _No(f"{NOTHING_CHANGED} Schreib deine Antwort dahinter: {_cmd('antwort', entry.id, text=GAP)}")
+    parts = _about_steps(plan, parts)
     if not entry.private and _for_me(text)[1]:
         raise _No(
             f"Du willst es für dich behalten, aber {quote(plan.title)} könnt ihr beide lesen. "
             f"Ich habe es nicht notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
         )
-    before = _answers(conn, member_id).get(entry.id, [])
+    before = tuple(_answers(conn, member_id).get(entry.id, []))
+    left_out = ""
     if not entry.private:
         only = next(iter(questions.values())) if len(questions) == 1 else None
-        new = [(part.text, only if part.letter is None else questions[part.letter]) for part in parts]
-        gift = _gift_in(conn, member_id, entry, plan, new, map(_answer_of, before))
+
+        def judged(some: Sequence[Part]) -> Literal["", "named", "unclear"]:
+            new = [(part.text, only if part.letter is None else questions[part.letter]) for part in some]
+            return _gift_in(conn, member_id, entry, plan, new, map(_answer_of, before))
+
+        gift = judged(parts) if parts else ""
         again = _cmd("antwort", entry.id, text=" ".join(text.split()))
+        if gift and len(parts) > 1 and again not in named:
+            # one of many answers sounds like a present: the others are not lost with it
+            fine = tuple(part for part in parts if not judged([part]))
+            if fine and len(fine) < len(parts) and not judged(fine):
+                some = _quoted(_short(part.text) for part in parts if part not in fine)
+                left_out = (
+                    f"Nicht notiert: {some}. Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide "
+                    "lesen."
+                )
+                parts, gift = fine, ""
         if gift == "named":
             raise _No(
                 f"Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide lesen. "
@@ -4839,9 +5070,10 @@ def _note_answer(
                 f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "
                 f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}"
             )
-        if (said := _for_both_now(conn, member_id, entry, plan, parts, again, now, named)) is not None:
+        if parts and (said := _for_both_now(conn, member_id, entry, plan, parts, again, now, named)) is not None:
             return said
-    if (length := max(len(thinking._storable(part.text, len(text))) for part in parts)) > memory.MAX_NOTE:
+    length = max((len(thinking._storable(part.text, len(text) + MAX_NAMED)) for part in parts), default=0)
+    if length > memory.MAX_NOTE:
         raise _No(
             f"Das ist zu lang: {length} Zeichen, höchstens {memory.MAX_NOTE} gehen. Ich habe es nicht notiert. "
             "Schick es mir bitte in Teilen."
@@ -4862,13 +5094,37 @@ def _note_answer(
     _talk_about(member_id, now)
     _shown_now(member_id, entry.id, questions, now, runs=entry.status == "proposed")
     refused = "" if len(kept) == len(parts) else "Das klingt nach Gesundheit, das nehme ich nicht mit."
-    if not kept:
-        return f"{refused}{' Deine anderen Antworten bleiben.' if before else ''}"
-    noted = [*map(_answer_of, before), *(text for _, text in kept)]
+    left_out = " ".join(filter(None, (refused, left_out)))
+    return _Taken(entry, plan, questions, before, tuple(one for _, one in kept), left_out)
+
+
+MAX_NAMED: Final = 2 * MAX_STEP  # what the text of a step adds to an answer that names its number
+
+
+def _note_answer(
+    conn: sqlite3.Connection,
+    member_id: int,
+    number: int,
+    text: str,
+    asked: Mapping[str, str] | None,
+    now: int,
+    named: frozenset[str],
+) -> str:
+    taken = _take_answers(conn, member_id, number, text, asked, now, named)
+    return taken if isinstance(taken, str) else _noted_text(conn, taken)
+
+
+def _noted_text(conn: sqlite3.Connection, taken: _Taken) -> str:
+    entry, plan, before = taken.entry, taken.plan, taken.before
+    if not taken.kept:
+        if not taken.left_out:
+            return f"Gut, das bleibt so in {quote(plan.title)}. Einplanen: {_cmd('ja', entry.id)}"
+        return f"{taken.left_out}{' Deine anderen Antworten bleiben.' if before else ''}"
+    noted = [*map(_answer_of, before), *taken.kept]
     said = f"Notiert für {quote(plan.title)}: {_quoted(map(_short, noted))}."
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
     is_first = not before and _will_be_for_both(conn, entry)  # once for all that is noted together
-    return " ".join(filter(None, (refused, said, ways, BOTH_WILL_READ if is_first else "")))
+    return " ".join(filter(None, (taken.left_out, said, ways, BOTH_WILL_READ if is_first else "")))
 
 
 def _for_both_now(
@@ -5395,7 +5651,8 @@ def _added(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, n
         if answered.entry_id is None:
             return None
         if answered.outcome == "not_open":
-            return _newer_number(conn, member_id, answered.entry_id, now)
+            number = answered.entry_id
+            return _newer_number(conn, member_id, number, now) or _is_a_step(conn, member_id, number)
         _end_free_answers(member_id)
         planned = memory.entry(conn, member_id, answered.entry_id) if answered.outcome == "activated" else None
         if planned is None or not isinstance(planned.content, Plan):
@@ -5469,7 +5726,7 @@ def has_plan(member_id: int) -> bool:
 
 def in_talk(member_id: int, now: int) -> bool:
     """Does this file take the next message as a free answer?"""
-    return _is_running(_talk(member_id), now)
+    return _is_running(talk_with(member_id), now)
 
 
 def unsaid(member_id: int, begun: int) -> None:

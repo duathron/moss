@@ -728,6 +728,29 @@ def _enter(
     return "\n".join(lines)
 
 
+def enter_beside(
+    conn: sqlite3.Connection, member_id: int, found: chat_facts.Found, typed: str, now: int
+) -> tuple[int, ...]:
+    """Propose what a longer message told beside something else. `ask_beside` asks about it later. Nothing if it is
+    private or cannot be stored: then the message goes on as it is."""
+    if _refused_as_private(found, typed) is not None:
+        return ()
+    try:
+        numbers, _, _ = _store(conn, member_id, found, typed, now, None)
+    except EntryError:
+        return ()
+    return tuple(numbers)
+
+
+def ask_beside(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
+    """The question about it below another text. It is no question of a round, so the talk about a plan goes on."""
+    entry = _still_open(conn, member_id, number, now)
+    if entry is None or not confirm.ask(conn, member_id, "activate", now, entry_id=number):
+        return None
+    memory.set_marker(conn, f"shown-{member_id}-{number}", _today(now).isoformat())
+    return _question_text(conn, member_id, entry, now) + cli_text.RIGHT_TEXT
+
+
 def tell_rule(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str:
     """Store a circumstance that is a rule, and ask for the yes. One that is known already becomes a rule at once."""
     found = chat_facts._circumstance(text)

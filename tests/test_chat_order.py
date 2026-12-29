@@ -256,7 +256,7 @@ def test_f46_both_files_get_the_access_with_or_without_a_release_and_the_functio
     assert sent == ["Moment", "Moment"]
 
 
-def test_the_owner_gets_the_time_after_the_wait_and_the_function_that_sends(w: World, seams: Seams) -> None:
+def test_the_owner_gets_the_time_of_the_message_and_the_function_that_sends(w: World, seams: Seams) -> None:
     claude = ScriptedClaude(Reading("vorhaben", None, None), wall_cost=20.0)
     world = make_engine(claude, wall_start=NOW_DT)
     claude.wall = world.wall
@@ -264,7 +264,7 @@ def test_the_owner_gets_the_time_after_the_wait_and_the_function_that_sends(w: W
     seams.answers["chat_plans.handle"] = "Antwort"
     assert say(w, OPEN, engine=world.engine, send_now=sent.append) == "Antwort"
     [args] = [args for name, args in seams.calls if name == "chat_plans.handle"]
-    assert args[3] == NOW + 20
+    assert args[3] == NOW  # as the reply itself has it: a bare yes compares the two
     args[5]("Moment")
     assert sent == ["Moment"]
 

@@ -357,17 +357,20 @@ def _understood_text(
     turn: _Turn,
 ) -> tuple[str, str | None]:
     """The reply of the sentence path, and a question about an unknown word, but not below the first hello."""
+    # Every question of this reply has the time of the message, as the reply itself (`_note_reply`), also if Claude has
+    # taken long: a yes compares the two. Only a day or an hour of the parent is read by the clock after it.
+    now_ts = int(now.timestamp())
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
-    held = chat_facts.hold(conn, member_id, text, int(now.timestamp()), is_message=True)
+    held = chat_facts.hold(conn, member_id, text, now_ts, is_message=True)
     if held is not None:
         if held == NO_TIME_TEXT:
             turn.asks = True
-            turn.said = receipt.LastText("time", int(now.timestamp()), about=text)
+            turn.said = receipt.LastText("time", now_ts, about=text)
             return held, None
         # not the hint about an older question than the one that is open
-        return settling.still_open(conn, member_id, int(now.timestamp()), turn.was) or held, None
+        return settling.still_open(conn, member_id, now_ts, turn.was) or held, None
     understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
-    outcome, fresh = understood.outcome, int(understood.now.timestamp())
+    outcome = understood.outcome
     turn.by = _BY.get(understood.reason, "code")
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
         turn.by = "code"
@@ -377,14 +380,14 @@ def _understood_text(
         core, turn.asks = both, True
         chat_plans.end_talk(member_id)
     elif isinstance(outcome, brain.Offer):
-        core = _offered(conn, member_id, outcome.proposal, fresh)
+        core = _offered(conn, member_id, outcome.proposal, now_ts)
     elif isinstance(outcome, brain.Ask) and (whole := _with_its_time(text, outcome, understood.now)) is not None:
-        core = _offered(conn, member_id, whole, fresh)
+        core = _offered(conn, member_id, whole, now_ts)
     elif isinstance(outcome, brain.Ask):
         core, turn.asks = question_text(outcome), True
         chat_plans.end_talk(member_id)
         if outcome.missing == "time":
-            turn.said = receipt.LastText("time", int(now.timestamp()), about=text, thing=outcome.text)
+            turn.said = receipt.LastText("time", now_ts, about=text, thing=outcome.text)
     elif isinstance(outcome, brain.Help):
         core = HELP_TEXT
     elif isinstance(outcome, brain.PauseHint):
@@ -393,58 +396,59 @@ def _understood_text(
         with confirm.undone_on_error(conn, member_id):
             said = None
             if outcome.intent in _BY_MATCH:
-                said = chat_match.handle(conn, member_id, text, fresh, engine, outcome)
+                said = chat_match.handle(conn, member_id, text, now_ts, engine, outcome)
                 if said is None:
-                    said = chat_match.unclear(conn, member_id, text, fresh, engine, understood)
+                    said = chat_match.unclear(conn, member_id, text, now_ts, engine, understood)
             if isinstance(said, chat_match.Unfound):  # Claude has looked, so the words are not searched once more
-                return _not_found(conn, member_id, text, fresh, understood, said, turn)
+                return _not_found(conn, member_id, text, now_ts, understood, said, engine, turn)
             if (
                 said is None
                 and outcome.intent == "erledigt"
-                and chat_plans.fits_nothing(conn, member_id, text, fresh, outcome)
+                and chat_plans.fits_nothing(conn, member_id, text, now_ts, outcome)
             ):
-                looked = chat_match.without_a_look(conn, member_id, text, fresh)
+                looked = chat_match.without_a_look(conn, member_id, text, now_ts)
                 if looked is not None and looked.about == "report":
-                    said = _of_a_report(conn, member_id, text, fresh, looked)
+                    said = _of_a_report(conn, member_id, text, now_ts, looked, engine, turn)
                     said = None if said.startswith(chat_match.NOTHING_TEXT) else said
                 elif looked is not None:  # "geschenk ist da, muss noch eingepackt werden"
-                    asked = partial(chat_over.ask_for_both, conn, member_id, text, fresh, looked, only_next=True)
+                    asked = partial(chat_over.ask_for_both, conn, member_id, text, now_ts, looked, only_next=True)
                     said = _safely(conn, member_id, asked, None)
             if said is None and outcome.intent == "vorhaben":
-                twice = partial(chat_talk.ask_before_a_second_plan, conn, member_id, text, fresh)
+                twice = partial(chat_talk.ask_before_a_second_plan, conn, member_id, text, now_ts)
                 said = _safely(conn, member_id, twice, None)
                 turn.asks |= said is not None
+            if said is None and outcome.intent == "wissen eintragen" and chat_facts.runs_short(text) is None:
+                said = _offer_to_think(conn, member_id, text, now_ts, engine, turn)  # there moss can keep nothing
             if said is None:
-                order = chat_talk.tell_family(conn, member_id, text, fresh) if outcome.intent == "vorhaben" else text
-                said = OWNERS[outcome.intent].handle(conn, member_id, order, fresh, engine, send_now, outcome)
-                is_waiting = fresh in chat_facts.asked_at(conn, member_id, fresh)  # who the parents are comes first
+                order = chat_talk.tell_family(conn, member_id, text, now_ts) if outcome.intent == "vorhaben" else text
+                said = OWNERS[outcome.intent].handle(conn, member_id, order, now_ts, engine, send_now, outcome)
+                is_waiting = now_ts in chat_facts.asked_at(conn, member_id, now_ts)  # who the parents are comes first
                 if (
                     order != text
                     and not is_waiting
-                    and (asked_too := chat_talk.ask_family(conn, member_id, fresh)) is not None
+                    and (asked_too := chat_talk.ask_family(conn, member_id, now_ts)) is not None
                 ):
                     said = f"{said}\n{asked_too}"
+                if said == chat_match.NOTHING_TEXT:
+                    said = _offer_to_think(conn, member_id, text, now_ts, engine, turn) or said
             core = said
-    elif isinstance(found := _unclear(conn, member_id, text, fresh, engine, understood), str):
+    elif isinstance(found := _unclear(conn, member_id, text, now_ts, engine, understood), str):
         return found, None
     elif found is not None and found.about != "other":
-        return _not_found(conn, member_id, text, fresh, understood, found, turn)
+        return _not_found(conn, member_id, text, now_ts, understood, found, engine, turn)
     else:
         is_open = why_text(understood.reason, text) == UNKNOWN_TEXT
-        where = partial(chat_talk.ask_if_it_belongs, conn, member_id, text, fresh)
+        where = partial(chat_talk.ask_if_it_belongs, conn, member_id, text, now_ts)
         if is_open and (question := _safely(conn, member_id, where, None)) is not None:
             turn.by = "down" if turn.by == "down" else "nobody"
             turn.is_unread = turn.asks = True
             return question, None
-        taken = _taken_up(conn, member_id, text, fresh, understood.reason, found, keeps=False)
-        think = partial(chat_talk.offer_to_think, conn, member_id, text, fresh)
-        if taken is None and is_open and engine is not None and not turn.is_kept:
-            if (question := _safely(conn, member_id, think, None)) is not None:
-                turn.by = "down" if turn.by == "down" else "nobody"
-                turn.is_unread = turn.asks = True
+        taken = _taken_up(conn, member_id, text, now_ts, understood.reason, found, keeps=False)
+        if taken is None and is_open:
+            if (question := _offer_to_think(conn, member_id, text, now_ts, engine, turn)) is not None:
                 return question, None
         if taken is None:
-            taken = _taken_up(conn, member_id, text, fresh, understood.reason, found)
+            taken = _taken_up(conn, member_id, text, now_ts, understood.reason, found)
         if taken is not None and not taken.is_kept:
             turn.by = "claude" if turn.by == "claude" else "code"
             return taken.said, None
@@ -454,7 +458,7 @@ def _understood_text(
             return taken.said, None
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
-        still_open = partial(chat_talk.not_understood, conn, member_id, text, fresh)
+        still_open = partial(chat_talk.not_understood, conn, member_id, text, now_ts)
         if core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
             core = named
         elif core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
@@ -464,15 +468,15 @@ def _understood_text(
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
 
     def about_a_word() -> str | None:
-        if turn.first or words is None or chat_plans.in_talk(member_id, fresh) or chat_match.asks_again(core):
+        if turn.first or words is None or chat_plans.in_talk(member_id, now_ts) or chat_match.asks_again(core):
             return None
         is_open = asks or confirm.waiting(conn, member_id)
-        known = chat_known.names_both_read(conn, member_id, text, fresh)
+        known = chat_known.names_both_read(conn, member_id, text, now_ts)
         if not known:
-            return chat_facts.ask_word(conn, member_id, words, is_open, fresh, text)
+            return chat_facts.ask_word(conn, member_id, words, is_open, now_ts, text)
         left = [word for word in words if word not in known]
         rest = " ".join(word for word in re.findall(r"[^\W\d_]+", text) if word not in known)
-        return chat_facts.ask_word(conn, member_id, left, is_open, fresh, rest)
+        return chat_facts.ask_word(conn, member_id, left, is_open, now_ts, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
 
@@ -591,11 +595,34 @@ def _taken_up(
     return _safely(conn, member_id, take, None)
 
 
-def _of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, found: chat_match.Unfound) -> str:
+def _offer_to_think(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, engine: brain.Engine | None, turn: _Turn
+) -> str | None:
+    """Shall moss think along, where it can do nothing else with the message?"""
+    if engine is None or turn.is_kept:
+        return None
+    question = _safely(conn, member_id, partial(chat_talk.offer_to_think, conn, member_id, text, now), None)
+    if question is not None:
+        turn.by = "down" if turn.by == "down" else "nobody"
+        turn.is_unread = turn.asks = True
+    return question
+
+
+def _of_a_report(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    found: chat_match.Unfound,
+    engine: brain.Engine | None,
+    turn: _Turn,
+) -> str:
     """Something done that is about nothing stored: the honest answer, or whether to keep it for both parents."""
     with confirm.undone_on_error(conn, member_id):
         said = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
         if said == chat_match.NOTHING_TEXT:
+            if (question := _offer_to_think(conn, member_id, text, now, engine, turn)) is not None:
+                return question  # nothing in it is done yet
             asked = partial(chat_over.ask_for_both, conn, member_id, text, now, found)
             if (question := _safely(conn, member_id, asked, None)) is not None:
                 return question
@@ -609,15 +636,20 @@ def _not_found(
     now: int,
     understood: brain.Understanding,
     found: chat_match.Unfound,
+    engine: brain.Engine | None,
     turn: _Turn,
 ) -> tuple[str, str | None]:
     """Claude has understood what is wanted, and that it is about nothing stored."""
-    keeps = found.about != "report" and understood.intent != "streichen"
-    taken = _taken_up(conn, member_id, text, now, understood.reason, found, keeps=keeps) if found.left else None
+    take = partial(_taken_up, conn, member_id, text, now, understood.reason, found)
+    taken = take(keeps=False) if found.left else None
     if taken is not None and not taken.is_kept:
         return taken.said, None
     if found.about == "report":
-        return _of_a_report(conn, member_id, text, now, found), None
+        return _of_a_report(conn, member_id, text, now, found, engine, turn), None
+    if taken is None and found.new and (question := _offer_to_think(conn, member_id, text, now, engine, turn)):
+        return question, None
+    if taken is None and found.left and understood.intent != "streichen":
+        taken = take()
     if taken is None:
         return chat_match.NOT_HERE_TEXT if found.new else chat_match.NOT_SURE_TEXT, None
     turn.is_unread = True  # so that nobody hears of this question when it lapses

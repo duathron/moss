@@ -1745,3 +1745,11 @@ def test_what_is_kept_for_both_never_goes_to_claude(home: Any) -> None:
                 sent = "".join(json.dumps(json.loads(call.body), ensure_ascii=False) for call in t.claude.calls)
                 assert "emil" not in sent.casefold() and "Wolle ist bestellt" not in sent, text
                 assert text != "die Dosen sind besorgt" or "Dosen" in sent and "Katzenfutter" in sent
+
+
+@pytest.mark.parametrize("intent", ["erledigt", "streichen", "verschieben", "übergeben"])
+def test_something_new_with_a_day_ahead_is_an_offer_to_think_along(home: Any, intent: str) -> None:
+    text, first = "Am 27.3. fahren wir an die Ostsee", Reading(intent, None, "die Ostsee")
+    assert "Soll ich dafür mitdenken?" in Talk(home(), first, quoted("neu")).say(text)
+    if intent != "erledigt":  # Claude does not know what is meant: it may stand there already
+        assert "mitdenken" not in Talk(home(), first, quoted("unklar")).say(text)

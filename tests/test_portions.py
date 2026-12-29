@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW_DT, World
 from memory_world import active, add
-from test_first_talk import FIRST, Talk, _talk
+from test_first_talk import FIRST, Talk, _talk, party, started
 from test_settling import Home, at
 from thinking_store import answer, content, plan
 from thinking_world import question, step
@@ -312,6 +312,79 @@ def test_without_a_yes_nothing_is_stored_or_sent(talk: Talk, reply: str) -> None
 )
 def test_without_one_day_ahead_moss_offers_nothing(talk: Talk, text: str) -> None:
     assert "mitdenken" not in talk(text)
+
+
+@pytest.mark.parametrize("intent", ["wissen eintragen", "streichen", "verschieben", "übergeben", "erledigt"])
+def test_moss_offers_it_too_where_it_can_do_nothing_else(talk: Talk, intent: str) -> None:
+    talk.intents = {SEA: intent}
+    assert talk(SEA) == "Am 27. März: Soll ich dafür mitdenken? Antworte ja oder nein."
+    assert "Gut, dann nicht." in talk("nein", after=1)
+    assert talk.claude.sent == [] and talk.open() == [] and not keep.thoughts(talk.conn, M1)
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        (SEA, "vergessen"),
+        (SEA, "wissen zeigen"),
+        (SEA, "vorbereiten"),
+        ("Der Ausflug am 27.3. ist gebucht", "erledigt"),
+        ("Den Ausflug am 27.3. können wir streichen", "streichen"),
+        ("Das Waschmittel wird knapp, am 27.3. ist Elternabend", "wissen eintragen"),
+        ("Am 27.3. hat Mika eine Operation", "wissen eintragen"),
+        (f"{SEA}, nur für mich", "wissen eintragen"),
+    ],
+)
+def test_it_offers_nothing_where_something_else_is_meant(talk: Talk, text: str, intent: str) -> None:
+    talk.intents = {text: intent}
+    assert "mitdenken" not in talk(text) and talk.claude.sent == []
+
+
+# ---- a bare yes, and a Claude that takes its time ----
+
+
+def _a_question(talk: Talk, kind: str) -> tuple[str, str]:
+    """moss asks something at minute 60 that a bare yes answers. The yes, and what then stands in the reply."""
+    talk.claude.answers = [feast(asks=ASKS[:3]), feast(asks=ASKS[:3])]
+    asks, text, yes, told = {
+        "think": ("Soll ich dafür mitdenken?", SEA, "ja", "Schritte im Kopf"),
+        "belongs": ("Gehört das zu", "Am Spielplatz", "ja", "Verstanden"),
+        "second": ("Gehört das zu", "Ja, wir feiern im Garten", "ja", "Verstanden"),
+        "plan": ("„passt“ plant es ein", FIRST, "passt", "Eingeplant."),
+        "ja": ("„passt“ plant es ein", FIRST, "ja", "Eingeplant."),
+        "thought": ("als Gedanken merken?", "Das mit dem Keller und dem Dings", "ja", "Festgehalten"),
+    }[kind]
+    if kind in ("belongs", "second"):
+        takes, rings, talk.takes, talk.rings, talk.claude.answers = talk.takes, talk.rings, 0, False, []
+        started(talk)
+        talk.takes, talk.rings, talk.claude.answers = takes, rings, [party()]
+    if kind == "second":
+        talk.plans.add(text)
+    if kind == "ja":
+        talk.claude.answers = [feast(asks=[])]
+    assert asks in talk(text, after=60)
+    return yes, told
+
+
+KINDS = ("think", "belongs", "second", "plan", "ja", "thought")
+
+
+@pytest.mark.parametrize("takes", [0, 2, 20])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_bare_yes_counts_however_long_claude_has_taken(talk: Talk, kind: str, takes: int) -> None:
+    talk.takes = takes
+    yes, told = _a_question(talk, kind)
+    assert told in talk(yes, after=61)
+
+
+@pytest.mark.parametrize("takes", [2, 20])
+@pytest.mark.parametrize("kind", [one for one in KINDS if one != "thought"])  # that one has a rule of its own
+def test_a_bare_yes_accepts_nothing_if_a_reminder_came_while_claude_thought(talk: Talk, kind: str, takes: int) -> None:
+    talk.takes, talk.rings = takes, True
+    yes, told = _a_question(talk, kind)
+    talk.rings, before = False, talk.open()
+    assert told not in talk(yes, after=61)
+    assert talk.open() == before and talk.running() == [] and talk.noted() == []
 
 
 def test_the_names_come_first_here_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

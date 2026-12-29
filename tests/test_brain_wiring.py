@@ -278,7 +278,7 @@ def test_e4_the_offer_is_worked_out_against_the_time_after_the_model(w: World) -
     reply = say(w, sentence, world.engine)
     assert reply.startswith("Erinnerung am Fr, 15.01.2027 um 09:02 Uhr")
     (row,) = w.pending()
-    assert row[3] == NOW + 65  # created_at: the fresh time
+    assert row[3] == NOW  # created_at: the time of the message, as its reply has it
     assert row[2] == NOW + 120  # one minute after the fresh time, cut to the minute
     assert world.wall.now == NOW_DT + timedelta(seconds=65)
 

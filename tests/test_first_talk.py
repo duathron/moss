@@ -83,19 +83,25 @@ def planned_again(sent: Filtered) -> dict[str, Any]:
 
 
 class Talk:
-    """The real way of a message. Claude takes for a plan what `plans` names; every message it is asked is kept."""
+    """The real way of a message. Claude takes for a plan what `plans` names, and for what `intents` says; every message
+    it is asked is kept. It takes `takes` seconds to understand, and `rings`: a reminder goes out in that time."""
 
     def __init__(self, conn: sqlite3.Connection, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
         self.conn, self.claude, self.asked, self.at_once = conn, claude, list[str](), list[str]()
-        self.plans = {FIRST, SECOND, THIRD}
+        self.plans, self.intents = {FIRST, SECOND, THIRD}, dict[str, Any]()
+        self.takes, self.rings = 0, False
         self.engine = Engine(DOOR, True, Health(FakeClock(0.0), print), lambda: NOW_DT)
 
         def understand(text: str, now: datetime, engine: Any, family: Any) -> Understanding:
             self.asked.append(text)
-            code = brain.by_code(text, now)
-            if text in self.plans:
-                return Understanding(Wish("vorhaben", None, text), now, "asked", intent="vorhaben")
-            return Understanding(code, now, "code" if brain.route(code) == "code" else "asked")
+            code, late = brain.by_code(text, now), now + timedelta(seconds=self.takes)
+            if self.rings:
+                rung = int(now.timestamp()) + self.takes // 2
+                receipt.note_text(M1, receipt.LastText("reminder", rung))
+            intent = "vorhaben" if text in self.plans else self.intents.get(text)
+            if intent is not None:
+                return Understanding(Wish(intent, None, text), late, "asked", intent=intent)
+            return Understanding(code, late, "code" if brain.route(code) == "code" else "asked")
 
         monkeypatch.setattr(brain, "understand", understand)
 

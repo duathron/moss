@@ -715,6 +715,8 @@ def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: in
     people = chat_over._people(conn, member_id)
     if not chat_over._is_ahead(text, people) or not chat_over._is_worth_it(text, None, people):
         return None
+    if _CHANGES.search(thinking._fold(text)) is not None:
+        return None
     days = thinking.days_in(text, today) or chat_plans._named_days(text, today)[0]
     if len(days) != 1 or (day := min(days)) <= today or _was_lately(day, text, today):
         return None
@@ -724,6 +726,9 @@ def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: in
     return f"Am {chat_plans._long_day(day, today)}: {THINK_ALONG_TEXT}"
 
 
+_CHANGES: Final = re.compile(
+    r"\b(?:streich|loesch|absag|sag\w* .*\bab\b|verschieb|verleg)"
+)  # something that moss should have
 THINK_ALONG_TEXT: Final = "Soll ich dafür mitdenken? Antworte ja oder nein."
 
 

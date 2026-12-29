@@ -478,6 +478,7 @@ SAID: list[Row] = [
     ("Erika soll nicht von den tollen Karten wissen", HERS, HERS, HERS),
     ("Karten kaufen, aber Jonas soll nicht mitkriegen, wann", HERS, HERS, HERS),
     ("Jonas kriegt davon nichts mit", HERS, HERS, HERS),
+    ("Smartwatch besorgen, die kriegt Jonas von mir", HERS, HERS, HERS),
     ("Damit Jonas nicht bemerkt, was wir planen", HERS, HERS, HERS),
     # a present and its receiver, however far apart
     ("Ohrringe für Erika verschenken", HERS, HERS, HERS),

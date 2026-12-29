@@ -147,7 +147,8 @@ def in_full(f: Family, number: int) -> str:
     """The proposal as the chat shows it."""
     entry, text = memory.entry(f.conn, f.me, number), chat_plans.plan_text(f.conn, f.me, number, NOW)
     assert entry is not None and isinstance(entry.content, Plan) and text is not None
-    return f"{text}\n{chat_plans.ANSWER_FREELY}" if entry.content.questions else text
+    read = "" if entry.private else f" {chat_plans.BOTH_READ_ANSWERS}"
+    return f"{text}\n{chat_plans.ANSWER_FREELY}{read}" if entry.content.questions else text
 
 
 def parts(command: str) -> tuple[str, list[int], str]:

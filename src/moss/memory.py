@@ -43,6 +43,7 @@ _ENTRY_MARKERS: Final = {
     "rule-{}": True,  # this circumstance is a rule of the family
     "learned-{}": True,  # this proposal was made with the steps of an old plan: its value is the number of that one
     "quiet-*-{}": True,  # this parent wants no questions about the plan
+    "present-*-{}": True,  # "1": what this parent answers to it is for them alone, it can be a present. "0": no more
     "moved-*-{}": False,  # this parent has read that the date moved: the new day, "0" if gone, "1" if unclear
     "thought-{}": True,  # the thought this proposal was made from; the value is its number
     # what became of a stock, "<state>-<day>": 1 ordered, 2 there again, 3 used up. A new count of it begins anew

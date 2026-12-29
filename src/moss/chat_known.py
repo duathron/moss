@@ -500,6 +500,9 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         if dates:
             lines.append(f"{title}: {_some([_said_name(conn, member_id, one, today) for one in dates])}")
             first = first or "Termine"
+    if (order := keep.waiting_order(conn, member_id)) is not None:
+        called = chat_plans.order_name(conn, member_id, order)
+        lines.append(f"Noch zu planen, sobald ich eure Namen kenne: {called}. Doch nicht? Vergiss … (ein Wort daraus)")
     if not lines:
         return cli_text.NOTHING_YET_TEXT
     lines += _beside_lines(conn, member_id, now)
@@ -789,6 +792,8 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
     hits = _to_forget(conn, member_id, wish)
     if not hits and (gone := _forget_date(conn, member_id, wish.name or "", now)) is not None:
         return _plain(gone)
+    if not hits and (dropped := chat_plans.drop_waiting(conn, member_id, wish.name or "")) is not None:
+        return _plain(dropped)
     if not hits:
         return _plain(cli_text.NOTHING_KNOWN_TEXT)
     if len(hits) > 1:

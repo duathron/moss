@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Final
 
-from moss import memory, privacy
+from moss import auth, memory, privacy, store
 from moss.visible import plain
 
 _KINDS: Final = {
@@ -24,6 +24,10 @@ _GENITIVE: Final = re.compile(r"['’]s?\Z", re.IGNORECASE)
 # No real word has more small forms ("Kätzchenkörbchen") or is longer with one. Each one costs a look per letter.
 _MOST_SMALL_FORMS: Final = 2
 _LONGEST_WITH_SMALL_FORM: Final = 40
+
+
+class OneParent(tuple[privacy.Name, ...]):
+    """The names of a family in which there is no other parent, as a parent has said: an unknown word is none."""
 
 
 class Damaged(ValueError):
@@ -76,7 +80,13 @@ def _read(
     if not readable:
         raise Damaged
     names += _people(called, names)
-    return tuple(names), _still_ordinary(ordinary, called, names)
+    return (OneParent if _is_alone(conn) else tuple)(names), _still_ordinary(ordinary, called, names)
+
+
+def _is_alone(conn: sqlite3.Connection) -> bool:
+    """Has the one parent who writes to moss said that there is no other one? A second one who writes counts more."""
+    said_none = any(state.topic == "partner" and state.closed == "none" for state in store.topic_states(conn))
+    return said_none and sum(auth.parents(conn).values()) < 2
 
 
 def can_be_ordinary(conn: sqlite3.Connection, member_id: int, words: Sequence[str]) -> tuple[str, ...]:

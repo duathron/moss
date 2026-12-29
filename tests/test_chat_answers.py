@@ -104,7 +104,7 @@ def test_an_answer_without_a_letter(say: Chat, claude: Fake, asks: list[str], li
 def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
     started(say, claude)
     say("b: 8")
-    say(f"a: {HALL}")
+    say(f"a: {HALL}", delay=1)
     claude.answers.append("net")
     assert "habe ich noch" in say("fertig") and keep.answers(say.conn, M1) == {}
     say("zurück")
@@ -125,7 +125,8 @@ def test_a_new_answer_to_the_same_question_takes_the_place(say: Chat, claude: Fa
     say("a: im Garten")
     finish(say, claude, fragen=[question("Wo?")])
     unmark(say.conn)
-    say(f"a: {HALL}")
+    [number] = open_plans(say.conn)
+    memory.add_notes(say.conn, M1, number, [("Wo?", HALL)], NOW)  # moss itself does not ask the same once more
     finish(say, claude)
     assert told(say.conn, open_plans(say.conn)[0]) == [("Wo?", HALL)]
     assert is_marked(say.conn)  # the old words are still in the file
@@ -640,8 +641,8 @@ def test_what_only_sounds_like_a_command_is_answered_as_before(say: Chat, claude
     started(say, claude)
     for text in ORDINARY:
         assert say(text).startswith("Notiert für „Theater“"), text
-    say.engine = None  # and once the ten minutes are over, a sentence without its colon is no command
-    late = say("Beim nächsten Schwimmen Badekappe einpacken", delay=1200)
+    say.engine = None  # and once the day for the answers is over, a sentence without its colon is no command
+    late = say("Beim nächsten Schwimmen Badekappe einpacken", delay=24 * 3600 + 60)
     assert "Doppelpunkt" not in late and "Notiert" not in late
 
 
@@ -684,8 +685,9 @@ def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude
     say(f"antwort {other}: Zwirbelbrot", me=M2)
     seen = [f"zeig {number}", "zeig", KNOWN, "Was ist mit der Turnhalle?", f"Vergiss {number}", "nein"]
     before = [say(text, me=M2) for text in seen]
-    for text in (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9"):
-        assert "Notiert" in say(text)
+    texts = (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9")
+    for delay, text in enumerate(texts):
+        assert "Notiert" in say(text, delay=delay)
     say = restarted(say)
     assert [say(text, me=M2) for text in seen] == before
     assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."

@@ -124,7 +124,8 @@ def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     assert shown is not None and shown.count("für dich") == 2
     assert reply == (
         "Du machst: „Ort buchen“ (Mo 01.02.), „Kuchen backen“ (Mo 01.02.).\n"
-        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY}\nRückgängig: offen {c} {d}"
+        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY} "
+        f"{chat_plans.BOTH_READ_ANSWERS}\nRückgängig: offen {c} {d}"
     )
     found = memory.entry(w.conn, M1, new)
     assert found is not None and isinstance(found.content, Plan)
@@ -1334,9 +1335,8 @@ def test_only_the_first_way_in_changes_anything() -> None:
     # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
     for start in ("show_unseen", "handle"):
         assert changers(source, start) == {"memory.set_marker"}
-    called = {
-        n for name in reached(source, "handle") for n in named(functions(source)[name]) if n.startswith("thinking.")
-    }
+    ours = functions(source)
+    called = {n for name in reached(source, "handle") for n in named(ours[name]) if n.startswith("thinking.")}
     assert called & {f"thinking.{name}" for name in functions(Path(thinking.__file__).read_text(encoding="utf-8"))} == {
         "thinking.think",
         "thinking.prepare",
@@ -1433,6 +1433,7 @@ def by_hand(source: str) -> list[str]:
 # An answer stands bare behind its question in quotation marks.
 NO_MESSAGE = [
     "answer_text: text",
+    *["split_answer: text"] * 2,  # a line that goes on with the one above
     *["_question_after: occasion"] * 3,
     "asks_by_itself: occasion",
     "_note: text",
@@ -1443,6 +1444,10 @@ NO_MESSAGE = [
     "before_yes: ja ",  # a message to moss
     "_addition: text",
     "_plan_visit: title",
+    "speaks_about: title",
+    "speaks_about: occasion",
+    "_about_steps: text",
+    "_without_health: text",
 ]
 
 

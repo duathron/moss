@@ -564,6 +564,12 @@ def yes_to(text: str) -> int | None:
     return int(numbered[2]) if numbered is not None and numbered[1] in YES else None
 
 
+def waits_for_more_than(conn: sqlite3.Connection, member_id: int, entries: Collection[int]) -> bool:
+    """Does an offer or a short question wait that is not about one of these entries? Changes nothing."""
+    offer, question = _open(conn, member_id)
+    return offer is not None or (question is not None and question.entry_id not in entries)
+
+
 def waiting(conn: sqlite3.Connection, member_id: int) -> bool:
     """Does an offer or a short question wait for the next message of this member? Changes nothing."""
     return _open(conn, member_id) != (None, None)

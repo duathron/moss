@@ -523,6 +523,7 @@ _SECRET: Final = re.compile(
     r"|erzaehl|sehen|seht|sieht|ahn)"
     r"|\b(?:weiss|ahn\w*) (?:\w+ ){0,3}nichts\b|\bsag\w* (?:\S+ ){0,3}nichts?\b"
     r"|\b(?:bekomm|krieg)\w* (?:\S+ ){0,3}nichts? (?:\S+ )?mit\b"
+    r"|\b(?:bekomm|krieg)\w* (?:\S+ ){0,3}von mir\b"
 )
 _WHOSE: Final = r"(?:mein|dein|eue?r|unser|sein|ihr)(?:e[rnm]?)?"
 _PARENT_WORDS: Final = (  # a parent, whoever is listed
@@ -709,10 +710,12 @@ class _Text:
 
 
 class Reader:
-    """Knows the names of the family. With a parent missing on the list any unknown word may be that parent."""
+    """Knows the names of the family. With a parent missing on the list any unknown word may be that parent. Not if
+    there is only one, see `family.OneParent`."""
 
     def __init__(self, names: Sequence[Name]) -> None:
         self.parents = tuple(n for n in names if n.rolle.casefold() == "elternteil")
+        self.is_whole = len(self.parents) >= (1 if isinstance(names, family.OneParent) else 2)
         self.theirs: dict[str, set[Name]] = {}  # how a parent is called
         self.others: set[str] = set()  # and how everybody else is
         surnames = Counter(_family_name(n.name) for n in names)
@@ -722,7 +725,8 @@ class Reader:
             for title in ("frau", "herr", "herrn"):  # a parent, but the list does not say who is a woman
                 self.theirs.setdefault(f"{title} {surname}", set())
             first = {_fold(w) for w in _tokens(n.name) if w.isalpha()} - _NO_FIRST_NAME
-            for one in spoken | (first - {surname} if surnames[surname] > 1 else first):
+            is_shared = surnames[surname] > 1 or isinstance(names, family.OneParent)  # then "Mika Muster" is a child
+            for one in spoken | (first - {surname} if is_shared else first):
                 self.theirs.setdefault(one, set()).add(n)
         for n in names:
             for form in filter(None, map(_tokens, (n.name, *n.spitznamen)) if n not in self.parents else ()):
@@ -777,7 +781,7 @@ class Reader:
         before = tokens[i - 1]  # in front of the first word that is the last "!"
         named = _fold(before) in ("frau", "herr", "herrn") or not is_known(tokens[i], not before[0].isalnum())
         named = named or (strict and _ANYBODY.fullmatch(_fold(tokens[i])))
-        return bool(named) and tokens[i][0].isalpha() and (strict or len(self.parents) < 2)
+        return bool(named) and tokens[i][0].isalpha() and (strict or not self.is_whole)
 
 
 def _named(text: _Text, claim: str, parents: Sequence[Name]) -> Receivers:
@@ -2890,6 +2894,18 @@ def _mark_last_time(conn: sqlite3.Connection, result: Result, learned: int | Non
             memory.set_marker(conn, f"learned-{number}", str(learned))
 
 
+def _without_answered(thought: Thought, answered: Collection[str]) -> Thought:
+    """What a parent has answered is not asked again, also if Claude puts it once more."""
+    keys = {_key_text(question) for question in answered if not question.startswith(NOT_PLANNED)}
+    marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
+    left = [(question, gift) for question, gift in marked if _key_text(question) not in keys]
+    return replace(
+        thought,
+        plan=replace(thought.plan, questions=tuple(question for question, _ in left)),
+        question_gifts=tuple(gift for _, gift in left),
+    )
+
+
 def _with_known_days(
     raw: Mapping[str, Any],
     target: date,
@@ -3093,6 +3109,12 @@ def refine(
         whole = running.plans
 
     if not is_silent:
+        earlier = keep.answers(conn, sheet.viewer)  # in a plan for both only what both read
+        done = {a.question or "" for n in numbers for a in earlier.get(n, ())}
+        if entry.private or _may_both_know(conn, asked_by, thought, answers, sheet.names):
+            done |= {*answered}  # else the other parent would see that there is an answer
+            settled |= {question for question in answered if question in asked and not question.startswith(NOT_PLANNED)}
+        thought = _without_answered(thought, done)
         there = {_key_text(step.text) for one in whole for step in one.steps}
         thought = _with_lead(
             conn,

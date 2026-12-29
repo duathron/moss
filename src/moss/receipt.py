@@ -379,6 +379,13 @@ def last_text(
     return max(reversed(known), key=lambda one: (one.at, not one.is_unasked), default=None)
 
 
+def is_last(conn: sqlite3.Connection, member_id: int, asked_at: int, now: int, knew: Knew | None = None) -> bool:
+    """Is what moss has said at this time still the last thing that the writer of a yes could read? The one rule for a
+    bare yes to a question of the talk: not after a reminder, a briefing, another answer or a start."""
+    last = last_text(conn, member_id, now, knew)
+    return last is not None and last.at == asked_at
+
+
 def came_between(conn: sqlite3.Connection, member_id: int, asked_at: int, now: int) -> bool:
     """Has moss written something by itself since it asked? Also if nobody knows, after a start."""
     last = last_text(conn, member_id, now, unasked=True)

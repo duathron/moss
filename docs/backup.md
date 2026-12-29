@@ -26,6 +26,7 @@ gpg --version
 On the Mac with your password manager, not on the Pi. The private key goes to the clipboard and is never shown:
 
 ```sh
+pbcopy < /dev/null
 K=~/moss-backup-public.asc
 GNUPGHOME="$(mktemp -d /tmp/moss-key.XXXXXX)" && export GNUPGHOME &&
 gpg --batch --passphrase '' --quick-generate-key moss-backup default default never &&
@@ -40,8 +41,11 @@ pbpaste | grep -c 'PRIVATE KEY BLOCK'
 ```
 
 Paste it as a note into the password manager: about 15 lines, with the lines `BEGIN` and `END`. Then do **Remove the
-key** below. Copy the file `$K` to the device that runs moss. It is not secret, but nobody else may change it. Do
-steps 2 and 3 once before moss gets real data: only that shows that the note is right.
+key** below. Do steps 2 and 3 once before moss gets real data: only that shows that the note is right.
+
+The public key is now in `~/moss-backup-public.asc`. It is not secret, but nobody else may change it. If moss runs on
+the Pi, bring it there as in step 4 of `docs/pi.md`: copy it into your home folder, and the command there puts it in its
+place. It does not belong in `~/.gnupg`. If moss runs on this Mac, leave it where it is.
 
 ### Remove the key
 
@@ -60,7 +64,9 @@ ls -A /tmp /dev/shm | grep moss-key
 
 The last two must find nothing: `No secret key` (`Kein geheimer Schlüssel`), and no line with `moss-key`. That
 `/dev/shm` does not exist on the Mac is fine. If `gpg -K` shows a key, it went into your normal
-keyring: `gpg --delete-secret-keys moss-backup`. If a folder is shown, delete it with `rm -r`. Then close the window.
+keyring: `gpg --delete-secret-keys moss-backup`. Every folder that is shown is from an earlier try and holds a private
+key. Delete each one, with its name instead of the dots: `rm -r /tmp/moss-key.…`, on the Pi `rm -r /dev/shm/moss-key.…`.
+Then close the window.
 
 ## 2. Back up
 
@@ -203,7 +209,8 @@ Pi `sudo moss-dienst stand` then shows `am Mac angekommen`.
 **Now the real test, before moss gets real data:** bring a backup back *from iCloud*, not the copy that still lies on this
 Mac. In the Finder open the folder `moss-sicherung` in iCloud Drive, right-click the newest file, "Remove Download"
 ("Download entfernen"). If the Finder does not offer that, the file is not in iCloud yet: wait, or look whether iCloud is
-full. When the little cloud stands beside the file, do step 3 with this folder. The Mac then gets the file from iCloud:
+full. When the little cloud stands beside the file, do step 3 in a new window, but type this line right after the
+block with the names. The Mac then gets the file from iCloud:
 
 ```sh
 B="$HOME/Library/Mobile Documents/com~apple~CloudDocs/moss-sicherung"

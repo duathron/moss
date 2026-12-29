@@ -68,15 +68,34 @@ The next script runs as root. Read it first, and `moss-dienst` beside it (`q` en
 less /opt/moss/repo/deploy/pi/einrichten.sh
 ```
 
+**The script has to run twice, with a restart in between.** Only the second run makes the data area and the command
+`moss-dienst`.
+
+**First run:**
+
 ```sh
 sudo sh /opt/moss/repo/deploy/pi/einrichten.sh
 ```
 
-**Good, the first time:** `Der erste Teil ist fertig. Jetzt neu starten`. So `sudo reboot`, wait a minute, log in, and
-**run the same line again.** Now it asks for a new password for the data area. Make a long one in the password manager
-and save it there *before* you type it. You type it three times.
+**Good:** `Der erste Teil ist fertig. Jetzt neu starten`. If it asks for a new password instead, no restart is needed:
+go on with the password below.
 
-**Good, the second time:** `Fertig. Weiter in docs/pi.md mit Schritt 4.`
+```sh
+sudo reboot
+```
+
+Wait a minute and log in again. Make a long new password for the data area in the password manager and save it there
+*before* you go on.
+
+**Second run, the same line again:**
+
+```sh
+sudo sh /opt/moss/repo/deploy/pi/einrichten.sh
+```
+
+It asks for this password three times.
+
+**Good:** `Fertig. Weiter in docs/pi.md mit Schritt 4.` Without this line step 3 is not done.
 
 | It says | What to do |
 |---|---|
@@ -102,7 +121,8 @@ On the Pi:
 sudo moss-dienst sicherung-schluessel moss-backup-public.asc
 ```
 
-**Good:** `Abgelegt.` (The backup itself works only after step 5.)
+**Good:** `Abgelegt.` (The backup itself works only after step 5.) If it says `moss-dienst: command not found`, the second
+run of step 3 is missing.
 
 ## 5. Accounts (15 minutes)
 

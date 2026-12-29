@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, NOW
 from llm_world import NO_MATCH
-from memory_world import DAY, active, add, dump, plan, set_status
+from memory_world import DAY, active, add, dump, parents, plan, set_status
 from test_chat_family import FREE, UNCLEAR, Q, Talk, child, skipped
 from test_chat_known import reminder
 
@@ -421,7 +421,7 @@ COMMANDS = {
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
     "Regel: …": "Wie heißt eure Regel?",
-    "Was weißt du?": "Noch nicht bestätigt: 1 „Sommerfest“",
+    "Was weißt du?": "Familie: „Erika Muster“, „Jonas Muster“\nNoch nicht bestätigt: 3 „Sommerfest“",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Protokoll an": "Dein Protokoll ist an.",
@@ -439,6 +439,7 @@ COMMANDS = {
 
 
 def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
+    parents(t.conn)
     rest = cli_text.HELP_TEXT
     for command, begins in COMMANDS.items():
         assert command in rest, command

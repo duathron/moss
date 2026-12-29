@@ -311,22 +311,13 @@ def test_t32_an_empty_answer_is_none(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("since", "is_answer", "is_yes"),
-    [
-        (NOW - 600, True, True),
-        (NOW - 601, True, False),
-        (NOW - 24 * 3600, True, False),
-        (NOW - 24 * 3600 - 1, False, False),
-        (NOW + 1, False, False),
-        (None, False, False),
-    ],
+    ("since", "is_answer"),
+    [(NOW - 600, True), (NOW - 601, False), (NOW + 1, False), (None, False)],
 )
-def test_t30_a_message_without_a_letter_counts_for_a_day_and_an_ok_for_ten_minutes(
-    since: int | None, is_answer: bool, is_yes: bool
-) -> None:
+def test_t30_a_message_without_a_letter_counts_for_ten_minutes(since: int | None, is_answer: bool) -> None:
     talk = Talk(letters=("a",), since=since)
     assert (read("8 Kinder", talk) is not None) is is_answer
-    assert (read("ok", talk) == chat_plans.Bare(True)) is is_yes
+    assert (read("ok", talk) is not None) is is_answer
 
 
 def test_t30_the_length_and_the_lines_of_an_answer() -> None:

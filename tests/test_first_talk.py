@@ -16,7 +16,7 @@ from llm_world import FakeClock
 from thinking_store import DOOR, Fake, answer, content, family_store, link, put_in_place, stored
 from thinking_world import question, step
 
-from moss import brain, chat, chat_plans, late, memory
+from moss import brain, chat, chat_plans, late, memory, receipt
 from moss.brain import Engine, Health, Understanding, Wish
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -86,7 +86,7 @@ class Talk:
     """The real way of a message. Claude takes for a plan what `plans` names; every message it is asked is kept."""
 
     def __init__(self, conn: sqlite3.Connection, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.conn, self.claude, self.asked = conn, claude, list[str]()
+        self.conn, self.claude, self.asked, self.at_once = conn, claude, list[str](), list[str]()
         self.plans = {FIRST, SECOND, THIRD}
         self.engine = Engine(DOOR, True, Health(FakeClock(0.0), print), lambda: NOW_DT)
 
@@ -101,7 +101,9 @@ class Talk:
 
     def __call__(self, text: str, *, me: int = M1, after: int = 0) -> str:
         now = NOW_DT + timedelta(minutes=after)
-        [out] = chat.respond(self.conn, me, Inbound(CLI_LOCAL, text), now, engine=self.engine, send_now=lambda _: None)
+        [out] = chat.respond(
+            self.conn, me, Inbound(CLI_LOCAL, text), now, engine=self.engine, send_now=self.at_once.append
+        )
         return out.text
 
     def open(self, me: int = M1) -> list[int]:
@@ -125,24 +127,37 @@ def _family(kind: str, tmp_path: Path) -> Iterator[sqlite3.Connection]:
         yield conn
 
 
-@pytest.fixture(params=["empty", "family"])
-def talk(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Talk]:
+def _talk(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Talk]:
     chat_plans._states.clear()
-    for conn in _family(request.param, tmp_path):
+    chat_plans._newer.clear()
+    receipt.begin(0)  # the texts of another test
+    for conn in _family(kind, tmp_path):
         yield Talk(conn, put_in_place(monkeypatch), monkeypatch)
-    chat_plans._states.clear()
+
+
+@pytest.fixture
+def talk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Talk]:
+    yield from _talk("family", tmp_path, monkeypatch)
 
 
 @pytest.fixture
 def empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Talk]:
-    chat_plans._states.clear()
-    for conn in _family("empty", tmp_path):
-        yield Talk(conn, put_in_place(monkeypatch), monkeypatch)
+    yield from _talk("empty", tmp_path, monkeypatch)
+
+
+def meet(talk: Talk) -> str:
+    """The two questions about the parents, each with its yes. The last reply."""
+    if is_listed(talk):
+        return ""
+    for text in ("Erika Muster", "ja", "Jonas Muster"):
+        talk(text)
+    return talk("ja")
 
 
 def started(talk: Talk, **more: Any) -> int:
     talk.claude.answers.append(party(**more))
     talk(FIRST)
+    meet(talk)
     [number] = talk.open()
     return number
 
@@ -157,14 +172,19 @@ def is_listed(talk: Talk) -> bool:
 # ---- the talk as it was, word for word ----
 
 
-def test_the_first_real_talk_works_word_for_word(talk: Talk) -> None:
+@pytest.mark.parametrize("kind", ["empty", "talk"])
+def test_the_first_real_talk_works_word_for_word(kind: str, request: pytest.FixtureRequest) -> None:
+    talk: Talk = request.getfixturevalue(kind)
     is_empty = not is_listed(talk)
-    talk.claude.answers = [party(), planned_again]
+    supplement = party("Muffins mitgeben", fragen=())
+    talk.claude.answers = [party(), planned_again, supplement]
     first = talk(FIRST)
+    if is_empty:
+        assert "Bevor ich plane: Wie heißt du?" in first and talk.claude.sent == [] and talk.open() == []
+        first = meet(talk)
     [one] = talk.open()
     assert not any(word in first for word in SECRET_WORDS) and "Geschenk besorgen" in first
     assert not stored(talk.conn, one).private and talk.open(M2) == [one]
-    assert ("mitdenken kann, schreib: Fragen" in first) is is_empty
 
     second = talk(SECOND, after=9)
     [two] = talk.open()  # the same feast, no second proposal
@@ -179,30 +199,54 @@ def test_the_first_real_talk_works_word_for_word(talk: Talk) -> None:
 
     third = talk(THIRD, after=40)
     assert "Eingeplant: „Geburtstag“" in third and "Brief" not in third
-    assert talk.running() == [two] == talk.running(M2) and talk.open() == []
-    assert talk.noted() == ["20.02. Geburtstag", "Mehrere Veganer in der Gruppe"]
+    assert talk.running() == [two] == talk.running(M2) and "Schreib fertig" not in third
+    [more] = talk.open()  # the answers that came with the yes are thought through at once
+    assert content(talk.conn, more).title.startswith("Ergänzung") and "Muffins mitgeben" in third
+    assert talk.noted() == [] and len(talk.claude.sent) == 3
     people = [e.content for e in memory.entries(talk.conn, M1, "fact", "active") if isinstance(e.content, Fact)]
     assert [p.role for p in people if p.name == "Mika Muster"] == ["child"]
 
 
-# ---- A: the birthday of a child ----
+# ---- A: first who the parents are, then a plan ----
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Ida wird am 20.2. sechs, Geschenk besorgen",
-        "Idas 6. Geburtstag am 20.2.",
-        "Kindergeburtstag für Ida am 20.2.",
-        "Unsere Tochter Ida hat am 20.2. Geburtstag",
-    ],
-)
-def test_the_birthday_of_a_child_is_for_both_parents(empty: Talk, text: str) -> None:
-    empty.plans.add(text)
-    empty.claude.answers = [party("Geschenk für Ida besorgen", "Kuchen backen", titel="Geburtstag von Ida")]
-    empty(text)
+def test_the_order_waits_for_the_names_through_something_else_and_a_restart(empty: Talk) -> None:
+    empty.claude.answers = [party()]
+    empty(FIRST)
+    said = empty("Milch ist alle", after=1)
+    assert "plane ich, sobald ich deinen Namen kenne. Schreib: Ich heiße …" in said
+    assert "sobald ich" not in empty("Brot ist alle", after=2)  # once is enough
+    chat_plans._states.clear()
+    empty("Ich heiße Erika Muster", after=30)
+    assert "Wie heißt der andere Elternteil?" in empty("ja", after=30)
+    empty("Mein Partner heißt Jonas Muster", after=50)
+    assert empty.claude.sent == [] and empty.open(M2) == []
+    assert "Geschenk besorgen und einpacken" in empty("ja", after=50)
     [number] = empty.open(M2)
     assert not stored(empty.conn, number).private
+    empty.plans.add("Am 6.3. ist Sommerfest")  # the other parent is asked for nothing that is known
+    empty.claude.answers = [party("Salat machen", titel="Sommerfest", zieltag="2027-03-06")]
+    assert "Vorschlag" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
+
+
+def test_an_order_of_yesterday_is_not_planned_by_itself(empty: Talk) -> None:
+    empty(FIRST)
+    empty("Erika Muster")
+    empty("ja")
+    empty("Mein Partner heißt Jonas Muster", after=24 * 60)
+    assert "Schick es mir bitte noch einmal" in empty("ja", after=24 * 60) and empty.claude.sent == []
+
+
+@pytest.mark.parametrize("writers", [1, 2])
+def test_without_another_parent_an_unknown_name_is_none(empty: Talk, writers: int) -> None:
+    if writers == 1:
+        empty.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
+    empty.claude.answers = [party("Geschenk für Ida besorgen", "Kuchen backen")]
+    empty(FIRST)
+    empty("Erika Muster")
+    empty("ja")
+    # with a second writer somebody else reads too, and moss stays careful
+    assert ("Geschenk für Ida" in empty("keiner")) is (writers == 1)
 
 
 @pytest.mark.parametrize(
@@ -216,7 +260,8 @@ def test_the_birthday_of_a_child_is_for_both_parents(empty: Talk, text: str) -> 
 def test_a_present_that_can_be_for_a_parent_stays_private(empty: Talk, text: str) -> None:
     empty.plans.add(text)
     empty.claude.answers = [party("Geschenk für Jonas besorgen", "Kuchen backen", titel="Geburtstag von Jonas")]
-    said = empty(text)
+    empty(text)
+    said = meet(empty)
     assert empty.open() and "Geschenk" in said
     for number in empty.open(M2):  # what both may know has no word of the present
         assert "Geschenk" not in repr([s.text for s in content(empty.conn, number, M2).steps])
@@ -235,7 +280,8 @@ def test_a_present_that_can_be_for_a_parent_stays_private(empty: Talk, text: str
         ("a: Im Garten", ["Im Garten"]),
         ("c. 8 Kinder", ["8 Kinder"]),
         ("Ab 14 Uhr am Spielplatz", ["Ab 14 Uhr am Spielplatz"]),
-        ("Feier am 20.02. ab 14 Uhr\nEs kommen 5 Kinder", ["Feier am 20.02. ab 14 Uhr", "Es kommen 5 Kinder"]),
+        ("G, fällt aus\nK mehrere Veganer", ["fällt aus", "mehrere Veganer"]),  # there is no question k
+        ("a und b: Im Garten", ["Im Garten", "Im Garten"]),
     ],
 )
 def test_an_answer_is_read_as_it_is_typed(talk: Talk, text: str, noted: list[str]) -> None:
@@ -271,12 +317,54 @@ def test_something_else_stays_something_else(talk: Talk, text: str, after: int) 
     assert talk.noted() == []
 
 
-def test_a_present_among_the_answers_is_left_out_and_the_other_parent_hears_nothing(empty: Talk) -> None:
-    number = started(empty)
-    empty.engine = None  # type: ignore[assignment]
-    said = empty("a: Im Garten\nc: acht\nd: Eine Kette für Jonas als Geschenk, er wird 40", after=1)
-    assert empty.noted() == ["Im Garten", "acht"] and "klingt nach einem Geschenk" in said
-    assert "Kette" not in empty(f"zeig {number}", me=M2) and "Kette" not in empty("zeig", me=M2)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: Im Garten\nb: eine silberne Kette\nc: Geschenk für Jonas",
+        "Alle ja, a. Garten\nd. eine Uhr mit Gravur\ne. ist mein Geschenk für Jonas",
+        "Feier am 20.02. im Garten\nich habe einen Zauberer gebucht\nJonas soll davon nichts wissen",
+        "a: Garten\n\nMika nimmt morgens 5 ml\nvon dem Antibiotikum",  # health
+        "Feier am 20.02. im Garten\nvorher bei Dr. Huber\num 10 Uhr",  # only together
+        "a. im Garten\n\nErinnere mich morgen um 9 Uhr an den Müll",  # an order of its own
+        "a. im Garten\nMilch ist alle",
+    ],
+)
+def test_a_message_is_judged_as_a_whole_and_nothing_of_it_goes_out(talk: Talk, text: str) -> None:
+    number = started(talk)
+    said = talk(text, after=1)
+    if "Gehört das zu" in said:
+        said = talk("ja", after=2)
+    assert any(why in said for why in ("Geschenk", "Gesundheit", "zwei Sachen"))
+    assert talk.noted() == [] and len(talk.claude.sent) == 1 and talk.open(M2) == [number]
+    assert "Beantwortet" not in talk(f"zeig {number}", me=M2, after=3)
+
+
+def test_what_one_parent_has_answered_in_private_stays_asked_for_the_other(talk: Talk) -> None:
+    started(talk)
+    ring = step("Gravur abholen", "2027-02-10", geschenk_fuer="unklar")
+    talk.claude.answers = [answer(ring, titel="Geburtstag", anlass="Geburtstag", fragen=[question(QUESTIONS[1])])]
+    said = talk("a: Im Garten\nd: Kette mit Gravur", after=1)
+    [number] = talk.open(M2)
+    assert "nur für dich" in said and QUESTIONS[0] not in said.partition("b) ")[2]
+    theirs = talk(f"zeig {number}", me=M2, after=2)
+    assert f"„{QUESTIONS[0]}“" in theirs and "Kette" not in theirs and "Im Garten" not in theirs
+
+
+def test_older_notes_wait_for_fertig_and_zurueck_takes_the_whole_message(talk: Talk) -> None:
+    started(talk)
+    assert "Nach fertig lest ihr das beide" in talk("Ring beim Juwelier abholen", after=1)
+    talk("a: Im Garten\nc: acht", after=2)
+    assert talk.noted() == ["Ring beim Juwelier abholen", "Im Garten", "acht"] and len(talk.claude.sent) == 1
+    assert "Gestrichen: „Im Garten“, „acht“. Es bleiben: „Ring" in talk("zurück", after=3)
+    assert talk.noted() == ["Ring beim Juwelier abholen"]
+
+
+def test_answers_thought_through_at_once_say_who_reads_them_and_how_to_undo(talk: Talk) -> None:
+    started(talk)
+    talk.claude.answers = [party()]
+    assert "Das lest ihr beide." in talk("a: Im Garten\nc: acht", after=1)
+    [number] = talk.open()
+    assert f"nein {number}" in talk("zurück", after=2)
 
 
 def test_what_was_answered_before_is_not_asked_again(talk: Talk) -> None:
@@ -293,7 +381,7 @@ def test_what_was_answered_before_is_not_asked_again(talk: Talk) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["Alle ja", "alles ja!", "Ja zu allem", "passt alles", "Alles ja 👍", "Alle ja, danke"]
+    "text", ["Alle ja", "passt, alles ja", "Ja zu allem", "passt alles", "Alles ja 👍", "ja mach so", "ok einplanen"]
 )
 def test_all_yes_accepts_the_one_open_proposal(talk: Talk, text: str) -> None:
     number = started(talk)
@@ -307,15 +395,43 @@ def test_all_yes_with_a_but_accepts_nothing(talk: Talk) -> None:
     assert talk.open() == [number] and talk.running() == []
 
 
+@pytest.mark.parametrize("between", ["reminder", "answer", "restart"])
+def test_all_yes_counts_only_for_what_moss_has_said_last(talk: Talk, between: str) -> None:
+    number = started(talk)
+    if between == "restart":
+        chat_plans._states.clear()
+        receipt.begin(0)
+    elif between == "answer":
+        talk("Danke!", after=1)
+    else:
+        receipt.note_text(M1, receipt.LastText("reminder", int(NOW_DT.timestamp()) + 60))  # it has rung
+    said = talk("Passt alles, danke", after=2)
+    assert f"Meinst du Vorschlag {number} „Geburtstag“? Dann schreib: ja {number}" in said and talk.open() == [number]
+
+
+def test_all_yes_to_a_plan_that_the_other_parent_has_changed_shows_it_anew(talk: Talk) -> None:
+    number = started(talk)
+    first = content(talk.conn, number).steps[0]
+    talk(f"zeig {number}", me=M2)
+    talk(f"streiche {first.id}", me=M2, after=1)
+    said = talk("Alle ja", after=2)
+    [new] = talk.open()
+    assert "inzwischen geändert" in said and f"Vorschlag {new}" in said and talk.running() == []
+    talk("Alle ja", after=3)
+    assert talk.running() == [new]
+
+
 def test_all_yes_with_two_open_plans_asks_which_and_a_letter_says_it(talk: Talk) -> None:
     one = started(talk)
     talk.plans.add("Am 6.3. ist Sommerfest")
     talk.claude.answers = [party("Salat machen", titel="Sommerfest", zieltag="2027-03-06", fragen=("Wer kommt mit?",))]
     talk("Am 6.3. ist Sommerfest", after=1)
     two = max(talk.open())
+    talk.engine = None  # type: ignore[assignment]
     asked = talk("Alle ja", after=2)
     assert f"ja {one}" in asked and f"ja {two}" in asked and talk.running() == []
-    assert "Eingeplant: „Sommerfest“" in talk("Alle ja, a. wir alle", after=3)
+    talk(f"zeig {two}", after=3)
+    assert "Eingeplant: „Sommerfest“" in talk("Alle ja, a. wir alle", after=4)
     assert talk.running() == [two] and talk.open() == [one]
 
 
@@ -338,7 +454,9 @@ def test_all_yes_to_a_private_plan_tells_the_other_parent_nothing(empty: Talk) -
     empty.plans.add(text)
     empty.claude.answers = [party("Geschenk für Jonas", titel="Geschenk für Jonas", fragen=("Was mag er?",))]
     empty(text)
+    meet(empty)
     [number] = empty.open()
+    empty.engine = None  # type: ignore[assignment]
     empty("Alle ja, a. eine Kette", after=1)
     assert empty.running() == [number] and empty.running(M2) == []
     assert empty.noted() == ["eine Kette"] and empty.noted(M2) == []
@@ -348,18 +466,11 @@ def test_all_yes_to_a_private_plan_tells_the_other_parent_nothing(empty: Talk) -
 # ---- E and F: the time, a restart, and not understood ----
 
 
-@pytest.mark.parametrize(("after", "counts"), [(11, True), (23 * 60, True), (24 * 60 + 1, False)])
-def test_an_answer_counts_for_a_day(talk: Talk, after: int, counts: bool) -> None:
-    started(talk)
-    talk("Ab 14 Uhr am Spielplatz", after=after)
-    assert bool(talk.noted()) is counts
-
-
 def test_something_else_ends_the_answers_without_a_letter(talk: Talk) -> None:
     started(talk)
     talk("erinnere mich morgen um 9 Uhr an den Müll", after=11)
     talk("ja", after=12)
-    talk("Am Spielplatz", after=13)
+    assert "Gehört das zu" not in talk("Am Spielplatz", after=13)
     assert talk.noted() == []
     talk("a. Am Spielplatz", after=14)
     assert talk.noted() == ["Am Spielplatz"]
@@ -381,18 +492,81 @@ def test_what_is_not_understood_names_no_private_plan_to_the_other_parent(empty:
     empty.plans.add(text)
     empty.claude.answers = [party("Geschenk für Jonas besorgen", titel="Geburtstag von Jonas")]
     empty(text)
+    meet(empty)
     assert "Offen ist noch" in empty("Blubb blubb\nblubb", after=1500)
     assert "Offen ist noch" not in empty("Blubb blubb\nblubb", me=M2, after=1500)
 
 
+# ---- a message that nobody understood, and a Claude that is late ----
+
+
+@pytest.mark.parametrize(
+    ("text", "after"),
+    [
+        ("bis 17 uhr\noma und opa helfen", 15),
+        ("Am Spielplatz", 15),
+        ("Am Spielplatz", 23 * 60),
+        ("Feier am 20.02. ab 14 Uhr\nEs kommen 5 Kinder", 1),
+        ("Die Kita bleibt am 20.02. geschlossen.\nBitte bringen Sie Matschhosen mit.", 60),
+        ("Infos der Kita:\na) Am 3.2. ist Fotograf\nb) Bitte 12 Euro mitgeben", 60),
+        ("B. Weber hat angerufen", 5 * 24 * 60),
+        ("C Jugend spielt morgen", 1),
+        ("10. Geburtstag von Paul ist auch bald", 60),
+        ("Ja, wir feiern im Garten", 60),  # Claude takes it for something new to plan
+    ],
+)
+def test_in_doubt_moss_asks_whether_it_belongs_to_the_plan(talk: Talk, text: str, after: int) -> None:
+    number = started(talk)
+    talk.plans.add("Ja, wir feiern im Garten")
+    if text.startswith("10"):
+        text = text.replace("10", str(content(talk.conn, number).steps[0].id), 1)
+    ask = "Gehört das zu „Geburtstag“? Dann lest ihr es beide. Antworte ja oder nein."
+    assert ask in talk(text, after=after)
+    assert talk.noted() == [] and "Gut, dann nicht." in talk("nein", after=after)
+    assert talk.open() == [number] and len(talk.claude.sent) == 1
+
+
+def test_a_yes_makes_it_an_answer_and_numbers_can_mean_letters(talk: Talk) -> None:
+    started(talk)
+    talk("bis 17 uhr\noma und opa helfen", after=15)
+    talk.claude.answers = [party(), party()]
+    assert "Verstanden für „Geburtstag“" in talk("ja", after=16) and "helfen" in talk.claude.text
+    assert "Meinst du mit 1 bis 2 die Fragen a) bis b)?" in talk("1. garten\n2. am 20.", after=17)
+    talk("ja", after=18)
+    assert f"{QUESTIONS[1]}\nAntwort der Eltern:\nam 20." in talk.claude.text
+
+
+def test_only_the_next_message_says_whether_it_belongs(talk: Talk) -> None:
+    started(talk)
+    talk("bis 17 uhr\noma und opa helfen", after=15)
+    talk("zeig", after=16)
+    talk("ja", after=17)
+    assert talk.noted() == [] and len(talk.claude.sent) == 1
+
+
+def test_a_number_inside_an_answer_is_no_step(talk: Talk) -> None:
+    number = started(talk)
+    talk.engine = None  # type: ignore[assignment]
+    one, two, *_ = (s.id for s in content(talk.conn, number).steps)
+    talk(f"{one}. nein, wir feiern mit {two} Kindern\n{two}. später, nach {one} Uhr", after=1)
+    assert [note.partition(": ")[2] for note in talk.noted()] == [
+        f"nein, wir feiern mit {two} Kindern",
+        f"später, nach {one} Uhr",
+    ]
+
+
+@pytest.mark.parametrize(("answers", "calls"), [(["timeout", party()], 3), (["timeout"] * 3, 3), (["net"], 2)])
+def test_a_late_answer_is_asked_for_exactly_once_more(talk: Talk, answers: list[Any], calls: int) -> None:
+    started(talk)
+    talk.claude.answers = list(answers)
+    said = talk("a. Im Garten\nc. acht", after=1)
+    assert len(talk.claude.sent) == calls and talk.at_once.count(chat_plans.ONCE_MORE) == calls - 2
+    is_planned = "Verstanden für" in said
+    assert is_planned is (answers[-1] not in ("timeout", "net"))
+    assert talk.noted() == ([] if is_planned else ["Im Garten", "acht"]) and (is_planned or "mit: fertig" in said)
+
+
 # ---- B: the family ----
-
-
-def test_the_family_is_asked_for_once(empty: Talk) -> None:
-    empty.claude.answers = [party(), party("Salat machen", titel="Sommerfest", zieltag="2027-03-06")]
-    assert empty(FIRST).count("mitdenken kann, schreib: Fragen") == 1
-    empty.plans.add("Am 6.3. ist Sommerfest")
-    assert "mitdenken kann, schreib: Fragen" not in empty("Am 6.3. ist Sommerfest", after=1)
 
 
 def test_who_somebody_is_waits_for_its_own_yes(empty: Talk) -> None:
@@ -400,8 +574,8 @@ def test_who_somebody_is_waits_for_its_own_yes(empty: Talk) -> None:
     empty.engine = None  # type: ignore[assignment]
     said = empty("Mika Muster ist meine Tochter.\na. Im Garten\nc. acht", after=1)
     assert said.endswith("Richtig? Antworte ja oder nein.") and empty.noted() == ["Im Garten", "acht"]
-    assert not memory.entries(empty.conn, M1, "fact", "active")
+    known = {one.id for one in memory.entries(empty.conn, M1, "fact", "active")}  # the parents
     said = empty("ja", after=2)
-    [mika] = memory.entries(empty.conn, M1, "fact", "active")
+    [mika] = [one for one in memory.entries(empty.conn, M1, "fact", "active") if one.id not in known]
     assert isinstance(mika.content, Fact) and mika.content.role == "child"
     assert f"Einplanen: ja {number}" in said and empty.open() == [number]

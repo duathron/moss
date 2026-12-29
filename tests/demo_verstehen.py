@@ -24,6 +24,7 @@ from moss.claude import Failed
 from moss.memory import Fact
 
 FAMILY = (Fact("person", "Mia", ("Miki",), role="child"), Fact("animal", "Luna"), Fact("institution", "Kita Sonne"))
+FAMILY += (Fact("person", "Erika", role="parent"), Fact("person", "Jonas", role="parent"))  # else moss asks first
 UNCLEAR = Reading("unklar", None, None)
 # What a parent writes, and what the simulated Claude answers if it is asked.
 TALK: tuple[tuple[str, Any], ...] = (

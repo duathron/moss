@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from confirm_world import M1, M2, NOW
-from memory_world import active, add, plan, seen, step
+from memory_world import active, add, parents, plan, seen, step
 from test_agenda import at, d
 from test_chat_family import Talk
 from test_chat_plans_think import Chat
@@ -117,6 +117,7 @@ def test_11_a_running_plan_shows_what_it_still_asks_with_the_letters_of_an_answe
 
 
 def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
+    parents(t.conn)
     claude, number = put_in_place(monkeypatch), party(t)
     claude.answers = [lambda sent: answer(schritte=[], fragen=[], geklaert=[sent.texts.index(ASKS[1]) + 1])]
     say = Chat(t.conn)

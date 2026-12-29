@@ -124,7 +124,8 @@ def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     assert shown is not None and shown.count("für dich") == 2
     assert reply == (
         "Du machst: „Ort buchen“ (Mo 01.02.), „Kuchen backen“ (Mo 01.02.).\n"
-        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY}\nRückgängig: offen {c} {d}"
+        f"Vorschlag {new} ersetzt {old}.\n{shown}\n{chat_plans.ANSWER_FREELY} "
+        f"{chat_plans.BOTH_READ_ANSWERS}\nRückgängig: offen {c} {d}"
     )
     found = memory.entry(w.conn, M1, new)
     assert found is not None and isinstance(found.content, Plan)
@@ -1334,9 +1335,8 @@ def test_only_the_first_way_in_changes_anything() -> None:
     # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
     for start in ("show_unseen", "handle"):
         assert changers(source, start) == {"memory.set_marker"}
-    called = {
-        n for name in reached(source, "handle") for n in named(functions(source)[name]) if n.startswith("thinking.")
-    }
+    ours = functions(source)
+    called = {n for name in reached(source, "handle") for n in named(ours[name]) if n.startswith("thinking.")}
     assert called & {f"thinking.{name}" for name in functions(Path(thinking.__file__).read_text(encoding="utf-8"))} == {
         "thinking.think",
         "thinking.prepare",
@@ -1348,7 +1348,6 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.shared_calendar",
         "thinking.is_birthday",
         "thinking.is_about_a_present",
-        "thinking.with_the_child",
         "thinking._fold",  # only the spelling of a text
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
@@ -1448,6 +1447,7 @@ NO_MESSAGE = [
     "speaks_about: title",
     "speaks_about: occasion",
     "_about_steps: text",
+    "_without_health: text",
 ]
 
 

@@ -83,6 +83,12 @@ def set_status(conn: sqlite3.Connection, entry_id: int, status: str, by: int = M
         )
 
 
+def parents(conn: sqlite3.Connection) -> None:
+    """Else moss asks who they are before it plans with Claude."""
+    for name in ("Erika Muster", "Jonas Muster"):
+        active(conn, Fact("person", name, role="parent"))
+
+
 def active(conn: sqlite3.Connection, content: Content, **options: Any) -> int:
     number = add(conn, content, **options)
     set_status(conn, number, "active")

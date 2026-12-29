@@ -104,7 +104,7 @@ def test_an_answer_without_a_letter(say: Chat, claude: Fake, asks: list[str], li
 def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
     started(say, claude)
     say("b: 8")
-    say(f"a: {HALL}")
+    say(f"a: {HALL}", delay=1)
     claude.answers.append("net")
     assert "habe ich noch" in say("fertig") and keep.answers(say.conn, M1) == {}
     say("zurück")
@@ -685,8 +685,9 @@ def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude
     say(f"antwort {other}: Zwirbelbrot", me=M2)
     seen = [f"zeig {number}", "zeig", KNOWN, "Was ist mit der Turnhalle?", f"Vergiss {number}", "nein"]
     before = [say(text, me=M2) for text in seen]
-    for text in (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9"):
-        assert "Notiert" in say(text)
+    texts = (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9")
+    for delay, text in enumerate(texts):
+        assert "Notiert" in say(text, delay=delay)
     say = restarted(say)
     assert [say(text, me=M2) for text in seen] == before
     assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."

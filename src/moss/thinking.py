@@ -24,7 +24,6 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
-from itertools import accumulate
 from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -36,7 +35,7 @@ from moss.privacy import Filtered, Name, NotSent, Piece
 from moss.prompts import durchdenken, vorbereiten, weitblick, wochenausblick
 from moss.store import CALENDAR_AHEAD, NO_TITLE, person_of
 from moss.visible import is_visible, plain
-from moss.words import is_known, is_surname
+from moss.words import is_known
 
 Kind = Literal["occasion", "mail", "season"]
 Standing = Literal["planned", "proposed", "done", "rejected", "expired"]
@@ -710,10 +709,12 @@ class _Text:
 
 
 class Reader:
-    """Knows the names of the family. With a parent missing on the list any unknown word may be that parent."""
+    """Knows the names of the family. With a parent missing on the list any unknown word may be that parent. Not if
+    there is only one, see `family.OneParent`."""
 
     def __init__(self, names: Sequence[Name]) -> None:
         self.parents = tuple(n for n in names if n.rolle.casefold() == "elternteil")
+        self.is_whole = len(self.parents) >= (1 if isinstance(names, family.OneParent) else 2)
         self.theirs: dict[str, set[Name]] = {}  # how a parent is called
         self.others: set[str] = set()  # and how everybody else is
         surnames = Counter(_family_name(n.name) for n in names)
@@ -723,7 +724,8 @@ class Reader:
             for title in ("frau", "herr", "herrn"):  # a parent, but the list does not say who is a woman
                 self.theirs.setdefault(f"{title} {surname}", set())
             first = {_fold(w) for w in _tokens(n.name) if w.isalpha()} - _NO_FIRST_NAME
-            for one in spoken | (first - {surname} if surnames[surname] > 1 else first):
+            is_shared = surnames[surname] > 1 or isinstance(names, family.OneParent)  # then "Mika Muster" is a child
+            for one in spoken | (first - {surname} if is_shared else first):
                 self.theirs.setdefault(one, set()).add(n)
         for n in names:
             for form in filter(None, map(_tokens, (n.name, *n.spitznamen)) if n not in self.parents else ()):
@@ -778,124 +780,7 @@ class Reader:
         before = tokens[i - 1]  # in front of the first word that is the last "!"
         named = _fold(before) in ("frau", "herr", "herrn") or not is_known(tokens[i], not before[0].isalnum())
         named = named or (strict and _ANYBODY.fullmatch(_fold(tokens[i])))
-        return bool(named) and tokens[i][0].isalpha() and (strict or len(self.parents) < 2)
-
-
-_NAMED_MONTH: Final = "(?:" + "|".join(sorted(map(_fold, _MONTH_NUMBER))) + ")"
-_ON_A_DAY: Final = (  # "am 20. Februar", "am 20.02.2027", "am Samstag", "bald", "nächste Woche"
-    rf"(?:am )?[0-9]{{1,2}} \. (?:{_NAMED_MONTH} |[0-9]{{1,2}} \. )(?:20[0-9]{{2}} )?"
-    rf"|(?:am |im |diese\w* |naechste\w* |kommende\w* )(?:{_NAMED_MONTH}|\w+tag|\w+abend|mittwoch|woche|monat|jahr) "
-    r"|(?:bald|jetzt|schon|heute|morgen|uebermorgen|endlich) "
-)
-_CHILDS_AGE: Final = (
-    r"(?:[1-9]|1[0-7]|eins|zwei|drei|vier|fuenf|sechs|sieben|acht|neun|zehn|elf|zwoelf"
-    r"|(?:drei|vier|fuenf|sech|sieb)zehn)(?!\S)"
-)
-_ITS_NTH: Final = r"(?:(?:[1-9]|1[0-7]) \.|(?:ers|zwei|drit|vier|fuenf|sechs|sieb|ach|neun|zehn|elf|zwoelf)te[rn]?)"
-_NAMED_CHILD: Final = r"(?P<{}>[^\W\d_]+(?: [^\W\d_]+)?)"
-# The sentences that say of somebody that they are a child: an age below 18, "meine Tochter", "Kindergeburtstag". Each
-# is read as a whole, so "wird am 6. operiert" and "wird 10 Jahre dort arbeiten" are none.
-_ONES_CHILD: Final = tuple(
-    re.compile(form.replace("NAME", _NAMED_CHILD.format("who")))
-    for form in (
-        rf"\bNAME wird (?:{_ON_A_DAY}){{0,3}}{_CHILDS_AGE}(?: jahre?(?: alt)?)?"
-        rf"(?= (?:[,!?;)]|und\b|\.(?! (?:[0-9]|{_NAMED_MONTH}\b|\w*geburtstag))))",
-        rf"\bwird NAME (?:{_ON_A_DAY}){{0,3}}{_CHILDS_AGE}(?: jahre?(?: alt)?)?"
-        rf"(?= (?:[,!?;)]|und\b|\.(?! (?:[0-9]|{_NAMED_MONTH}\b|\w*geburtstag))))",
-        rf"\bNAMEs {_ITS_NTH} (?:kinder)?geburtstag\b",
-        rf"\b{_ITS_NTH} (?:kinder)?geburtstag (?:von |fuer )NAME(?= [,.!?;)]| (?:am|im|und)\b)",
-        r"\bkindergeburtstag (?:von |fuer )NAME(?= [,.!?;)]| (?:am|im|und)\b)",
-        r"\bNAMEs kindergeburtstag\b",
-    )
-)
-_OUR_CHILD: Final = tuple(
-    re.compile(form.replace("NAME", _NAMED_CHILD.format("who")))
-    for form in (
-        r"\bNAME ist (?:meine?|unsere?) (?:\w+[er] )?(?:tochter|sohn|kind)\b",
-        r"\b(?:mein|unser)(?:e|en|er|em)? (?:\w+[ern] )?(?:tochter|sohn|kind) NAME(?= )",
-    )
-)
-
-
-def _is_a_name(words: Sequence[str]) -> bool:
-    """ "Mika", "Mika Muster". Not "Jonas Auto": there an ordinary word can be what belongs to him."""
-    first, *surname = words
-    if is_known(first, False):
-        return False
-    is_clear = _fold(first)[-1] not in "sxz"
-    return all(is_clear or not is_known(word, False) or is_surname(word) for word in surname) and not any(
-        _fold(word) in _KIN | _RELATED for word in surname
-    )
-
-
-def children_in(texts: Iterable[str], names: Sequence[Name], letters: Iterable[str] = ()) -> tuple[Name, ...]:
-    """Whom these words of a parent call a child, so that they are no parent: "Mika wird 6", "Ida ist meine Tochter".
-
-    Only names that no list has: whoever is listed is who the list says. The name has to stand right beside what makes
-    it that of a child, and nobody else with it: "Jonas und Mika" says nothing of either. `letters`: words that may come
-    from somebody else. There "meine Tochter" can be a parent, so only an age or a "Kindergeburtstag" counts.
-    """
-    reader = Reader(names)
-    found: dict[str, Name] = {}
-    for text, forms in (
-        *((text, (*_ONES_CHILD, *_OUR_CHILD)) for text in texts),
-        *((text, _ONES_CHILD) for text in letters),
-    ):
-        tokens = [*_tokens(text), "!"]
-        folded = [_fold(token) for token in tokens]
-        joined = " ".join(folded)
-        starts = {at: i for i, at in enumerate(accumulate((len(word) + 1 for word in folded), initial=0))}
-        for match in (match for form in forms for match in form.finditer(joined)):
-            first = starts.get(match.start("who"))
-            if first is None:
-                continue
-            words = tokens[first : first + match["who"].count(" ") + 1]
-            is_genitive = not match["who"].endswith(folded[first + len(words) - 1])
-            while words and is_known(words[0], first == 0):  # "Unsere Ida wird 6", "Hallo Ida wird 6"
-                first, words = first + 1, words[1:]
-            before, behind = folded[first - 1] if first else "", folded[first + len(words)]
-            while len(words) > 1 and words[-1].islower() and is_known(words[-1], False):  # "unser Sohn Emil hat"
-                words = words[:-1]
-            if not words or not _is_a_name(words):
-                continue
-            if {before, behind} & {"und", "&", "+", "oder", "sowie", "frau", "herr", "herrn", "/"}:
-                continue
-            if is_genitive:
-                words[-1] = words[-1][:-1]
-            name = " ".join(words)
-            first_name = _fold(words[0])
-            called = {first_name, first_name.removesuffix("s"), f"{first_name}s"}
-            if len(first_name) > 1 and not called & (reader.theirs.keys() | reader.others):
-                found.setdefault(_fold(name), Name("person", name, (), "kind", None))
-    return tuple(found.values())
-
-
-def with_the_child(conn: sqlite3.Connection, entry: Entry, names: Sequence[Name]) -> tuple[Name, ...]:
-    """The names, and with them the child whose feast this plan is: a parent has said so in the order. Whom the title
-    names is that child, if it names only one that no list has."""
-    if not isinstance(entry.content, Plan) or memory.marker(conn, f"child-{entry.id}") is None:
-        return tuple(names)
-    listed = Reader(names)
-    called: dict[str, Name] = {}
-    for text in (entry.content.title, entry.content.occasion):
-        if any(kind in "PN" for kind in listed.read(text).kinds):
-            return tuple(names)  # the list knows who it is, or a parent stands there too
-        tokens = _tokens(text)
-        for i, word in enumerate(tokens):
-            if word[0].isalpha() and not is_known(word, i == 0):
-                stem = word.removesuffix("s")
-                called.setdefault(_fold(stem), Name("person", word, (stem,), "kind", None))
-    return (*names, *called.values()) if len(called) == 1 else tuple(names)
-
-
-def _mark_child(conn: sqlite3.Connection, result: Result, children: Sequence[Name]) -> None:
-    """Keep beside the plan that a parent has called the one whose feast it is a child: the order is not stored."""
-    for number in (*(number for _, number in result.private), *([] if result.number is None else [result.number])):
-        entry = memory.entry(conn, memory.SHARED, number)
-        if children and entry is not None and isinstance(entry.content, Plan):
-            reader = Reader(children)
-            if "N" in reader.read(entry.content.title, entry.content.occasion).kinds:
-                memory.set_marker(conn, f"child-{number}", "1")
+        return bool(named) and tokens[i][0].isalpha() and (strict or not self.is_whole)
 
 
 def _named(text: _Text, claim: str, parents: Sequence[Name]) -> Receivers:
@@ -2899,8 +2784,6 @@ def think(
         return Result("memory")
     text = order.text
     letter = order.origin == "text"
-    children = children_in((), sheet.names, (text,)) if letter else children_in((text,), sheet.names)
-    names = (*sheet.names, *children)  # only for what is a present: the filter hides a name that it does not know
     subject = Subject(order.origin, order.day, order="" if letter else text, letter=text if letter else "")
     if _is_health(sheet.names, text, "" if order.day is None else day_text(order.day)):
         return Result("health")
@@ -2937,7 +2820,7 @@ def think(
         return Result(back)
     # without a day of its own the plan has the one that Claude proposes
     is_told = order.day is None or is_shown or birthday is not None
-    thought = read_plan(back[1], subject, names, today, is_told=is_told, invented=_invented_day(sheet, back[1]))
+    thought = read_plan(back[1], subject, sheet.names, today, is_told=is_told, invented=_invented_day(sheet, back[1]))
     if thought is None:
         return Result("answer")
     thought = _with_lead(conn, thought, today, [text])
@@ -2951,14 +2834,13 @@ def think(
             writer=asked_by,
             private_to=asked_by if order.private else None,
             old=None,
-            names=names,
+            names=sheet.names,
             texts=(text,),
             own=() if letter else (text,),
             words=sheet.new_words(back[0]),
             now=now,
         )
         _mark_plans(conn, sheet, back, result, "" if letter else text)
-        _mark_child(conn, result, children)
         _mark_last_time(conn, result, learned, order.private)
         _after_judging(conn, asked_by, result, before, answered, order.private)
     return result
@@ -3111,8 +2993,6 @@ def refine(
     whole = running.plans if running else (entry.content,)
     if running and any(e.health for e in running.entries):
         return Result("health")
-    children = children_in(answers, sheet.names)
-    names = (*with_the_child(conn, running.original if running else entry, sheet.names), *children)  # as in `think`
     plan = running.base(entry.content, today) if running else entry.content
     if plan.target_on < today:  # a period that has begun: `valid` would take nothing of the answer
         return Result("over")
@@ -3198,8 +3078,6 @@ def refine(
     thought: Thought | None
     words = sheet.new_words(sent)
     is_silent = not raw["schritte"] and not raw["fragen"]
-    if not is_silent:
-        settled |= {question for question in answered if question in asked and not question.startswith(NOT_PLANNED)}
     if is_silent:  # Claude has not said whether a day or a word is about a present, so only the writer hears of them
         planned = {day for one in whole for day in (one.target_on, one.end_on, *(step.due_on for step in one.steps))}
         missing = tuple(sorted(day for day in named if day > today and day not in planned))
@@ -3211,7 +3089,7 @@ def refine(
         days = _with_known_days(raw, plan.target_on, may_move, old_days, lambda n: sheet.means(sent, n), named, today)
         days |= {"zieltag": plan.target_on} if running else {}
         invented = _invented_day(sheet, raw)
-        thought = read_plan(days, subject, names, today, is_told=is_told, invented=invented)
+        thought = read_plan(days, subject, sheet.names, today, is_told=is_told, invented=invented)
     if thought is None:
         return Result("answer")
     again = _entry(conn, asked_by, number)  # the parents can write while Claude thinks
@@ -3231,9 +3109,11 @@ def refine(
 
     if not is_silent:
         earlier = keep.answers(conn, sheet.viewer)  # in a plan for both only what both read
-        thought = _without_answered(
-            thought, [*answered, *(a.question or "" for n in numbers for a in earlier.get(n, ()))]
-        )
+        done = {a.question or "" for n in numbers for a in earlier.get(n, ())}
+        if entry.private or _may_both_know(conn, asked_by, thought, answers, sheet.names):
+            done |= {*answered}  # else the other parent would see that there is an answer
+            settled |= {question for question in answered if question in asked and not question.startswith(NOT_PLANNED)}
+        thought = _without_answered(thought, done)
         there = {_key_text(step.text) for one in whole for step in one.steps}
         thought = _with_lead(
             conn,
@@ -3255,18 +3135,18 @@ def refine(
         words = ()
         counts = replace(counts, missing=thought.missing)
         if not settled:
-            is_shared = not entry.private and _may_both_know(conn, asked_by, thought, answers, names)
+            is_shared = not entry.private and _may_both_know(conn, asked_by, thought, answers, sheet.names)
             return _keep_answers(conn, asked_by, entry, running, said, used, counts, entry.private, is_shared, now)
     old: Entry | None = again
     kept: tuple[Step, ...] = ()
     if unjudged:  # the parent may have written a present into it meanwhile
-        private = thought.gift is not None or gift_for(texts, names) is not None
+        private = thought.gift is not None or gift_for(texts, sheet.names) is not None
         old = again if private else None
     # an answer about a present must leave no trace in what the other parent reads
-    if not private and gift_for(answers, names) is not None:
+    if not private and gift_for(answers, sheet.names) is not None:
         settled = set()
-    is_told_to_both = not private and _is_no_secret_of(conn, asked_by, thought, names)
-    for_both = not private and _may_both_know(conn, asked_by, thought, answers, names)
+    is_told_to_both = not private and _is_no_secret_of(conn, asked_by, thought, sheet.names)
+    for_both = not private and _may_both_know(conn, asked_by, thought, answers, sheet.names)
     if thought.gift is not None and not private:  # the shared plan stays, only what is new is about the present
         old = None
         thought = _only_new(thought, replaced, public)
@@ -3308,7 +3188,7 @@ def refine(
             writer=asked_by,
             private_to=asked_by if private else None,
             old=old,
-            names=names,
+            names=sheet.names,
             texts=answers,
             own=answers,
             words=words,
@@ -3318,7 +3198,6 @@ def refine(
             extends=running.original.id if running and (thought.gift is None or private) else None,
         )
         _mark_plans(conn, sheet, back, result)
-        _mark_child(conn, result, children)
         if running is None:  # what adds to a plan does not have all its steps
             _mark_last_time(conn, result, learned, private)
         _after_judging(conn, asked_by, result, again if waits else None, own_words, private)

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from confirm_world import M1, M2, NOW, NOW_DT, put_row
 from llm_world import NO_MATCH
-from memory_world import DAY, active, add, dump, plan, seen, set_status
+from memory_world import DAY, active, add, dump, parents, plan, seen, set_status
 from test_chat_family import RIGHT, UNCLEAR, Q, Talk, child
 
 from moss import chat_plans, cli_text, memory, store
@@ -143,6 +143,7 @@ def test_hold_stands_before_every_text_that_a_plan_keeps(t: Talk, text: str) -> 
 
 @pytest.mark.parametrize("text", TEXTS)
 def test_hold_lets_a_plan_have_its_text_once_the_name_is_known(t: Talk, text: str) -> None:
+    parents(t.conn)
     number = seen(t.conn, active(t.conn, plan()))
     t.until("animals")
     t.all("Filou", "ja", "Schluss")

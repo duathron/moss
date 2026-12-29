@@ -90,7 +90,8 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert "Theater am 20.2." in claude.text and "plane" not in claude.text
     assert reply == (
         f"{chat_plans.plan_text(say.conn, M1, number, NOW)}\n"
-        "Die Fragen kannst du bis morgen auch einfach so beantworten."
+        "Die Fragen kannst du bis morgen auch einfach so beantworten. "
+        "Deine Antworten lest ihr beide."
     )
     assert "a) „Wo?“" in reply
     assert content(say.conn, number).target_on == date(2027, 2, 20)
@@ -470,7 +471,7 @@ def test_t37_a_letter_about_health_stays_here(say: Chat, claude: Fake) -> None:
 
 def test_a_failed_letter_can_be_tried_again_and_a_planned_one_not_twice(say: Chat, claude: Fake) -> None:
     say(LETTER)
-    claude.answers += ["off", "timeout", answer()]
+    claude.answers += ["off", "net", answer()]
     for _ in range(2):
         assert say("plane das").startswith(
             "Ich kann gerade nicht nachdenken. Versuch es später noch einmal mit: plane das"
@@ -538,13 +539,13 @@ def test_t27_a_bare_word_decides_nothing(say: Chat, claude: Fake) -> None:
 def test_zurueck_takes_the_last_answer_away(say: Chat, claude: Fake) -> None:
     started(say, claude)
     say("a: im Garten")
-    say("b: 8")
+    say("b: 8", delay=1)
     assert say("zurück") == "Gestrichen: „8“. Es bleiben: „im Garten“."
     assert say("zurück") == "Gestrichen: „im Garten“. Jetzt ist keine Antwort mehr notiert."
     assert say("zurück").startswith("Du hast noch nichts geantwortet.")
 
 
-@pytest.mark.parametrize(("delay", "is_answer"), [(11 * 60, True), (24 * 3600 + 1, False)])
+@pytest.mark.parametrize(("delay", "is_answer"), [(9 * 60, True), (24 * 3600 + 1, False)])
 def test_t30_free_answers_end_after_a_day(say: Chat, claude: Fake, delay: int, is_answer: bool) -> None:
     number = started(say, claude)
     assert say("Zu Hause mit acht Kindern", delay=delay).startswith("Notiert für") is is_answer
@@ -589,7 +590,7 @@ def test_t30_after_a_running_plan_was_shown(say: Chat, claude: Fake) -> None:
 def test_t31_answers_stay_when_the_run_fails(say: Chat, claude: Fake) -> None:
     started(say, claude)
     say("a: im Garten")
-    claude.answers += ["timeout", answer(fragen=[])]
+    claude.answers += ["net", answer(fragen=[])]
     assert say("fertig") == (
         "Ich kann gerade nicht nachdenken. Was du geantwortet hast, habe ich noch. "
         "Versuch es später noch einmal mit: fertig"

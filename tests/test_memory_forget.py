@@ -172,8 +172,8 @@ def busy_store(path: Path, seed: int, reminders: bool) -> tuple[sqlite3.Connecti
     return conn, marks
 
 
-# Seeds of trials in which `secure_delete` and a checkpoint alone leave bytes of the first half (searched among 400
-# each). Few scrubs, but each of these has something to remove: after a scrub, new residue is rare.
+# Seeds of the trials. Up to SQLite 3.54 `secure_delete` and a checkpoint alone leave bytes in some of them; 3.55.0 left
+# none in 300 other trials. So that every version has something to remove, the first half goes without `secure_delete`.
 SEEDS = {True: (390, 296, 264, 396, 365), False: (301, 200, 175, 165, 155)}
 
 
@@ -187,13 +187,13 @@ def standing(path: Path) -> set[str]:
 def test_t31_after_the_scrub_no_byte_is_left(tmp_path: Path, reminders: bool) -> None:
     folder = tmp_path / "d"
     folder.mkdir(mode=0o700)
-    left = []
     for seed in SEEDS[reminders]:
         path = folder / f"{seed}.db"
         conn, living = busy_store(path, seed, reminders)
         numbers = sorted(living)
         middle = len(numbers) // 2
-        for half in (numbers[:middle], numbers[middle:]):
+        for half, secure in ((numbers[:middle], 0), (numbers[middle:], 1)):
+            assert conn.execute(f"PRAGMA secure_delete = {secure}").fetchone()[0] == secure
             conn.execute("BEGIN")
             for number in half:
                 if reminders:
@@ -203,15 +203,14 @@ def test_t31_after_the_scrub_no_byte_is_left(tmp_path: Path, reminders: bool) ->
                 del living[number]
             conn.execute("COMMIT")
             assert due(conn) is True
-            if half[0] == numbers[0]:  # null control on the same file: without `VACUUM` something stays
+            if not secure:  # null control on the same file: without `VACUUM` something stays
                 assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
-                left.append(len(standing(path) - set(living.values())))
+                assert standing(path) > set(living.values())
             assert memory.scrub(conn) is True
             assert due(conn) is False
             assert standing(path) == set(living.values())
         assert living == {}
         conn.close()
-    assert sum(left) > 0, left
 
 
 # T32: the scrub that could not finish

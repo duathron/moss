@@ -403,6 +403,15 @@ NEW_RULE_TEXT = (
     "Richtig? Antworte ja oder nein."
 )
 OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"
+WHO_IS_TEXT = "Wer ist {name}: euer Kind, verwandt, befreundet oder ein Tier?"
+BIRTHDAY_TITLE = "Geburtstag von {name}"
+WHO_MAY_WRITE_TEXT = (
+    "Wer mir schreiben darf, legt ihr am Raspberry Pi selbst fest, nicht hier: sudo mossd add parent. "
+    "Bisher geht das nur für euch Eltern."
+)
+FAMILY_TEXT = "Diese kenne ich:"
+FAMILY_HOW_TEXT = "Neu: … gehört zur Familie. Ändern: … heißt eigentlich … Löschen: Vergiss …"
+NO_FAMILY_TEXT = "Ich kenne noch niemanden von euch. Schreib mir zum Beispiel: Unser Kind heißt …"
 NOBODY_TEXT = "{name} kenne ich noch nicht. Schreib mir zuerst, wer das ist, zum Beispiel: Unser Kind heißt {typed}"
 TAKEN_TEXT = "{name} ist schon der andere Elternteil. Schreib bitte deinen eigenen Namen, zum Beispiel: {sentence}"
 HOW_TO_TELL_TEXT = (

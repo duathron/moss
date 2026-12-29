@@ -15,7 +15,7 @@ import sqlite3
 import unicodedata
 from calendar import monthrange
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from itertools import accumulate, pairwise
 from typing import Final, Literal
@@ -45,9 +45,11 @@ Role = Literal["child", "parent", "relative", "other"]
 
 @dataclass(frozen=True, repr=False)
 class Detail:
-    """Something about a person moss knows already. `name` is None if it answers a question about that person."""
+    """Something about a person moss knows already. `name` is None if it answers a question about that person.
+    `called`: the right name of that person."""
 
     name: str | None = None
+    called: str | None = None
     born_on: date | None = None
     shoe_size: int | None = None
     foot_length_mm: int | None = None
@@ -75,18 +77,21 @@ class Hint:
 
 @dataclass(frozen=True, repr=False)
 class Part:
-    """What was told of a supply so far: "6 Dosen" and "2", as they were written. None: moss has to ask, or knows it."""
+    """What was told of a supply so far: "6 Dosen" and "2", as they were written. None: moss has to ask, or knows it.
+    `asks_who`: no supply, but somebody new, and moss has to ask who that is."""
 
     thing: str
     amount: str | None
     use: str | None
+    asks_who: bool = False
 
 
 @dataclass(frozen=True, repr=False)
 class Knows:
-    """`Was weißt du?`, or about whom or what."""
+    """`Was weißt du?`, or about whom or what. `is_family`: only who is known, and how that is changed."""
 
     about: str | None
+    is_family: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -702,7 +707,8 @@ def _institutions(text: str) -> tuple[Fact, ...]:
 # ---- a sentence about somebody or something ----------------------------------------------------------------------
 
 _X_IS_OUR: Final = re.compile(
-    rf"(?P<x>.+?)\s+(?:ist|sind|{_IS_CALLED})\s+{_POSSESSIVE}(?:\s+(?P<after>.+))?", re.IGNORECASE
+    rf"(?P<x>.+?)\s+(?:ist|sind|{_IS_CALLED})\s+(?:(?:auch|noch|jetzt)\s+)?{_POSSESSIVE}(?:\s+(?P<after>.+))?",
+    re.IGNORECASE,
 )
 _OUR_X_IS: Final = re.compile(
     rf"(?:(?P<our>{_POSSESSIVE})|der|die|das)\s+(?P<mid>(?:\S+\s+){{1,3}}?){_IS_CALLED}:?(?:\s+(?P<x>.+))?",
@@ -787,6 +793,204 @@ def _is_ours(x: str, after: str, today: date) -> Found | Hint | None:
         return _entries(group, words[-1], x, today, explicit=False, born=born)
     except _Unfit:
         return _sentence_hint(_HINT_OF[group])
+
+
+# ---- somebody who joins the family -------------------------------------------------------------------------------
+# Read here, so that a new name never goes to Claude. A message that names the family, or what somebody is to it, is
+# one of these. One that does neither ("füge Milch hinzu") is one only if it holds a name that is no word.
+
+_TO_US: Final = r"(?:zur\s+familie|zu\s+unserer\s+familie|in\s+(?:die|unsere)\s+familie)"
+_ALSO: Final = r"(?:(?:auch|noch|jetzt|nun|neu|mit|schon)\s+)*"
+_PLEASE: Final = r"(?:(?:bitte|mal|noch|doch|auch)\s+)*"
+_ADD: Final = re.compile(
+    r"(?:(?:(?:kannst|könntest|koenntest)\s+du|ich\s+(?:möchte|moechte|will|würde\s+gerne?))\s+(?:bitte\s+)?)?(?:"
+    rf"(?:füge?|fuege?)\s+{_PLEASE}(?P<a>.+?)\s+(?:hinzu|dazu|ein)|nimm\s+{_PLEASE}(?P<b>.+?)\s+(?:mit\s+)?auf"
+    rf"|trage?\s+{_PLEASE}(?P<c>.+?)\s+ein"
+    r"|lege?\s+(?P<d>.+?)\s+an|(?:ergänze?|ergaenze?|speichere?|merke?\s+dir)\s+(?P<e>.+)"
+    r"|(?P<f>.+?)\s+(?:hinzufügen|hinzufuegen|aufnehmen|eintragen|anlegen|ergänzen|ergaenzen))",
+    re.IGNORECASE,
+)
+_BELONGS: Final = re.compile(
+    rf"(?P<x>.+?)\s+(?:geh(?:ö|oe)r(?:t|en)\s+{_ALSO}(?:(?P<us>zu\s+uns|dazu)|{_TO_US})(?:\s+dazu)?"
+    rf"|(?:ist|sind)\s+{_ALSO}(?:ein\s+)?(?:teil\s+(?:unserer|der)\s+familie|familienmitglied(?:er)?"
+    r"|in\s+(?:der|unserer)\s+familie))",
+    re.IGNORECASE,
+)
+_NEW_ONE: Final = re.compile(
+    r"(?:(?:ein\s+|unser\s+|unsere\s+)?neue[srn]?|noch\s+eine?)\s+(?P<noun>\w+)"
+    rf"(?:\s*[:,–-]\s*|\s+(?:{_IS_CALLED}|ist)\s+|\s+)(?P<x>.+)",
+    re.IGNORECASE,
+)
+_NOBODY_NAMED: Final = re.compile(r"(?:ein\s+)?(?:neues\s+)?familienmitglied(?:\s+hinzuf(?:ü|ue)gen)?", re.IGNORECASE)
+_MEMBER: Final = _set("familienmitglied familienmitglieder mitglied person")
+_AS_WHAT: Final = re.compile(
+    rf"(?P<x>.+?)(?:\s*,\s*|\s+als\s+|\s+)\(?(?:(?:{_POSSESSIVE}|eine?|neue[srn]?|weitere[srn]?)\s+)*(?P<noun>\w+)\)?",
+    re.IGNORECASE,
+)
+_MR_AND_MRS: Final = _set("frau mann")  # in front of a name no word for the other parent
+_THE_PARENT: Final = _set("mama papa mutter vater elternteil")
+_FRIENDS: Final = _set("freunde freundinnen befreundet")
+_RELATED: Final = _set("verwandt verwandte verwandter verwandten verwandtschaft")
+_RELATION: Final = re.compile(
+    rf"(?:(?:der|die|das|eine?)\s+(?P<n1>\w+)\s+von\s+(?P<w1>.+?)|(?P<w2>\w+?)s?\s+(?P<n2>\w+))\s+{_IS_CALLED}\s+"
+    r"(?P<x1>.+)|(?P<x2>.+?)\s+ist\s+"
+    r"(?:(?:der|die|das|eine?)\s+(?P<n3>\w+)\s+von\s+(?P<w3>.+)|(?P<w4>\w+?)s\s+(?P<n4>\w+))",
+    re.IGNORECASE,
+)
+_CALLED_NOW: Final = re.compile(
+    rf"(?P<x>.+?)\s+{_IS_CALLED}\s+(?:eigentlich|richtig|jetzt|nun|in\s+wirklichkeit|mit\s+vollem\s+namen)\s+(?P<y>.+)",
+    re.IGNORECASE,
+)
+_A_NUMBER: Final = r"(?:(?:handy|telefon|mobil)?nummer|telefon)"
+_MAY_WRITE: Final = re.compile(
+    rf"(?:füge?|fuege?|nimm|trage?|ergänze?|speichere?)\s+(?:die\s+|noch\s+)*{_A_NUMBER}\s+(?:von|der|des)\b.*"
+    rf"|{_A_NUMBER}\s+(?:von|der|des)\b.*\s(?:hinzufügen|hinzufuegen|eintragen|aufnehmen)"
+    r"|(?P<x>.+?)\s+(?:soll|sollte|darf|kann|möchte|will)\s+(?:auch\s+|jetzt\s+|noch\s+)*(?:mit\s+)?(?:dir|moss)\s+"
+    r"(?:auch\s+|jetzt\s+|noch\s+)*schreiben(?:\s+(?:können|koennen|dürfen|duerfen))?"
+    r"|(?:kann|darf|soll)\s+(?P<y>.+?)\s+(?:auch\s+)?(?:mit\s+)?(?:dir|moss)\s+(?:auch\s+)?schreiben",
+    re.IGNORECASE,
+)
+
+
+def _who_joins(text: str, today: date) -> Found | Hint | None:
+    if _MAY_WRITE.fullmatch(text):
+        return Hint(cli_text.WHO_MAY_WRITE_TEXT, "circumstances")
+    try:
+        return _right_name(text) or _of_whom(text) or _with_birthday(text, today) or _added(text, today)
+    except _Unfit, _Everyday:
+        return None
+
+
+def _added(text: str, today: date) -> Found | Hint | None:
+    names_family, noun = False, None
+    if _NOBODY_NAMED.fullmatch(text):
+        return _sentence_hint("person")
+    if (m := _BELONGS.fullmatch(text)) is not None:
+        rest, names_family = m["x"], m["us"] is None
+    elif (m := _ADD.fullmatch(text)) is not None:
+        rest = next(part for part in m.groups() if part)
+        short = re.sub(rf"\s+{_TO_US}\Z", "", rest, flags=re.IGNORECASE)
+        rest, names_family = short, short != rest
+        if (inner := _NEW_ONE.fullmatch(rest)) is not None and _key(inner["noun"]) in _MEMBER:
+            rest, names_family = inner["x"], True
+    elif (m := _NEW_ONE.fullmatch(text)) is not None:
+        rest, names_family = m["x"], _key(m["noun"]) in _MEMBER
+        noun = None if names_family else m["noun"]
+        if noun is not None and _group(_key(noun)) in (None, "place"):
+            return None
+    else:
+        return None
+    try:
+        return _joining(rest, noun, today)
+    except _Unfit, _Everyday:
+        return _sentence_hint("person") if names_family else None
+
+
+def _joining(text: str, noun: str | None, today: date) -> Found | Hint:
+    """The people or animals in `text`, each with what it is: in front ("Oma Erna"), or once behind them all."""
+    tail = re.search(_BORN.pattern + r"\Z", text, re.IGNORECASE)
+    born = None
+    if tail is not None:
+        born, text = _born(_DAY.fullmatch(tail["day"].strip()), today), text[: tail.start()]
+    behind = _AS_WHAT.fullmatch(_trim(text))
+    if noun is None and behind is not None and (_group(_key(behind["noun"])) or _key(behind["noun"]) in _THE_PARENT):
+        if _names_somebody(_trim(behind["x"]).split()[-1]) is not None:
+            text, noun = behind["x"], behind["noun"]
+            noun = "Partner" if _key(noun) in _THE_PARENT else noun
+    found: list[Fact] = []
+    unknown: list[str] = []
+    for piece in filter(None, map(_trim, _BETWEEN.split(text))):
+        words = piece.split()
+        while len(words) > 1 and _key(words[0]) in _LEADS:
+            words = words[1:]
+        first = _key(words[0])
+        is_noun = len(words) > 1 and first not in _MR_AND_MRS and _group(first) not in (None, "place")
+        own = words[0] if is_noun else None
+        name, what = " ".join(words[1:] if own else words), own or noun
+        group = None if what is None else _group(_key(what))
+        if _names_somebody(name, place=group == "institution") != "name" and what is None:
+            raise _Unfit  # "Milch"
+        if what is None or group is None:
+            unknown.append(_name(name))
+        elif _names_somebody(name, place=group == "institution") is None:
+            raise _Unfit
+        else:
+            read = _entries(group, what, name, today, explicit=False, born=born)
+            found += [one for one in read.contents if isinstance(one, Fact)]
+    if unknown and not found and len(unknown) == 1:
+        text = cli_text.WHO_IS_TEXT.format(name=cli_text.quote(unknown[0]))
+        return Hint(text, "relatives", Part(unknown[0], None, None, asks_who=True))
+    if unknown or not found:
+        raise _Unfit
+    return Found(tuple(found))
+
+
+def _is_who(name: str, answer: str, today: date) -> Found | None:
+    """The answer to "Wer ist Ben?": "unser Sohn", "Verwandtschaft", "ein Tier"."""
+    keys = [_key(word) for word in _trim(answer).split()]
+    said = [key for key in keys if _group(key) or key in _RELATED | _FRIENDS | _THE_PARENT]
+    if len(said) != 1 or len(keys) > 5 or "nicht" in keys:
+        return None
+    [key] = said
+    if key in _RELATED | _FRIENDS:
+        return Found((Fact("person", name, role="relative" if key in _RELATED else "other"),))
+    noun = "Partner" if key in _THE_PARENT else key
+    group = _group(noun.lower())
+    if _HINT_OF.get(group or "") not in ("animal", "person"):
+        return None
+    try:
+        return _entries(group or "", noun, name, today, explicit=True, born=None)
+    except _Unfit, _Everyday:
+        return None
+
+
+def _right_name(text: str) -> Found | None:
+    """ "Ida heißt eigentlich Ida Beispiel"."""
+    m = _CALLED_NOW.fullmatch(text)
+    if m is None or _names_somebody(_without_noun(m["x"])[1]) is None:
+        return None
+    return Found((Detail(_name(m["x"], lower=2, explicit=True), called=_name(m["y"], lower=2, explicit=True)),))
+
+
+def _without_noun(text: str) -> tuple[str | None, str]:
+    first, _, rest = text.partition(" ")
+    return (first, rest) if rest and _HINT_OF.get(_group(_key(first)) or "") == "person" else (None, text)
+
+
+def _of_whom(text: str) -> Found | None:
+    """ "Die Freundin von Mika heißt Ida". The child of somebody else is no child of this family."""
+    m = _RELATION.fullmatch(text)
+    if m is None:
+        return None
+    noun = m["n1"] or m["n2"] or m["n3"] or m["n4"]
+    whose, name = m["w1"] or m["w2"] or m["w3"] or m["w4"], m["x1"] or m["x2"]
+    if _HINT_OF.get(_group(_key(noun)) or "") != "person" or _names_somebody(whose) is None:
+        return None
+    if m["x2"] and _names_somebody(name) is None:
+        return None
+    made = _person(_name(name, lower=2, explicit=bool(m["x1"])), noun, None)
+    return Found((made if made.role in ("relative", "other") else replace(made, role="relative"),))
+
+
+def _with_birthday(text: str, today: date) -> Found | None:
+    """ "Tante Paula hat am 3. Mai Geburtstag": who she is stands there, so she can be new. Without the year moss keeps
+    the day as something that comes every year."""
+    m = _BIRTHDAY_OF.fullmatch(text)
+    day = None if m is None else _DAY.fullmatch(_trim(m["a"] or m["b"]))
+    noun, name = (None, "") if m is None else _without_noun(m["who"])
+    if day is None or noun is None or _names_somebody(name) is None:
+        return None
+    who = _person(_name(name, lower=2), noun, None)
+    number, month, year = _day_parts(day)
+    if year is not None:
+        return Found((replace(who, born_on=_born(day, today)),))
+    try:
+        first = date(today.year, month, number)
+        first = first if first > today else first.replace(year=today.year + 1)
+    except ValueError:
+        return None
+    title = cli_text.BIRTHDAY_TITLE.format(name=who.nicknames[0] if who.nicknames else who.name)
+    return Found((who, Rhythm(title, first, 12, "month", MONTHLY_LEAD, None)))
 
 
 # ---- the closed list of forms with the most private data ---------------------------------------------------------
@@ -961,7 +1165,7 @@ def _called(noun: str, name: str, says_is: bool, today: date) -> Found | Hint | 
 
 
 _WE_HAVE: Final = re.compile(
-    r"(?:wir\s+haben|ich\s+habe)\s+(?:(?:jetzt|nun|auch|seit\s+\w+)\s+)?"
+    r"(?:wir\s+haben|ich\s+habe)\s+(?:(?:jetzt|nun|auch|noch|seit\s+\w+)\s+)*"
     r"(?:eine?n?|zwei|drei|vier|\d)\s+(?:\w+\s+)?(?P<noun>\w+)"
     r"(?:,?\s+(?:der|die|das)\s+(?P<d>\w+)\s+"
     + _IS_CALLED
@@ -1544,6 +1748,8 @@ def completed(part: Part, answer: str, today: date) -> Found | None:
     """The supply with the answer to the question of moss: "2 am Tag", or only "2"."""
     if "?" in answer:
         return None
+    if part.asks_who:
+        return _is_who(part.thing, answer, today)
     said = _COUNT_WORD.sub(_as_digits, _trim(answer))
     bare = _BARE_NUMBER.fullmatch(said)
     number = None
@@ -1679,7 +1885,8 @@ def _one_sentence(text: str, today: date) -> Found | Hint | None:
     text = _trim(text)
     try:
         return (
-            _about_someone(text, today)
+            _who_joins(text, today)
+            or _about_someone(text, today)
             or _private_form(text, today)
             or _shoe_sentence(text, today)
             or _stock(text, today)
@@ -1895,6 +2102,12 @@ _WHAT: Final = re.compile(
 )
 _ABOUT: Final = re.compile(r"\s+(?:über|ueber|von)\s+(?P<about>.+)", re.IGNORECASE)
 _ALL_OF_US: Final = _set("uns mich alles alle")
+_FAMILY: Final = re.compile(
+    r"(?:(?:zeige?\s+(?:mir\s+)?)?(?:(?:die|unsere)\s+)?familie|wer\s+geh(?:ö|oe)rt\s+(?:alles\s+)?(?:zur|zu\s+unserer)\s+"
+    r"familie|(?:wen\s+kennst\s+du|kennst\s+du\s+(?:uns|unsere\s+familie|die\s+familie))"
+    r"(?:\s+(?:schon|alles|alle|eigentlich|noch|von\s+uns))*)",
+    re.IGNORECASE,
+)
 _WHICH_RULES: Final = re.compile(r"welche\s+regeln\s+(?:haben\s+wir|gibt\s+es|gelten)(?:\s+bei\s+uns)?", re.IGNORECASE)
 _FORGET: Final = re.compile(r"(?:bitte\s+)?vergi(?:ss|ß)\b(?:\s+bitte\b)?(?P<rest>.*?)(?:,?\s*\bbitte)?", re.IGNORECASE)
 _TYPED: Final = re.compile(
@@ -1915,6 +2128,8 @@ def command(text: str) -> Command | None:
 def knows(text: str) -> Knows | None:
     """`Was weißt du?` and `Was weißt du über Mia?`"""
     asked = _trim(_clean(text))
+    if _FAMILY.fullmatch(asked):
+        return Knows("Familie", is_family=True)
     if _WHICH_RULES.fullmatch(asked):
         return Knows("Regeln")
     m = _WHAT.match(asked) if len(asked) <= MAX_SENTENCE else None

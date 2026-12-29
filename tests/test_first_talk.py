@@ -230,6 +230,17 @@ def test_the_order_waits_for_the_names_through_something_else_and_a_restart(empt
     assert "• Salat machen" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
 
 
+def test_the_day_after_a_bare_name_still_answers_the_question_the_order_waits_for(empty: Talk) -> None:
+    empty(FIRST)
+    empty("Ich heiße Erika Muster")
+    assert "Wie heißt der andere Elternteil?" in empty("ja")
+    chat_plans._states.clear()
+    assert "„Jonas Muster“" in empty("Jonas Muster", after=20 * 60)
+    empty("ja", after=20 * 60)
+    people = [e.content for e in memory.entries(empty.conn, M1, "fact", "active") if isinstance(e.content, Fact)]
+    assert [p.role for p in people if p.name == "Jonas Muster"] == ["parent"]
+
+
 def test_an_order_of_yesterday_is_not_planned_by_itself(empty: Talk) -> None:
     empty(FIRST)
     empty("Erika Muster")

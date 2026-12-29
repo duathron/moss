@@ -469,22 +469,44 @@ def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     return f"Noch nicht bestätigt: {_some(texts)}" if texts else None
 
 
+def _names_in(
+    conn: sqlite3.Connection, member_id: int, current: Sequence[Entry | Kept], rules: Collection[int], group: str
+) -> list[str]:
+    names = []
+    for entry in current:
+        if _group(entry, rules) != group:
+            continue
+        if not isinstance(entry, Entry):
+            names.append(_name(conn, member_id, entry))
+        elif entry.status == "active":
+            own = group == "person" and store.member_of(conn, entry.id) == member_id
+            names.append(quote(memory.label(entry.content)) + (" (du)" if own else ""))
+    return names
+
+
+def family(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    """`Familie`: who is known, and the one line about how that is changed."""
+    current = [e for e in _current(conn, member_id, now) if _group(e, ()) in ("person", "animal", "institution")]
+    lines = [
+        f"{_LINES[group][0]}: {_some(names)}"
+        for group in ("person", "animal", "institution")
+        if (names := _names_in(conn, member_id, current, (), group))
+    ]
+    waits = [f"{e.id} {quote(memory.label(e.content))} ({_to_confirm(e)})" for e in current if e.status == "proposed"]
+    if waits:
+        lines.append(f"Noch nicht bestätigt: {_some(waits)}")
+    if not lines:
+        return cli_text.NO_FAMILY_TEXT
+    return "\n".join([cli_text.FAMILY_TEXT, *lines, cli_text.FAMILY_HOW_TEXT])
+
+
 def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     today = datetime.fromtimestamp(now, TZ).date()
     current: list[Entry | Kept] = [*_current(conn, member_id, now), *_kept(conn, member_id, today)]
     rules = memory.rules(conn, member_id)
     lines, first = [], None
     for group, (title, asked) in _LINES.items():
-        names = []
-        for entry in current:
-            if _group(entry, rules) != group:
-                continue
-            if not isinstance(entry, Entry):
-                names.append(_name(conn, member_id, entry))
-            elif entry.status == "active":
-                own = group == "person" and store.member_of(conn, entry.id) == member_id
-                names.append(quote(memory.label(entry.content)) + (" (du)" if own else ""))
-        if names:
+        if names := _names_in(conn, member_id, current, rules, group):
             lines.append(f"{title}: {_some(names)}")
             first = first or asked
     open_ones = waiting(conn, member_id, now)

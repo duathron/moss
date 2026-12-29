@@ -31,6 +31,7 @@ from moss import (
     cli_text,
     confirm,
     family,
+    keep,
     leakcheck,
     memory,
     privacy,
@@ -505,6 +506,8 @@ def _same(
         if new.role == "parent" and not own:
             known = [e for e in known if store.member_of(conn, e.id) != member_id]
     exact = [e for e in known if _name_key(e.content) == wanted or wanted in _second_keys(e.content)]
+    if not exact and isinstance(new, Fact):  # "Oma Erna", entered with this as the name
+        exact = [e for e in known if _name_key(e.content) in _second_keys(new)]
     if exact or (isinstance(new, Fact) and new.kind != "person") or isinstance(new, Rhythm | Stock):
         return exact
     known = [e for e in known if _is_longer(_name_key(e.content), wanted) or _is_longer(wanted, _name_key(e.content))]
@@ -534,6 +537,8 @@ def _may_be(old: Fact, new: Fact) -> bool:
 def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: date) -> Content:
     """The entry with what is new. What was not said stays."""
     if isinstance(new, chat_facts.Detail) and isinstance(old, Fact):
+        if new.called is not None:
+            old = replace(old, name=new.called, nicknames=tuple(n for n in old.nicknames if n != new.called))
         if new.born_on is not None:
             old = replace(old, born_on=new.born_on)
         if new.measured_on is None:
@@ -549,7 +554,7 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
     if isinstance(new, Fact) and isinstance(old, Fact):
         longer = new if _is_longer(_name_key(new), _name_key(old)) else old
         role = old.role if new.role == "other" else new.role
-        second = tuple(dict.fromkeys(old.nicknames + new.nicknames))
+        second = tuple(n for n in dict.fromkeys(old.nicknames + new.nicknames) if n != longer.name)
         if len("\n".join(second)) > memory.MAX_SECOND_NAMES:
             second = old.nicknames
         return replace(
@@ -681,7 +686,7 @@ def _not_a_person(
             _name_key(entry.content),
             *_second_keys(entry.content),
         }:
-            if entry.content.kind == "animal" and new.born_on is not None and new.measured_on is None:
+            if entry.content.kind == "animal" and (new.born_on or new.called) and new.measured_on is None:
                 return entry
             text = _question_text(conn, member_id, entry, now)
             return chat_facts.Hint(cli_text.OTHER_KIND_TEXT.format(text=text), "children")
@@ -961,6 +966,18 @@ def _after_forgetting(conn: sqlite3.Connection, member_id: int, now: int) -> str
     return "\n".join(_return_to(conn, member_id, _question(asking), now))
 
 
+def _for_the_order(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Asking | None:
+    """An order waits until moss knows both parents, for days if need be. So a message that is nothing but a name still
+    answers the question for it."""
+    if keep.waiting_order(conn, member_id) is None or chat_facts._names_somebody(text) != "name":
+        return None
+    asked, topic = store.asking(conn, member_id), missing_parent(conn, member_id)
+    if asked is None or topic is None or asked.topic != topic:
+        return None
+    read = chat_facts.answer_to(topic, text, _today(now))
+    return replace(asked, mode="single", proposal=None, asked_at=now) if isinstance(read, chat_facts.Found) else None
+
+
 # ---- a message ---------------------------------------------------------------------------------------------------
 
 
@@ -980,13 +997,15 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
         asked = chat_facts.Knows(behind[1]) if behind[0] == "show" else None
         wish = chat_facts.ForgetWish(name=behind[1]) if behind[0] == "forget" else None
     if asked is not None:
+        if asked.is_family:
+            return chat_known.family(conn, member_id, now)
         return chat_known.show(conn, member_id, asked.about, now)
     if wish is not None:
         hint = wish if isinstance(wish, chat_facts.Hint) else chat_known.ask_to_forget(conn, member_id, wish, now)
         return _tell(conn, member_id, hint, now)
     asking = _asking(conn, member_id, now)
     if not _holds_back(asking, now, text):
-        asking = None
+        asking = _for_the_order(conn, member_id, text, now)
     today, half = _today(now), _halves.pop(member_id, None) if _asks_on(conn, member_id, now) else None
     pending = None if asking is None else _still_open(conn, member_id, asking.proposal, now)
     read = _from_tonight(chat_facts.sentence(text, today), text, now)
@@ -996,6 +1015,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str 
         if chat_facts.does_not_know(text):
             return _keep_as_thought(conn, member_id, half, now)
     if isinstance(read, chat_facts.Hint) and read.part is not None and _is_somebody(conn, member_id, read.part.thing):
+        if read.part.asks_who:
+            return chat_known.show(conn, member_id, read.part.thing, now)
         read = None  # "Ben ist alle"
     if read is not None:
         if asking is not None and asking.mode != "stopped" and pending is None:
@@ -1061,7 +1082,10 @@ def _is_somebody(conn: sqlite3.Connection, member_id: int, thing: str) -> bool:
 def _ask_on(
     conn: sqlite3.Connection, member_id: int, hint: chat_facts.Hint, part: chat_facts.Part, text: str, now: int
 ) -> str:
-    """A supply of which something is missing: the use per day that is stored, or a question."""
+    """A supply of which something is missing: the use per day that is stored, or a question. Or who somebody is."""
+    if part.asks_who:
+        _halves[member_id] = _Half(part, text, now)
+        return _tell(conn, member_id, hint, now)
     stored = _stock_of(conn, member_id, part.thing)
     if part.amount is None and part.use is None:
         return _tell(conn, member_id, chat_facts.short_hint(part.thing, is_stored=stored is not None), now)

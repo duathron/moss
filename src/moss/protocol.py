@@ -656,6 +656,10 @@ def _own(conn: sqlite3.Connection, member_id: int, now: int) -> list[protocol_fi
         return None
 
 
+def is_on(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
+    return _own(conn, member_id, now) is not None
+
+
 def _listed(entries: list[protocol_file.Entry]) -> str:
     last = entries[:LISTED]
     head = "Dein Protokoll" if len(last) == len(entries) else f"Dein Protokoll, die letzten {len(last)}"

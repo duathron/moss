@@ -128,7 +128,7 @@ def test_what_nobody_may_miss_is_shown_in_full_and_passt_accepts_nothing(talk: T
     assert "Eingeplant" not in talk("passt", after=2) and talk.running() == []
 
 
-@pytest.mark.parametrize("between", ["reminder", "answer", "restart", "other", "ja", "but"])
+@pytest.mark.parametrize("between", ["reminder", "answer", "restart", "other", "ja", "but", "behind"])
 def test_passt_counts_only_for_the_plan_moss_has_spoken_of_last(talk: Talk, between: str) -> None:
     talk.claude.answers = [feast()]
     talk(FIRST)
@@ -147,7 +147,7 @@ def test_passt_counts_only_for_the_plan_moss_has_spoken_of_last(talk: Talk, betw
         talk.conn.execute("UPDATE plan_question SET question = 'Feiert ihr drinnen?' WHERE step LIKE 'Ort%'")
         assert "Dann schreib: passt" in talk("ja", after=2)
     else:
-        talk("Ohne Kuchen. passt" if between == "but" else "passt", after=2)
+        talk({"but": "Ohne Kuchen. passt", "behind": "passt, aber ohne Kuchen"}.get(between, "passt"), after=2)
     assert talk.running() == [] and len(talk.open()) == 1
     if between == "ja":
         assert talk("passt", after=3).startswith("Eingeplant.")
@@ -296,6 +296,19 @@ def test_a_question_about_another_thing_is_the_one_of_the_day(home: Home) -> Non
     assert "Was ist mit Schminke?" in first
 
 
+@pytest.mark.parametrize("about", [None, "a plan", "the family"])
+def test_the_evening_asks_nothing_after_a_question_in_the_morning(home: Home, about: str | None) -> None:
+    number = runs(home, "Fasching", ("Tisch", "2027-02-02", None), ("Kisten", "2027-02-25", None))
+    if about == "a plan":
+        runs(home, "Flohmarkt", ("Schminke", "2027-02-05", None))
+    elif about == "the family":
+        home.past_the_first_day(M1)
+    assert ("?" in home.morning("02-02")) is (about is not None)
+    home.say(f"antwort {number}: Oma bringt welche", "02-02 12:00")
+    evening = home.morning("02-02", clock="18:00")
+    assert "Tisch" in evening and ("neu nachdenken?" in evening) is (about is None)
+
+
 def test_every_step_is_told_before_its_day_is_over(home: Home) -> None:
     steps = [(f"Sache{n}", f"2027-02-{day:02}", None) for n, day in enumerate((3, 4, 6, 7, 8, 10, 13, 16))]
     number = runs(home, "Fasching", *steps, is_new=True)
@@ -318,11 +331,12 @@ def test_every_step_is_told_before_its_day_is_over(home: Home) -> None:
 
 
 @pytest.mark.parametrize("typed", ["alles ja, {} mache ich", "passt, {} mache ich"])
-def test_who_does_a_step_is_read_beside_the_yes(home: Home, typed: str) -> None:
-    number = runs(home, "Fasching", ("Kostüm", "2027-02-10", None), ("Tisch", "2027-02-11", None), is_new=True)
-    home.say(f"zeig {number}", "02-02 12:00")
-    kisten = content(home.conn, number).steps[1].id
-    assert "Du machst: „Tisch“" in home.say(typed.format(kisten), "02-02 12:01")
-    entry = memory.entry(home.conn, M1, number)
-    assert entry is not None and entry.status == "active"
-    assert [step.member_id for step in content(home.conn, number).steps] == [None, M1]
+def test_who_does_a_step_is_read_beside_the_yes(talk: Talk, typed: str) -> None:
+    talk.claude.answers = [feast()]
+    talk(FIRST)
+    talk("alles", after=1)  # here the steps have numbers
+    [number] = talk.open()
+    guests = content(talk.conn, number).steps[1].id
+    assert "Du machst: „Gästeliste schreiben“" in talk(typed.format(guests), after=2)
+    assert talk.running() == [number]
+    assert [step.member_id for step in content(talk.conn, number).steps][:3] == [None, M1, None]

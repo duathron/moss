@@ -49,6 +49,7 @@ from moss import (
     chat_match,
     chat_over,
     chat_plans,
+    chat_state,
     chat_talk,
     confirm,
     family,
@@ -743,6 +744,8 @@ def _new_text(
         text = timed
         if (belongs := _where_it_belongs(conn, member_id, text, now_ts, turn)) is not None:
             return *belongs, True
+    if (known := chat_state.claim(conn, member_id, text, now_ts, engine)) is not None:
+        return known, None, True
     with confirm.undone_on_error(conn, member_id):
         taken = chat_talk.answers(conn, member_id, text, now_ts, engine, send_now)
     if taken is not None:

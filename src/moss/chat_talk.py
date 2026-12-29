@@ -157,8 +157,9 @@ ASK_ALL_OF_IT: Final = "Meinst du damit den ganzen Plan? Dann schreib: passt"
 def _yes_to_a_part(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None
 ) -> tuple[str, bool] | None:
-    """The answers before a "passt" below a plan of which moss has only said a part, and whether the yes is clear: a
-    "ja" can also answer one of its questions. None: it is no such yes, or that plan was not the last thing said."""
+    """The answers before or behind a "passt" below a plan of which moss has only said a part, and whether the yes is
+    clear: a "ja" can also answer one of its questions. None: it is no such yes, or that plan was not the last thing
+    said."""
     short = chat_plans._state(member_id).short
     if short is None or "?" in text or not chat_plans.is_short(member_id, short[0]):
         return None
@@ -177,6 +178,9 @@ def _yes_to_a_part(
         yes = yes or (found["yes"] if words and found is not None else "")
         pieces.pop()
     rest = text[: len(".".join(pieces))].strip()  # every mark between two pieces is one character
+    if not yes and len(pieces) > 1:  # "passt, 13 mache ich"
+        first = _ANY_YES.fullmatch(" ".join(chat_plans._words(pieces[0])))
+        yes, rest = first["yes"] if first is not None else "", text[len(pieces[0]) + 1 :].strip()
     is_clear = re.fullmatch(_CLEAR_YES, yes) is not None
     if not yes or (rest and not is_clear) or not _was_said_last(conn, member_id, short[0], now, knew):
         return None

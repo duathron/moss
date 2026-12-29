@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from confirm_world import M1, M2, NOW_DT, World
@@ -16,7 +16,7 @@ from llm_world import FakeClock
 from thinking_store import DOOR, Fake, answer, content, family_store, link, put_in_place, stored
 from thinking_world import question, step
 
-from moss import brain, chat, chat_plans, late, memory, receipt
+from moss import brain, chat, chat_plans, keep, late, memory, receipt
 from moss.brain import Engine, Health, Understanding, Wish
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -237,6 +237,36 @@ def test_an_order_of_yesterday_is_not_planned_by_itself(empty: Talk) -> None:
     assert "Schick es mir bitte noch einmal" in empty("ja", after=24 * 60) and empty.claude.sent == []
 
 
+@pytest.mark.parametrize(
+    ("text", "between", "is_gone"),
+    [
+        ("zurück", False, True),
+        ("Nein", False, True),
+        ("streich das", False, True),
+        ("vergiss das", True, True),
+        ("Vergiss Geburtstag", True, True),
+        ("Danke!", False, False),
+        ("nein", True, False),  # to the other question
+    ],
+)
+def test_an_order_that_waits_can_be_taken_back(empty: Talk, text: str, between: bool, is_gone: bool) -> None:
+    assert "Doch nicht? Schreib: zurück" in empty("Plane Geburtstag von Mika am 20.2.")
+    if between:
+        assert "Doch nicht? Schreib: Vergiss das" in empty("Milch ist alle", after=1)
+    empty(text, after=2)
+    assert (keep.waiting_order(empty.conn, M1) is None) is is_gone
+    assert ("Geburtstag von Mika" in empty("Was weißt du?", after=3)) is not is_gone
+    assert "Geburtstag" not in empty("Was weißt du?", me=M2, after=3)
+
+
+def test_a_private_letter_stays_private_while_it_waits(empty: Talk) -> None:
+    empty.claude.answers = [party()]
+    empty("B Jugend trainiert\nin der Halle\nmit neuen Bällen\nund Trikots am 20.2.\nBitte anmelden.")
+    empty("plane das privat", after=1)
+    meet(empty)
+    assert len(empty.open()) == 1 and empty.open(M2) == []
+
+
 @pytest.mark.parametrize("writers", [1, 2])
 def test_without_another_parent_an_unknown_name_is_none(empty: Talk, writers: int) -> None:
     if writers == 1:
@@ -357,6 +387,23 @@ def test_older_notes_wait_for_fertig_and_zurueck_takes_the_whole_message(talk: T
     assert talk.noted() == ["Ring beim Juwelier abholen", "Im Garten", "acht"] and len(talk.claude.sent) == 1
     assert "Gestrichen: „Im Garten“, „acht“. Es bleiben: „Ring" in talk("zurück", after=3)
     assert talk.noted() == ["Ring beim Juwelier abholen"]
+
+
+@pytest.mark.parametrize("is_present", [True, False])
+def test_what_was_noted_before_a_present_is_not_shared(talk: Talk, is_present: bool) -> None:
+    started(talk)
+    talk("eine silberne Kette", after=1)
+    talk.claude.answers = [party(), party()]
+    if is_present:
+        assert "Auch „eine silberne Kette“ habe ich jetzt nur für dich notiert." in talk(
+            "das ist mein Geschenk für Jonas", after=2
+        )
+    talk("fertig", after=3)
+    theirs = [one.text for some in keep.answers(talk.conn, M2).values() for one in some]
+    assert theirs == ([] if is_present else ["eine silberne Kette"])
+    assert _kept(talk) == ["eine silberne Kette"]
+    if is_present:
+        assert talk.open(M2) == talk.open() and "Kette" not in talk("zeig", me=M2, after=4)
 
 
 def test_answers_thought_through_at_once_say_who_reads_them_and_how_to_undo(talk: Talk) -> None:
@@ -536,12 +583,45 @@ def test_a_yes_makes_it_an_answer_and_numbers_can_mean_letters(talk: Talk) -> No
     assert f"{QUESTIONS[1]}\nAntwort der Eltern:\nam 20." in talk.claude.text
 
 
-def test_only_the_next_message_says_whether_it_belongs(talk: Talk) -> None:
-    started(talk)
-    talk("bis 17 uhr\noma und opa helfen", after=15)
-    talk("zeig", after=16)
+def _asks_about_an_answer(talk: Talk, kind: str) -> None:
+    """At minute 15. `older` is the question of `chat_plans.ask_where_it_belongs`."""
+    number, at = started(talk), int((NOW_DT + timedelta(minutes=15)).timestamp())
+    if kind == "notes":
+        talk("a: Im Garten", after=1)
+        receipt.note_text(M1, receipt.LastText("briefing", at))
+        chat_plans.ask_about_notes(talk.conn, M1, number, at)
+    elif kind == "older":
+        chat_plans._asks_where(M1, (number,), "8 Kinder, bei uns daheim", at)
+        receipt.note_text(M1, receipt.LastText("plan", at))
+    else:
+        text = "bis 17 uhr\noma und opa helfen" if kind == "text" else "1. garten\n2. am 20."
+        assert "Antworte ja oder nein" in talk(text, after=15)
+
+
+def _kept(talk: Talk) -> list[str]:
+    return [*talk.noted(), *(one.text for some in keep.answers(talk.conn, M1).values() for one in some)]
+
+
+@pytest.mark.parametrize("between", ["nothing", "reminder", "briefing", "zeig"])
+@pytest.mark.parametrize("kind", ["text", "numbers", "notes", "older"])
+def test_a_yes_belongs_only_to_the_last_thing_moss_has_said(talk: Talk, kind: str, between: str) -> None:
+    _asks_about_an_answer(talk, kind)
+    before = _kept(talk)
+    talk.claude.answers = [party()]
+    if between == "zeig":
+        talk("zeig", after=16)
+    elif between != "nothing":
+        at = int((NOW_DT + timedelta(minutes=16)).timestamp())
+        receipt.note_text(M1, receipt.LastText(cast("receipt.Unasked", between), at))
     talk("ja", after=17)
-    assert talk.noted() == [] and len(talk.claude.sent) == 1
+    has_counted = len(talk.claude.sent) > 1 or _kept(talk) != before
+    assert has_counted is (between == "nothing")
+
+
+def test_the_question_whether_it_belongs_is_over_after_a_day(talk: Talk) -> None:
+    _asks_about_an_answer(talk, "text")
+    talk("ja", after=15 + 24 * 60 + 1)
+    assert _kept(talk) == [] and len(talk.claude.sent) == 1
 
 
 def test_a_number_inside_an_answer_is_no_step(talk: Talk) -> None:

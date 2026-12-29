@@ -523,6 +523,7 @@ _SECRET: Final = re.compile(
     r"|erzaehl|sehen|seht|sieht|ahn)"
     r"|\b(?:weiss|ahn\w*) (?:\w+ ){0,3}nichts\b|\bsag\w* (?:\S+ ){0,3}nichts?\b"
     r"|\b(?:bekomm|krieg)\w* (?:\S+ ){0,3}nichts? (?:\S+ )?mit\b"
+    r"|\b(?:bekomm|krieg)\w* (?:\S+ ){0,3}von mir\b"
 )
 _WHOSE: Final = r"(?:mein|dein|eue?r|unser|sein|ihr)(?:e[rnm]?)?"
 _PARENT_WORDS: Final = (  # a parent, whoever is listed

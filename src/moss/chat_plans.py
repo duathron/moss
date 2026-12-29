@@ -21,7 +21,7 @@ from datetime import date, datetime, time, timedelta
 from functools import partial
 from string import ascii_lowercase
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from moss import (
     auth,
@@ -35,6 +35,7 @@ from moss import (
     memory,
     parse,
     privacy,
+    receipt,
     state,
     thinking,
 )
@@ -45,6 +46,9 @@ from moss.store import asking, person_of
 from moss.thinking import NOT_PLANNED
 from moss.visible import MAX_TEXT, is_help, plain
 from moss.words import is_known
+
+if TYPE_CHECKING:
+    from moss.late import Knew
 
 log = logging.getLogger(__name__)
 
@@ -1371,6 +1375,7 @@ class _State:
     `thinks_on`: this yes brought answers that are thought through at once, so nobody needs `fertig`.
     `offered`: the proposal that the last answer about one was about, and when that was, see `chat_talk.note_said`.
     `thought`: the proposal that came at once of answers, for `zurück`.
+    `waits_since`: when moss has said last, below another reply, that an order still waits for the names.
     `no_present`: the plans of which this parent has said that a present there is for none of the parents."""
 
     before: _Last = _Last()
@@ -1396,6 +1401,7 @@ class _State:
     thinks_on: bool = False
     offered: tuple[int, int] = (0, 0)
     thought: int | None = None
+    waits_since: int = -1
 
 
 _states: dict[int, _State] = {}
@@ -4482,7 +4488,8 @@ def _thought(
 WHO_FIRST: Final = (
     "Bevor ich plane: {question}\n"
     "Das brauche ich, damit ich eure Namen ersetzen kann und keine Überraschung verrate. Danach plane ich von allein "
-    "weiter."
+    "weiter.\n"
+    f"Doch nicht? Schreib: {_cmd('zurück')}"
 )
 
 
@@ -4502,6 +4509,29 @@ def _who_first(
         return None
     keep.let_order_wait(conn, member_id, keep.Order(way, text, private, now))
     return WHO_FIRST.format(question=chat_family.ask_for_a_parent(conn, member_id, topic, now))
+
+
+def order_name(conn: sqlite3.Connection, member_id: int, order: keep.Order) -> str:
+    """How moss speaks of an order that waits."""
+    if order.way != "again":
+        return quote(_short(order.text))
+    entry = memory.entry(conn, member_id, int(order.text))
+    return quote("" if entry is None else _short(memory.label(entry.content)))
+
+
+def drop_waiting(conn: sqlite3.Connection, member_id: int, words: str | None = None) -> str | None:
+    """The order that waits for the names goes, and with it the question. `words`: only if all of them stand in it.
+    None: there is no such order."""
+    order = keep.waiting_order(conn, member_id)
+    if order is None:
+        return None
+    name = order_name(conn, member_id, order)
+    if words is not None and not (_words(words) and {*_words(words)} <= {*_words(order.text), *_words(name)}):
+        return None
+    with memory._transaction(conn):
+        keep.drop_order(conn, member_id)
+    chat_family.names_are_known(conn, member_id)
+    return f"Gut, {name} plane ich nicht."
 
 
 def _is_long(text: str) -> bool:
@@ -5129,6 +5159,23 @@ def _without_health(
     )
 
 
+def _put_aside(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, named: Iterable[str], now: int) -> str:
+    """A message was refused because of a present for a parent: what was noted before it can be that present. So
+    `fertig` does not share it any more, all of it stands beside the plan for its writer alone. `named`: the commands
+    that the refusal names. The words for its end."""
+    going = memory.notes(conn, member_id).get(entry.id, ())
+    ways = [_cmd("antwort", entry.id, text=note.text) for note in going]
+    _note_named(member_id, now, [*named, *ways])
+    if not going:
+        return ""
+    with memory._transaction(conn):
+        kept = [(note.question, thinking._storable(note.text, 500)) for note in going]
+        memory.keep_answers(conn, member_id, entry.id, kept, now, alone=True)
+        memory.drop_notes(conn, member_id, [note.id for note in going])
+    texts = _quoted(_short(note.text) for note in going)
+    return f"\nAuch {texts} habe ich jetzt nur für dich notiert. Sollt ihr es beide lesen, schreib: {ways[0]}"
+
+
 def _take_answers(
     conn: sqlite3.Connection,
     member_id: int,
@@ -5164,20 +5211,21 @@ def _take_answers(
         gift = _gift_in(conn, member_id, entry, plan, new, map(_answer_of, before)) if parts else ""
         again = _cmd("antwort", entry.id, text=" ".join(text.split()))
         if gift == "named":
+            aside = _put_aside(conn, member_id, entry, [], now)
             nothing = "es nicht" if len(parts) == 1 else "aus dieser Nachricht nichts"
             raise _No(
                 f"Das klingt nach einem Geschenk, und {quote(plan.title)} könnt ihr beide lesen. "
-                f"Ich habe {nothing} notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}"
+                f"Ich habe {nothing} notiert. Nur für dich geht: {_cmd('plane', text=f'privat {GAP}')}{aside}"
             )
         cleared, is_cleared = _state(member_id).no_present, _is_cleared(conn, member_id, text)
         if gift == "unclear" and again in named:
             if is_cleared:
                 cleared.add(entry.id)
         elif gift == "unclear" and not (is_cleared and entry.id in cleared):
-            _note_named(member_id, now, [again])
+            aside = _put_aside(conn, member_id, entry, [again], now)
             raise _No(
                 f"Geht es um ein Geschenk für einen von euch? {quote(plan.title)} könnt ihr beide lesen, darum habe "
-                f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}"
+                f"ich es noch nicht notiert. Soll es trotzdem hinein, schreib: {again}{aside}"
             )
         if parts and (said := _for_both_now(conn, member_id, entry, plan, parts, again, now, named)) is not None:
             return said
@@ -5443,12 +5491,14 @@ def notes_answer(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
-    knew: Callable[[int], bool] | None,
+    knew: Knew | None,
 ) -> str | None:
     """The reply to a yes or no to `notes_question`, on the same day. None: the message is something else. An "ok" may
     be about the steps above the question, so only a "ja" sends something to Claude."""
     asked, said = _state(member_id).notes, confirm.read_answer(text)
-    if asked is None or said is None or (said.yes and not said.is_plain) or (knew is not None and not knew(asked.at)):
+    if asked is None or said is None or (said.yes and not said.is_plain):
+        return None
+    if not receipt.is_last(conn, member_id, asked.at, now, knew):
         return None
     if _today(asked.at) != _today(now):
         return None

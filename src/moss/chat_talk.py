@@ -4,7 +4,7 @@
 lines that belongs to the plan shown last. A short sentence without a mark stays with `chat_plans._free_answer`.
 `not_understood`: what moss says instead of "Brief" while a proposal with questions is open. `ask_if_it_belongs`:
 the question whether such a message belongs to the plan shown last, and `belongs` its answer. `go_on_waiting`: the order
-that waited until moss knew the parents.
+that waited until moss knew the parents, and `not_any_more` takes it back.
 
 One message is judged as a whole, and in doubt moss asks one question instead of doing something.
 
@@ -201,8 +201,7 @@ def note_said(member_id: int, reply: str, now: int) -> None:
 def _was_said_last(conn: sqlite3.Connection, member_id: int, number: int, now: int, knew: Knew | None) -> bool:
     """Not after a reminder, another answer or a restart."""
     offered, at = chat_plans._state(member_id).offered
-    last = receipt.last_text(conn, member_id, now, knew)
-    return offered == number and last is not None and not last.is_unasked and last.at == at
+    return offered == number and receipt.is_last(conn, member_id, at, now, knew)
 
 
 def think_on(
@@ -504,12 +503,13 @@ def belongs(
     now: int,
     engine: brain.Engine | None,
     send_now: Callable[[str], object] | None,
-    knew: Callable[[int], bool] | None,
+    knew: Knew | None,
 ) -> str | None:
-    """The reply to a yes or no to that question. None: the message is something else, and the question is over."""
+    """The reply to a yes or no to that question. None: the message is something else, or moss has written something
+    since. Then the question is over, and nothing of the message is noted."""
     talk, said = chat_plans._state(member_id), confirm.read_answer(typed)
     asked, talk.belongs = talk.belongs, None
-    if asked is None or said is None or (knew is not None and not knew(asked.at)):
+    if asked is None or said is None or not receipt.is_last(conn, member_id, asked.at, now, knew):
         return None
     if not 0 <= now - asked.at <= chat_plans.ANSWER_SECONDS:
         return None
@@ -529,6 +529,23 @@ def belongs(
 # ---- the order that waited for the names ----
 
 KEPT_FOR: Final = 14 * 86400
+_NOT_ANY_MORE: Final = re.compile(r"zurueck|nein(?: danke)?|(?:nein )?(?:lieber )?doch nicht")
+_FORGET_THAT: Final = re.compile(
+    r"(?:nein )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)(?: (?:bitte|wieder|doch))*"
+)
+
+
+def not_any_more(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:
+    """`zurück` or "nein" right after the order, and "vergiss das" also below another reply that says it still waits:
+    there the other two are about that reply. With its words it goes at any time, see `chat_known.ask_to_forget`."""
+    order, text = keep.waiting_order(conn, member_id), " ".join(re.findall(r"\w+", thinking._fold(typed)))
+    if order is None:
+        return None
+    is_that = _FORGET_THAT.fullmatch(text) is not None
+    times = [order.at] if is_that or _NOT_ANY_MORE.fullmatch(text) else []
+    times += [chat_plans._state(member_id).waits_since] if is_that else []
+    is_meant = any(receipt.is_last(conn, member_id, at, now, knew) for at in times)
+    return chat_plans.drop_waiting(conn, member_id) if is_meant else None
 
 
 def go_on_waiting(
@@ -546,10 +563,7 @@ def go_on_waiting(
     if now - order.at > KEPT_FOR:
         keep.drop_order(conn, member_id)
         return None
-    known = memory.entry(conn, member_id, int(order.text)) if order.way == "again" else None
-    called = quote(
-        chat_plans._short(order.text if order.way != "again" else memory.label(known.content) if known else "")
-    )
+    called = chat_plans.order_name(conn, member_id, order)
     topic = chat_family.missing_parent(conn, member_id)
     if topic is not None and not chat_family.was_asked_for(conn, member_id, topic):
         keep.let_order_wait(conn, member_id, replace(order, is_reminded=False))
@@ -560,7 +574,9 @@ def go_on_waiting(
         keep.let_order_wait(conn, member_id, replace(order, is_reminded=True))
         way = cli_text.EXAMPLE_SENTENCES[topic]
         none = " Gibt es keinen, schreib: Fragen" if topic == "partner" else ""
-        return f"{called} plane ich, sobald ich {cli_text.WAITS_FOR_TEXTS[topic]} kenne. Schreib: {way}{none}"
+        chat_plans._state(member_id).waits_since = now
+        known = cli_text.WAITS_FOR_TEXTS[topic]
+        return f"{called} plane ich, sobald ich {known} kenne. Schreib: {way}{none}\nDoch nicht? Schreib: Vergiss das"
     keep.drop_order(conn, member_id)
     if chat_plans._today(order.at) != chat_plans._today(now) and order.way != "again":  # "morgen" is another day by now
         return f"Jetzt kenne ich euch. {called} wartet noch. Schick es mir bitte noch einmal, dann plane ich es."

@@ -17,7 +17,7 @@ from test_notify import OFF
 from thinking_store import DOOR, TODAY, Fake, answer, content, family_store, link, plan, put_in_place, stored, tag
 from thinking_world import question, step
 
-from moss import chat, chat_facts, chat_plans, confirm, memory, thinking
+from moss import chat, chat_facts, chat_plans, confirm, memory, receipt, thinking
 from moss.brain import Engine, Health, Wish
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
@@ -1098,12 +1098,17 @@ def test_in_the_evening_moss_asks_once_about_notes_that_wait(say: Chat, claude: 
     assert "Gespeichert" in say("ja", delay=at(19)) and claude.sent == []
     chat_plans.ask_about_notes(say.conn, M1, number, asked_at)
     assert "nachdenken" not in say("ja", delay=at(8) + 86400) and claude.sent == []  # another day
+    receipt.begin(0)  # back to the evening
     chat_plans.ask_about_notes(say.conn, M1, number, asked_at)
-    assert "Schreib: zurück" in say("programm ist gelesen", delay=at(19))  # that is no question
+    assert "Schreib: zurück" in say("programm ist gelesen", delay=at(19) + 60)
+    assert "nachdenken" not in say("ja", delay=at(19) + 120) and claude.sent == []  # not the last thing any more
+    asked_at += 180
+    receipt.note_text(M1, receipt.LastText("briefing", asked_at))
+    chat_plans.ask_about_notes(say.conn, M1, number, asked_at)
     assert M2 in first and "Theater" not in first[M2]
     claude.answers += ["net", {"schritte": [], "fragen": []}]
-    assert say("ok", delay=at(19)) and claude.sent == []  # it may mean the step above
-    assert "nachdenken" in say("ja", delay=at(19)) and "8 Kinder" in claude.text
+    assert say("ok", delay=at(19) + 180) and claude.sent == []  # it may mean the step above
+    assert "nachdenken" in say("ja", delay=at(19) + 180) and "8 Kinder" in claude.text
     assert "Deine Antworten" not in evening(1)[M1]  # nobody is asked twice
     say(f"antwort {number}: um 15 Uhr", delay=at(20))
     assert "3 Antworten" in evening(3)[M1]

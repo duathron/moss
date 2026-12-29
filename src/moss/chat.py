@@ -8,7 +8,8 @@ No log line carries a text, an address or an id.
 Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, a simple answer to the
 question after a doctor, if nothing else waits; `sundays.answer`, the same for a question of the first two weeks;
 `_only_a_wish`, "das ist privat" about the last offer or save; `chat_plans.notes_answer`, the same for the question
-in the evening about notes; the answer to a choice; `erledigt` while something is asked, which lets no question go;
+in the evening about notes; `chat_talk.belongs` and `chat_talk.not_any_more`, for the talk about a proposal;
+the answer to a choice; `erledigt` while something is asked, which lets no question go;
 `chat_talk.all_yes`, "alle ja" to a proposal; the yes or no; `chat_talk.answers`, to the questions of a proposal;
 `protocol.claim`; `Pause`, `Weiter` and `später ...`; `zurück`; `settling.to_the_head`, a mistyped `Kopf leeren`;
 `more.first`; `chat_plans.claim`; `ok` and `erledigt`; `chat_facts.claim`; `more.last`; `sundays.not_understood`;
@@ -866,9 +867,8 @@ def _where_it_belongs(
     picked = chat_choice.one_of(text, len(numbers)) if len(numbers) > 1 else None
     if said is None and picked is None:
         return None
-    last = receipt.last_text(conn, member_id, now, turn.knew, unasked=True)
-    if said is not None and said.yes and not said.is_plain and last is not None and last.is_alarm and last.at >= at:
-        return None  # an "ok" right after a reminder is for that one
+    if said is not None and not receipt.is_last(conn, member_id, at, now, turn.knew):
+        return None  # right after a reminder it is for that one
     if picked == "which":
         return chat_plans.ask_which_one(member_id, numbers, message, now), None
     if picked or (picked is None and said is not None and said.yes):
@@ -1114,10 +1114,11 @@ def respond(
         if done is None:
             done = _only_a_wish(conn, member_id, msg.text, now_ts, turn)
         if done is None:
-            can_know = None if knew is None else knew.text
-            done = chat_plans.notes_answer(conn, member_id, msg.text, now_ts, engine, send_now, can_know)
+            done = chat_plans.notes_answer(conn, member_id, msg.text, now_ts, engine, send_now, knew)
             if done is None:
-                done = chat_talk.belongs(conn, member_id, msg.text, now_ts, engine, send_now, can_know)
+                done = chat_talk.belongs(conn, member_id, msg.text, now_ts, engine, send_now, knew)
+            if done is None:
+                done = chat_talk.not_any_more(conn, member_id, msg.text, now_ts, knew)
         if done is None:
             done = _chosen_text(conn, member_id, msg.text, now_ts, knew)
         if done is None:

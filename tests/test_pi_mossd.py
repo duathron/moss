@@ -624,14 +624,14 @@ def test_a_backup_from_the_mac_on_a_new_device(pi, key):
     (pi.data / "daten").rename(pi.folder / "old device")
     (pi.data / "daten").mkdir(mode=0o700)
     good(pi.run("restore", str(brought), typed=private + "\n"))
-    assert not list((pi.folder / "run").glob("moss-fetch*"))
+    assert not list((pi.folder / "run").glob("moss-restore*"))
     assert "Eingesetzt" in good(pi.run("swap"))
     with sqlite3.connect(pi.data / "daten/moss.db") as conn:
         assert conn.execute("SELECT address FROM member").fetchall() == [(MIKA,)]
 
 
 def test_another_window_keeps_its_file(pi):
-    others = [pi.folder / "run" / name for name in ("moss-fetch", "moss-fetch.1")]
+    others = [pi.folder / "run" / name for name in ("moss-restore", "moss-restore.1")]
     for other in others:
         other.mkdir()
     good(pi.run("status"))
@@ -678,14 +678,15 @@ def test_nothing_of_a_pasted_key_reaches_the_shell(pi, how):
     assert not [path for path in pi.folder.rglob("*") if path.is_file() and b"kunstwort" in path.read_bytes()]
 
 
-def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi):
+@pytest.mark.parametrize("command", ["restore", "add parent", "move parent 1"])
+def test_a_key_pasted_at_once_into_a_command_that_stops_early(pi, command):
     (pi.folder / "mounted").rename(pi.folder / "was-mounted")
     home = pi.folder / "home"
     home.mkdir()
     # What comes before the command has begun can still be seen on the screen. It must not become a command.
-    screen, history = paste(home, f"{pi.deploy}/mossd restore", [KEY], asks="")
+    screen, history = paste(home, f"{pi.deploy}/mossd {command}", [KEY], asks="")
     assert "Zuerst: sudo mossd unlock" in screen
-    assert "restore" in history
+    assert command in history
     assert "kunstwort" not in history
 
 

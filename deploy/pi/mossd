@@ -583,7 +583,8 @@ haupt() {
     trap aufraeumen EXIT
     trap 'exit 130' INT TERM HUP
     case $befehl in # before anything can stop them: who knows the command pastes at once
-        restore | "set claude-key" | "add account") einfuegen ;;
+        # not `reset account`: it asks ja/nein first, and that answer must be seen
+        restore | "set claude-key" | "add account" | "add parent" | "move parent") einfuegen ;;
     esac
     case $befehl in # each one is a function with this name
         unlock | start | stop | status) "$befehl" ;;

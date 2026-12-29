@@ -30,6 +30,7 @@ REPO = Path("/opt/moss/repo")
 UPSTREAM = Path("/opt/moss-upstream")
 PI = Path("/opt/moss/aktuell/deploy/pi")
 DATA = Path("/var/lib/moss")
+STAND = Path("/var/lib/moss-stand")
 IMAGE = Path("/var/lib/moss-tresor.img")
 SIGNAL_DATA = DATA / "bruecke/signal-cli"
 SOCKET = DATA / "signal/socket"
@@ -399,12 +400,39 @@ def backup(keys: Path) -> str:
         said = journal("moss-backup")
         is_reason = done.returncode != 0 and "Die Datenbank ist nicht in Ordnung" in said
         check("null: with `daten` read-only it fails", is_reason, f"{os.listdir(DATA / 'daten')}\n{said}")
+    check("a backup that failed leaves no good time", not (STAND / "backup/gut").exists())
     run("systemctl", "reset-failed", "moss-backup")
     done = run("systemctl", "start", "moss-backup")
     check("a backup while moss stands still", done.returncode == 0, journal("moss-backup"))
+    check("and it leaves its time for the chat", (STAND / "backup/gut").exists(), journal("moss-backup"))
     time.sleep(1)  # each backup has its second as a name
     moss_good("backup", "backup", says="Gesichert")
     return private
+
+
+def upload() -> None:
+    """The service that brings the backups into the Drive, without a network: nothing here may reach Google."""
+    more = SYSTEMD / "moss-upload.service.d"
+    more.mkdir()
+    (more / "ci.conf").write_text("[Service]\nPrivateNetwork=yes\n")  # for all rows: its timer runs too
+    run("systemctl", "daemon-reload")
+    done = run("systemctl", "start", "moss-upload")
+    is_idle = done.returncode == 0 and not show("moss-upload", "ExecMainStartTimestamp")
+    check("without a login the upload does nothing", is_idle and not (STAND / "upload").exists(), done.stderr)
+    own = DATA / "drive/.config/moss"
+    for folder in (DATA / "drive", own.parent, own):
+        folder.mkdir(mode=0o700)
+    (own / "google-client.json").write_text('{"installed": {"client_id": "x", "client_secret": "google-kunstwort"}}')
+    (own / "google-drive-token.json").write_text('{"refresh_token": "google-kunstwort"}')
+    for path in (DATA / "drive", *(DATA / "drive").rglob("*")):
+        shutil.chown(path, "moss", "moss")
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    done = run("systemctl", "start", "moss-upload")
+    said = journal("moss-upload")
+    check("with one it runs behind the wall", done.returncode != 0 and "Google ist nicht erreichbar" in said, said)
+    left = sorted(path.name for path in (STAND / "upload").iterdir())
+    check("and a run that failed leaves no good time", left == [], left)
+    run("systemctl", "reset-failed", "moss-upload")
 
 
 def fetch() -> None:
@@ -518,6 +546,10 @@ def start() -> None:
     moss_good("start", "start", says="moss startet")
     check("bridge and chat are there", wait(is_up, 60), journal("moss-bridge", "moss-chat"))
     check("the limit for memory", show("moss-chat", "MemoryMax") == str(512 << 20))
+    look = "stat -c %n /var/lib/moss-stand/backup/gut /var/lib/moss-stand/chat; touch /var/lib/moss-stand/backup/gut"
+    seen = inside("chat", "/bin/sh", "-c", f"{look} 2>/dev/null || echo closed").split()
+    names = [Path(one).name for one in seen]
+    check("the chat sees the times and cannot change them", names == ["gut", "chat", "closed"], seen)
     print(moss_good("status", "status", says="offen"))
 
 
@@ -675,7 +707,9 @@ def seen_during(program: Path, private: str) -> tuple[subprocess.CompletedProces
         done = step(service, LOOK)
         found[service] = done.stdout.strip() if done.returncode == 0 else f"no look: {done.stderr}"
 
-    looking = [threading.Thread(target=look, args=(name,)) for name in ("bridge", "chat", "calendar", "watch")]
+    looking = [
+        threading.Thread(target=look, args=(name,)) for name in ("bridge", "chat", "calendar", "upload", "watch")
+    ]
     for one in looking:
         one.start()
     time.sleep(2)
@@ -796,7 +830,7 @@ def stop() -> None:
     hangs = (
         f"[Service]\nExecStart=\nExecStart={python} -m moss.calendar --db {DATA}/daten/moss.db --file {fifo} --show\n"
     )
-    timers = ("moss-calendar.timer", "moss-backup.timer", "moss-watch.timer")
+    timers = ("moss-calendar.timer", "moss-backup.timer", "moss-watch.timer", "moss-upload.timer")
     for more, name in (("", "a hanging run of the calendar stops at once"), ("KillSignal=SIGTERM\n", "null: SIGTERM")):
         with changed("moss-calendar.service", hangs + more):
             run("systemctl", "reset-failed", "moss-calendar")
@@ -1209,6 +1243,7 @@ def services() -> None:
     attempt(account)
     attempt(commands, keys)
     private = attempt(backup, keys)
+    attempt(upload)
     attempt(fetch, is_possible=bool(private))
     attempt(start)
     attempt(wall)

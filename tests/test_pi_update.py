@@ -403,9 +403,7 @@ def test_without_the_copy_a_rebuilt_database_stays(rebuilt):
 
 
 def test_old_copies_go_after_seven_days_and_nothing_else(pi):
-    line = next(
-        line for line in (pi.deploy / "units/moss-backup.service").read_text().splitlines() if "ExecStartPost" in line
-    )
+    line = next(line for line in (pi.deploy / "units/moss-backup.service").read_text().splitlines() if "/find " in line)
     folder = pi.data / "daten"
     names = {"moss.db.vor-a": 8, "moss.db.vor-b.part": 8, "moss.db.vor-c": 6, "moss.db.alt-20260101T000000Z": 99}
     for name, days in names.items():

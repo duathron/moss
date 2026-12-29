@@ -130,7 +130,7 @@ elif name == "apt-get":
     sys.exit(1 if is_there("no-net") else 0)
 elif name == "systemd-run":
     at = args.index("--")
-    if any(one.endswith("/hat_konto.py") for one in args):  # the path of the socket would be too long here
+    if any(one.endswith("/has_account.py") for one in args):  # the path of the socket would be too long here
         bridge = (world / "opt/moss/signal-cli").read_text()
         if "rebuilds" in bridge:  # the data of the account: an older bridge never reads them again
             (world / "rebuilt").touch()
@@ -140,7 +140,7 @@ elif name == "systemd-run":
     if args[-2:] == ["-c", ""] and is_there("no-python"):
         sys.exit(1)
     given = [args[i + 1] for i, one in enumerate(args[:at]) if one == "-p"]
-    wall = (world / "opt/moss/aktuell/deploy/pi/units/moss-.service.d/wand.conf").read_text().splitlines()
+    wall = (world / "opt/moss/aktuell/deploy/pi/units/moss-.service.d/wall.conf").read_text().splitlines()
     env = dict(line.split("=", 1)[1].split("=", 1) for line in [*wall, *given] if line.startswith("Environment="))
     env["PATH"] = "/usr/bin:/bin:/opt/homebrew/bin"
     folder = env["TMPDIR"] = tempfile.mkdtemp(prefix="pi-", dir="/tmp")  # PrivateTmp
@@ -198,7 +198,7 @@ class Pi:
         return text
 
     def set_up_done(self) -> None:
-        """As `einrichten.sh` leaves it, with the data area open."""
+        """As `setup.sh` leaves it, with the data area open."""
         for name in ("daten", "bruecke", "signal", "chat/.config/moss/signal", "kalender/.config/moss", "leben"):
             (self.data / name).mkdir(parents=True)
         self.outbox.mkdir()
@@ -208,14 +208,14 @@ class Pi:
         (self.folder / "mounted").touch()
 
     def before_set_up(self) -> None:
-        """As the owner has it before `einrichten.sh`: Homebrew, and moss as a clone in /opt/moss/repo."""
+        """As the owner has it before `setup.sh`: Homebrew, and moss as a clone in /opt/moss/repo."""
         self.deploy = (self.folder / "opt/moss/aktuell").rename(self.folder / "script") / "deploy/pi"
         for name in ("bin/signal-cli", "opt/python@3.14/bin/python3.14"):
             path = self.folder / "home/linuxbrew/.linuxbrew" / name
             path.parent.mkdir(parents=True)
             self._program(path, "#!/bin/sh\n")
         repo = self.folder / "opt/moss/repo"
-        for name in ("deploy/pi/units/moss.target", "deploy/pi/moss-dienst"):
+        for name in ("deploy/pi/units/moss.target", "deploy/pi/mossd"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_bytes((ROOT / name).read_bytes())
         who = ["-c", "user.name=Muster", "-c", "user.email=muster@example.invalid", "-c", "core.hooksPath=/dev/null"]
@@ -269,10 +269,10 @@ class Pi:
         return path.read_text().rsplit("/", 1)[-1] if path.exists() else None
 
     def run(self, *args: str, typed: str = "") -> subprocess.CompletedProcess[str]:
-        return self._run([str(self.deploy / "moss-dienst"), *args], typed)
+        return self._run([str(self.deploy / "mossd"), *args], typed)
 
     def set_up(self, typed: str = "") -> subprocess.CompletedProcess[str]:
-        return self._run(["/bin/sh", str(self.deploy / "einrichten.sh")], typed)
+        return self._run(["/bin/sh", str(self.deploy / "setup.sh")], typed)
 
     def _run(self, command: list[str], typed: str) -> subprocess.CompletedProcess[str]:
         env = {"HOME": str(self.folder / "run"), "PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8"}

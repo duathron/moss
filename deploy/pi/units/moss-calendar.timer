@@ -1,0 +1,6 @@
+[Unit]
+Description=moss: read the calendar
+PartOf=moss.target
+
+[Timer]
+OnCalendar=*:07,37

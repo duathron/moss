@@ -4,6 +4,10 @@
 tested with made-up answers only, on a Mac. The steps marked **G** come from Google's documentation, the ones marked
 **?** from nothing but experience: names of buttons may differ.
 
+On the Pi set up with `docs/pi.md` you need only step 2 here. Instead of the commands with `uv run` type there
+`sudo mossd calendar login`, `sudo mossd calendar show`, `sudo mossd calendar read`, `sudo mossd calendar allow N both`
+and `sudo mossd calendar forget N`.
+
 What you get: the appointments of the calendars you allow stand in the briefings. moss only reads. It cannot change or
 delete anything in Google, and it reads no calendar you have not allowed by its number.
 

@@ -1,4 +1,4 @@
-"""`deploy/pi/einrichten.sh` in a folder, with stand-ins for the system (`pi_world`). No data is ever overwritten."""
+"""`deploy/pi/setup.sh` in a folder, with stand-ins for the system (`pi_world`). No data is ever overwritten."""
 
 import pytest
 from pi_world import DAMAGED, Pi
@@ -51,7 +51,7 @@ def test_the_whole_set_up_and_a_second_run_changes_nothing(pi):
     assert first == "luks laterne-7\nnew file system"
     assert (pi.data / "chat/.config/moss/signal").is_dir()
     assert (pi.folder / "etc/systemd/system/moss.target").is_file()
-    assert (pi.folder / "opt/moss/aktuell/deploy/pi/moss-dienst").is_file()
+    assert (pi.folder / "opt/moss/aktuell/deploy/pi/mossd").is_file()
     assert "laterne" not in (pi.folder / "calls.jsonl").read_text()
     again = pi.set_up()  # asks for nothing: the area is open
     assert again.returncode == 0, again.stderr

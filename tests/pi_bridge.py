@@ -92,6 +92,12 @@ def main(args: list[str]) -> int:
     elif "listIdentities" in args:
         for who, (state, digits) in identities().items():
             print(f"{who}: {state} Added: 2026-12-24 Fingerprint: 05 Safety Number: {digits}")
+    elif "updateAccount" in args:
+        name = args[args.index("--username") + 1]
+        if name == "taken":
+            print("Failed to set username: not available", file=sys.stderr)
+            return 1
+        print(f"Your new username: {name if '.' in name else name + '.42'} (https://signal.example/x)")
     elif "trust" in args:
         known, who = identities(), args[-1]
         if args[args.index("--verified-safety-number") + 1] != known[who][1]:

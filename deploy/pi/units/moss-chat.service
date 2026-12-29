@@ -1,6 +1,6 @@
 [Unit]
-Description=moss: Chat
-After=time-sync.target moss-bruecke.service
+Description=moss: chat
+After=time-sync.target moss-bridge.service
 
 [Service]
 Environment=HOME=/var/lib/moss/chat

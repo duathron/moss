@@ -1,6 +1,0 @@
-[Unit]
-Description=moss: Kalender lesen
-PartOf=moss.target
-
-[Timer]
-OnCalendar=*:07,37

@@ -1,0 +1,7 @@
+[Unit]
+Description=moss: backup
+PartOf=moss.target
+
+[Timer]
+OnCalendar=03:30
+Persistent=yes

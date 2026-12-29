@@ -1,6 +1,0 @@
-[Unit]
-Description=moss: Wache ueber das Signal-Konto
-PartOf=moss.target
-
-[Timer]
-OnCalendar=*:0/15

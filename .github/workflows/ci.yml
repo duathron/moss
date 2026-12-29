@@ -56,7 +56,7 @@ jobs:
         run: uv run --frozen python -m moss.leakcheck ci
 
   # The services of the Pi on a real systemd (tests/pi_system.py). It changes the whole runner, needs no secret, and
-  # nothing of moss gets a network there. The runner has a newer systemd than the Pi: deploy/pi/pruefen.sh runs on the
+  # nothing of moss gets a network there. The runner has a newer systemd than the Pi: `mossd check` runs on the
   # device again.
   pi:
     name: pi

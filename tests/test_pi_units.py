@@ -8,8 +8,8 @@ import pytest
 from pi_world import BREW_PYTHON, PI
 
 UNITS = PI / "units"
-WALL = UNITS / "moss-.service.d/wand.conf"
-FETCH = UNITS / "moss-sicherung.service.d/abholen.conf"
+WALL = UNITS / "moss-.service.d/wall.conf"
+FETCH = UNITS / "moss-backup.service.d/fetch.conf"
 DATA = "/var/lib/moss"
 DB = f"{DATA}/daten/moss.db"
 SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
@@ -29,7 +29,7 @@ def read(path: Path) -> dict[str, list[str]]:
 
 # service: (command, environment, folders it sees, memory, more)
 TABLE = {
-    "bruecke": (
+    "bridge": (
         f"/opt/moss/signal-cli --scrub-log daemon --socket {SOCKET} --receive-mode manual --no-receive-stdout {IGNORE}",
         [f"HOME={DATA}/bruecke", f"XDG_DATA_HOME={DATA}/bruecke"],
         [f"{DATA}/bruecke", SIGNAL],
@@ -43,14 +43,14 @@ TABLE = {
         "512M",
         {"Restart": ["always"], "RestartSec": ["30"], "KillSignal": ["SIGINT"]},
     ),
-    "kalender": (
+    "calendar": (
         f"{BREW_PYTHON} -P -s -m moss.calendar --db {DB} --read",
         [f"HOME={DATA}/kalender"],
         [f"{DATA}/daten", f"{DATA}/kalender"],
         "256M",
         {"Type": ["oneshot"], "KillSignal": ["SIGINT"], "TimeoutStartSec": ["10min"]},  # a oneshot has none by itself
     ),
-    "sicherung": (
+    "backup": (
         f"{BREW_PYTHON} -P -s -m moss.backup make --db {DB} --to /var/lib/moss-ausgang --key /etc/moss/sicherung.asc",
         ["HOME=/tmp"],
         [f"{DATA}/daten", "/var/lib/moss-ausgang"],
@@ -64,12 +64,12 @@ TABLE = {
             ],
         },
     ),
-    "wache": (
-        "+/usr/bin/systemctl try-restart moss-bruecke.service",
+    "watch": (
+        "+/usr/bin/systemctl try-restart moss-bridge.service",
         [],
         [SIGNAL],
         "128M",
-        {"ExecCondition": [f"{BREW_PYTHON} -P -s /opt/moss/aktuell/deploy/pi/hat_konto.py"]},
+        {"ExecCondition": [f"{BREW_PYTHON} -P -s /opt/moss/aktuell/deploy/pi/has_account.py"]},
     ),
 }
 
@@ -87,19 +87,19 @@ def test_a_service_is_what_the_table_says(name):
     assert unit["BindPaths"] == folders
     assert unit["MemoryMax"] == [memory]
     assert "time-sync.target" in unit["After"][0].split()
-    shut = [] if name == "sicherung" else ["/var/lib/moss-ausgang"]
+    shut = [] if name == "backup" else ["/var/lib/moss-ausgang"]
     assert unit.get("InaccessiblePaths", []) == shut  # one day somebody has the key, but not the backups too
     assert {key: unit.get(key) for key in more} == more
     assert not set(unit) & set(read(WALL)) - {"Environment"}  # it does not touch the wall
 
 
 def test_the_old_socket_goes_before_the_bridge_starts():
-    assert read(UNITS / "moss-bruecke.service")["ExecStartPre"] == [f"/usr/bin/rm -f {SOCKET}"]
+    assert read(UNITS / "moss-bridge.service")["ExecStartPre"] == [f"/usr/bin/rm -f {SOCKET}"]
 
 
 def test_chat_and_bridge_together_stop_within_100_seconds():
-    chat, bridge = (read(UNITS / f"moss-{name}.service") for name in ("chat", "bruecke"))
-    assert "moss-bruecke.service" in chat["After"][0].split()  # so they stop one after the other
+    chat, bridge = (read(UNITS / f"moss-{name}.service") for name in ("chat", "bridge"))
+    assert "moss-bridge.service" in chat["After"][0].split()  # so they stop one after the other
     assert int(chat["TimeoutStopSec"][0]) + int(bridge["TimeoutStopSec"][0]) <= 97
 
 
@@ -134,7 +134,7 @@ def test_nobody_leaves_the_wall():
     assert set(UNITS.rglob("*.conf")) == {WALL, FETCH}  # what FETCH says is in the next test
     lines = [line for path in UNITS.glob("*.service") for line in path.read_text(encoding="utf-8").splitlines()]
     assert [line for line in lines if line.startswith("Exec") and "=+" in line] == [
-        "ExecStart=+/usr/bin/systemctl try-restart moss-bruecke.service"
+        "ExecStart=+/usr/bin/systemctl try-restart moss-bridge.service"
     ]
 
 
@@ -147,7 +147,7 @@ def test_the_target_starts_all_and_never_by_itself():
     target = read(UNITS / "moss.target")
     assert set(" ".join(target["Wants"]).split()) == {
         "time-sync.target",
-        "moss-bruecke.service",
+        "moss-bridge.service",
         "moss-chat.service",
         *(path.name for path in UNITS.glob("*.timer")),
     }
@@ -159,9 +159,9 @@ def test_the_target_starts_all_and_never_by_itself():
 @pytest.mark.parametrize(
     ("name", "more"),
     [
-        ("kalender", {"OnCalendar": ["*:07,37"]}),
-        ("sicherung", {"OnCalendar": ["03:30"], "Persistent": ["yes"]}),
-        ("wache", {"OnCalendar": ["*:0/15"]}),
+        ("calendar", {"OnCalendar": ["*:07,37"]}),
+        ("backup", {"OnCalendar": ["03:30"], "Persistent": ["yes"]}),
+        ("watch", {"OnCalendar": ["*:0/15"]}),
     ],
 )
 def test_a_timer_is_what_the_table_says_and_stops_with_the_target(name, more):

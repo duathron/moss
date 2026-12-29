@@ -99,7 +99,7 @@ def out(*command: str | Path) -> str:
 
 
 def moss(*words: str, typed: str = "") -> subprocess.CompletedProcess[str]:
-    return run("/usr/local/sbin/moss-dienst", *words, typed=typed)
+    return run("/usr/local/sbin/mossd", *words, typed=typed)
 
 
 def moss_good(name: str, *words: str, typed: str = "", says: str = "") -> str:
@@ -109,8 +109,8 @@ def moss_good(name: str, *words: str, typed: str = "", says: str = "") -> str:
 
 
 def step(service: str, shell: str) -> subprocess.CompletedProcess[str]:
-    """A shell in the place of this service, behind its wall, as `moss-dienst` starts its steps."""
-    return run("bash", "-c", '. "$1"; als "$2" -- /bin/sh -c "$3"', "x", PI / "moss-dienst", service, shell)
+    """A shell in the place of this service, behind its wall, as `mossd` starts its steps."""
+    return run("bash", "-c", '. "$1"; als "$2" -- /bin/sh -c "$3"', "x", PI / "mossd", service, shell)
 
 
 def inside(service: str, *command: str) -> str:
@@ -223,12 +223,12 @@ def quiet_machine() -> None:
 def set_up() -> None:
     shutil.copytree(HERE, REPO, symlinks=True)
     run("chown", "-R", "root:root", REPO)
-    script = REPO / "deploy/pi/einrichten.sh"
+    script = REPO / "deploy/pi/setup.sh"
     text = script.read_text()
     assert text.count("\nGROESSE=8G\n") == 1
     script.write_text(text.replace("\nGROESSE=8G\n", "\nGROESSE=256M\n"))  # the runner has little room
     # Before anything can start: nothing of moss gets a network here.
-    for prefix in ("moss-", "moss-befehl-"):
+    for prefix in ("moss-", "moss-step-"):
         folder = SYSTEMD / f"{prefix}.service.d"
         folder.mkdir()
         (folder / "zz-ci.conf").write_text("[Service]\nPrivateNetwork=yes\n")
@@ -238,7 +238,7 @@ def set_up() -> None:
         script.write_text(script.read_text().replace("\nset -eu\n", "\nset -u\n"))
         done = run("sh", script, typed=f"{PASSWORD}\n{PASSWORD}\n", seconds=300)
         print(f"--- once more without `set -e`: {done.returncode}\n{(done.stdout + done.stderr)[-6000:]}", flush=True)
-    if not (os.path.ismount(DATA) and (PI / "moss-dienst").exists()):
+    if not (os.path.ismount(DATA) and (PI / "mossd").exists()):
         return
     check("the area is open, without devices and set-uid", "nosuid" in out("findmnt", "-no", "OPTIONS", str(DATA)))
     before = out("cryptsetup", "luksUUID", str(IMAGE))
@@ -285,7 +285,7 @@ def clock() -> None:
 
 def real_signal_cli() -> None:
     """The one row with the real program: no account, no network, the whole wall."""
-    done = moss("konto-uebernehmen", typed=f"{ACCOUNT}\n{RECOVERY}\n")
+    done = moss("add", "account", typed=f"{ACCOUNT}\n{RECOVERY}\n")
     say(f"signal-cli without a network: {done.returncode} {done.stdout.strip()} {done.stderr.strip()[-600:]}")
     found = sorted(str(path.relative_to(DATA)) for path in SIGNAL_DATA.rglob("*"))
     say(f"it has written: {found}")
@@ -293,7 +293,7 @@ def real_signal_cli() -> None:
     others = [path for path in DATA.rglob("*signal-cli*") if not path.is_relative_to(DATA / "bruecke")]
     others += [path for home in ("/root", "/home") for path in Path(home).glob("**/.local/share/signal-cli")]
     check("and nowhere else", not others, others)
-    look = run("bash", PI / "pruefen.sh")
+    look = moss("check")
     check("the wall holds with the real program", look.returncode == 0, look.stdout + look.stderr)
     if SIGNAL_DATA.exists():
         SIGNAL_DATA.rename(DATA / "bruecke/first")
@@ -302,36 +302,36 @@ def real_signal_cli() -> None:
     elsewhere = DATA / "bruecke/elsewhere"
     elsewhere.mkdir()
     shutil.chown(elsewhere, "moss", "moss")
-    unit = PI / "units/moss-bruecke.service"
+    unit = PI / "units/moss-bridge.service"
     shipped = unit.read_text()
     assert shipped.count(f"Environment=XDG_DATA_HOME={DATA}/bruecke\n") == 1
     unit.write_text(
         shipped.replace(f"Environment=XDG_DATA_HOME={DATA}/bruecke\n", f"BindPaths={elsewhere}:{DATA}/.local\n")
     )
-    done = moss("konto-uebernehmen", typed=f"{ACCOUNT}\n{RECOVERY}\n")
+    done = moss("add", "account", typed=f"{ACCOUNT}\n{RECOVERY}\n")
     unit.write_text(shipped)
     found = sorted(str(path.relative_to(DATA)) for path in (DATA / "bruecke").rglob("*signal-cli*"))
     is_elsewhere = (elsewhere / "share/signal-cli").is_dir() and not SIGNAL_DATA.exists()
     check("null: without XDG_DATA_HOME it lies elsewhere", is_elsewhere, f"{found}\n{done.stderr[:3000]}")
 
-    run("systemctl", "start", "moss-bruecke")
-    check("signal-cli answers behind the wall", wait(lambda: ask("version"), 60), journal("moss-bruecke"))
+    run("systemctl", "start", "moss-bridge")
+    check("signal-cli answers behind the wall", wait(lambda: ask("version"), 60), journal("moss-bridge"))
     with contextlib.suppress(OSError):
-        say(f"its accounts: {ask('listAccounts')}, memory {show('moss-bruecke', 'MemoryPeak')}")
-    condition = run("systemctl", "start", "moss-wache")
+        say(f"its accounts: {ask('listAccounts')}, memory {show('moss-bridge', 'MemoryPeak')}")
+    condition = run("systemctl", "start", "moss-watch")
     check(
         "the watch understands its answer and restarts it",
-        condition.returncode == 0 and "Stopp" in journal("moss-bruecke"),
-        journal("moss-bruecke", "moss-wache"),
+        condition.returncode == 0 and "Stopp" in journal("moss-bridge"),
+        journal("moss-bridge", "moss-watch"),
     )
     wait(lambda: ask("version"), 60)  # stopped in its first second it does not hear the stop and takes all 90
     at = time.monotonic()
-    run("systemctl", "stop", "moss-bruecke")
+    run("systemctl", "stop", "moss-bridge")
     say(f"signal-cli without an account stops in {time.monotonic() - at:.0f} s")
 
 
 def overview(name: str) -> str:
-    lines = moss("stand").stdout.splitlines()
+    lines = moss("status").stdout.splitlines()
     return next((line for line in lines if line.startswith(f"{name}:")), "\n".join(lines))
 
 
@@ -345,34 +345,34 @@ def stand_in() -> None:
 
 
 def account() -> None:
-    moss_good(
-        "konto-neu", "konto-neu", typed=f"{'ja' + chr(10) if SIGNAL_DATA.exists() else ''}{ACCOUNT}\n{RECOVERY}\n"
-    )
+    yes = "ja\n" if SIGNAL_DATA.exists() else ""
+    moss_good("reset account", "reset", "account", typed=f"{yes}{ACCOUNT}\n{RECOVERY}\n")
+    moss_good("set username", "set", "username", "moss_muster", says="Die Zahl am Ende gehört dazu")
     says(MIKA, "code-kunstwort")
-    moss_good("kennung", "kennung", typed="code-kunstwort\n", says=MIKA)
+    moss_good("find id", "find", "id", typed="code-kunstwort\n", says=MIKA)
 
 
 def commands(keys: Path) -> None:
-    moss_good("eltern dazu", "eltern", "dazu", typed=f"{MIKA}\n", says="member 1")
-    moss_good("eltern dazu, the second", "eltern", "dazu", typed=f"{JONAS}\n", says="member 2")
-    moss_good("eltern umziehen", "eltern", "umziehen", "1", "2", says="swapped")
-    moss_good("eltern umziehen, back", "eltern", "umziehen", "1", "2", says="swapped")
-    moss_good("eltern aus", "eltern", "aus", "2", says="disabled")
-    moss_good("claude-schluessel", "claude-schluessel", typed=f"{CLAUDE}\n")
+    moss_good("add parent", "add", "parent", typed=f"{MIKA}\n", says="member 1")
+    moss_good("add parent, the second", "add", "parent", typed=f"{JONAS}\n", says="member 2")
+    moss_good("move parent", "move", "parent", "1", "2", says="swapped")
+    moss_good("move parent, back", "move", "parent", "1", "2", says="swapped")
+    moss_good("remove parent", "remove", "parent", "2", says="disabled")
+    moss_good("set claude-key", "set", "claude-key", typed=f"{CLAUDE}\n")
     brought = keys / "brought.json"
     brought.write_text('{"installed": {"client_id": "x", "client_secret": "google-kunstwort"}}')
     release = keys / "release.json"
     release.write_text("{}")
-    moss_good("claude-freigabe", "claude-freigabe", str(release))
-    moss_good("google-datei", "google-datei", str(brought))
+    moss_good("set claude-release", "set", "claude-release", str(release))
+    moss_good("set google-client", "set", "google-client", str(brought))
     for path in ("chat/.config/moss/claude.env", "kalender/.config/moss/google-client.json"):
         info = (DATA / path).stat()
         check(
             f"{path} is private", (info.st_mode & 0o777, info.st_uid) == (0o600, DATA.joinpath("daten").stat().st_uid)
         )
-    moss_good("kalender lesen", "kalender", "lesen", says="Noch ist kein Kalender erlaubt.")
-    done = moss("kalender", "zeigen")
-    check("kalender zeigen", "nicht bei Google angemeldet" in done.stderr, done.stderr)
+    moss_good("calendar read", "calendar", "read", says="Noch ist kein Kalender erlaubt.")
+    done = moss("calendar", "show")
+    check("calendar show", "nicht bei Google angemeldet" in done.stderr, done.stderr)
 
 
 # An empty `BindPaths=` takes the lines with `BindReadOnlyPaths` along: without this one no program is there any more.
@@ -391,19 +391,19 @@ def backup(keys: Path) -> str:
     (keys / "public.asc").write_text(gpg("--armor", "--export", "moss-backup"))
     private = gpg("--armor", "--export-secret-keys", "moss-backup")
     SECRETS.add(private.splitlines()[5])
-    moss_good("sicherung-schluessel", "sicherung-schluessel", str(keys / "public.asc"))
+    moss_good("set backup-key", "set", "backup-key", str(keys / "public.asc"))
     # The null control first: a backup leaves the side files of SQLite there, and with them the next one could read.
     read_only = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths=/var/lib/moss-ausgang\nBindReadOnlyPaths={DATA}/daten\n"
-    with changed("moss-sicherung.service", read_only):
-        done = run("systemctl", "start", "moss-sicherung")
-        said = journal("moss-sicherung")
+    with changed("moss-backup.service", read_only):
+        done = run("systemctl", "start", "moss-backup")
+        said = journal("moss-backup")
         is_reason = done.returncode != 0 and "Die Datenbank ist nicht in Ordnung" in said
         check("null: with `daten` read-only it fails", is_reason, f"{os.listdir(DATA / 'daten')}\n{said}")
-    run("systemctl", "reset-failed", "moss-sicherung")
-    done = run("systemctl", "start", "moss-sicherung")
-    check("a backup while moss stands still", done.returncode == 0, journal("moss-sicherung"))
+    run("systemctl", "reset-failed", "moss-backup")
+    done = run("systemctl", "start", "moss-backup")
+    check("a backup while moss stands still", done.returncode == 0, journal("moss-backup"))
     time.sleep(1)  # each backup has its second as a name
-    moss_good("sichern", "sichern", says="Gesichert")
+    moss_good("backup", "backup", says="Gesichert")
     return private
 
 
@@ -417,7 +417,7 @@ def fetch() -> None:
     key = home / ".ssh/moss-abholen"
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
     run("systemctl", "start", "ssh.service")
-    moss_good("abholen-schluessel", "abholen-schluessel", f"{key}.pub", says="Abgelegt")
+    moss_good("set fetch-key", "set", "fetch-key", f"{key}.pub", says="Abgelegt")
 
     def ssh(*words: str) -> subprocess.CompletedProcess[str]:
         known = ("-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={home}/.ssh/known_hosts")
@@ -461,14 +461,14 @@ def fetch() -> None:
     check(
         "the timer's backup can be handed over", modes["moss-ausgang"] == "0o2750" and "0o640" in modes.values(), modes
     )
-    shutil.copy(HERE / "deploy/mac/holen.sh", own / "holen.sh")
+    shutil.copy(HERE / "deploy/mac/fetch.sh", own / "fetch.sh")
     (own / "pi").write_text("127.0.0.1\n")
-    mac = ("env", "-i", f"HOME={home}", "/bin/sh", own / "holen.sh")
+    mac = ("env", "-i", f"HOME={home}", "/bin/sh", own / "fetch.sh")
     done = run(*mac)
     there = {path.name: path.read_bytes() for path in (icloud / "moss-sicherung").glob("*")}
     is_same = bool(there) and all((outbox / name).read_bytes() == data for name, data in there.items())
     check("the Mac has fetched it", done.returncode == 0 and is_same, done.stdout + done.stderr)
-    check("the Pi has heard it", "am Mac angekommen: vor 0 Minuten" in moss("stand").stdout, moss("stand").stdout)
+    check("the Pi has heard it", "am Mac angekommen: vor 0 Minuten" in moss("status").stdout, moss("status").stdout)
     known = home / ".ssh/known_hosts"
     pinned = known.read_text()
     other = Path(f"{key}.pub").read_text().split()  # any other key: the Pi was set up anew, or it is not the Pi
@@ -478,12 +478,12 @@ def fetch() -> None:
         is_refused = done.returncode == 1 and "weist sich anders aus" in done.stdout and known.read_text() == text
         check("another key of the Pi: one sentence, not accepted", is_refused, done.stdout + done.stderr)
     known.write_text(pinned)
-    script = own / "holen.sh"
+    script = own / "fetch.sh"
     script.write_text(script.read_text().replace("MAX_ZEIT=1800 ", "MAX_ZEIT=4 "))
-    gives = (PI / "abholen.sh").read_text()
-    (PI / "abholen.sh").write_text("while printf x; do sleep 1; done\n")
+    gives = (PI / "serve-backups.sh").read_text()
+    (PI / "serve-backups.sh").write_text("while printf x; do sleep 1; done\n")
     done = run(*mac, seconds=30)
-    (PI / "abholen.sh").write_text(gives)
+    (PI / "serve-backups.sh").write_text(gives)
     check("a Pi that never ends is left", "viel zu langsam" in done.stdout, done.stdout + done.stderr)
     path.write_text(line.replace("ssh-ed25519 ", "ssh-ed25519 AAAA"))
     done = run(*mac)
@@ -494,13 +494,13 @@ def fetch() -> None:
     shipped = PI / "sshd-moss.conf"
     good = shipped.read_text()
     shipped.write_text(good + "    NoSuchWord yes\n")
-    done = run("sh", PI / "einrichten.d/20-abholen.sh")
+    done = run("sh", PI / "setup.d/20-fetch.sh")
     shipped.write_text(good)
     is_kept = config.read_text() == good and run("/usr/sbin/sshd", "-t").returncode == 0
     check("lines that sshd refuses: the old ones stay", done.returncode == 1 and is_kept, done.stdout + done.stderr)
     check("and sshd still answers", run(*mac).returncode == 0, journal("ssh"))
 
-    script = PI / "einrichten.d/20-abholen.sh"
+    script = PI / "setup.d/20-fetch.sh"
     shut = home / "shut"  # as the owner's home folder can be: `moss` may not enter it
     shut.mkdir(mode=0o700)
     shutil.chown(shut, "nobody")
@@ -516,26 +516,25 @@ def fetch() -> None:
 
 def start() -> None:
     moss_good("start", "start", says="moss startet")
-    check("bridge and chat are there", wait(is_up, 60), journal("moss-bruecke", "moss-chat"))
+    check("bridge and chat are there", wait(is_up, 60), journal("moss-bridge", "moss-chat"))
     check("the limit for memory", show("moss-chat", "MemoryMax") == str(512 << 20))
-    print(moss_good("stand", "stand", says="offen"))
+    print(moss_good("status", "status", says="offen"))
 
 
 def wall() -> None:
-    look = ("bash", PI / "pruefen.sh")
-    done = run(*look)
+    done = moss("check")
     print(done.stdout)
     check("the wall holds", done.returncode == 0, done.stderr)
     for line in ("TemporaryFileSystem=", "PrivatePIDs=no", "ProtectSystem=no", "ProtectHome=no"):
         with changed("moss-.service", f"[Service]\n{line}\n"):
-            red = run(*look)
+            red = moss("check")
         is_seen = red.returncode != 0 and "FEHLER" in red.stdout and "kein Blick" not in red.stdout
         check(f"null: {line} is seen", is_seen, red.stdout + red.stderr)
     for line, name in ((f"BindPaths={DATA}/kalender", "a foreign folder"), ("InaccessiblePaths=", "the backups")):
         with changed("moss-chat.service", f"[Service]\n{line}\n"):
             run("systemctl", "restart", "moss-chat")
             wait(is_up, 40)
-            red = run(*look)
+            red = moss("check")
         check(f"null: {name} in the running chat is seen", "FEHLER  chat, der laufende" in red.stdout, red.stdout)
     run("systemctl", "restart", "moss-chat")
     wait(is_up, 40)
@@ -549,52 +548,52 @@ def socket_folder() -> None:
     place.symlink_to(DATA / "kalender/.config/moss")
     old = f"[Service]\nBindPaths=\n{BREW_PLACE}BindPaths={DATA}/bruecke\nBindPaths={place}\n"
     try:
-        run("systemctl", "restart", "moss-bruecke")
-        check("the bridge runs all the same", wait(lambda: ask("version"), 20), journal("moss-bruecke"))
-        seen = inside("moss-bruecke", "ls", str(place))
+        run("systemctl", "restart", "moss-bridge")
+        check("the bridge runs all the same", wait(lambda: ask("version"), 20), journal("moss-bridge"))
+        seen = inside("moss-bridge", "ls", str(place))
         check("the bridge does not follow a link of the chat", "socket" in seen and "google" not in seen, seen)
-        with changed("moss-bruecke.service", old):
-            run("systemctl", "restart", "moss-bruecke")
-            is_there = wait(lambda: "google-client.json" in inside("moss-bruecke", "ls", str(place)), 10)
-            check("null: with the folder inside `chat` it does", is_there, journal("moss-bruecke"))
+        with changed("moss-bridge.service", old):
+            run("systemctl", "restart", "moss-bridge")
+            is_there = wait(lambda: "google-client.json" in inside("moss-bridge", "ls", str(place)), 10)
+            check("null: with the folder inside `chat` it does", is_there, journal("moss-bridge"))
     finally:
         place.unlink()
         place.with_name("was").rename(place)
         (DATA / "kalender/.config/moss/socket").unlink(missing_ok=True)
-        run("systemctl", "restart", "moss-bruecke")
+        run("systemctl", "restart", "moss-bridge")
         wait(lambda: ask("version"), 20)
 
 
 def who_am_i() -> None:
-    """`kennung` while moss runs: the chat always waits for messages and would take the word."""
+    """`find id` while moss runs: the chat always waits for messages and would take the word."""
     inbox = SIGNAL_DATA / "inbox.jsonl"
     says(STRANGER, "code-kunstwort")
     check("null: a running moss takes the word", wait(lambda: not inbox.read_text(), 60))
-    command = ["/usr/local/sbin/moss-dienst", "kennung"]
+    command = ["/usr/local/sbin/mossd", "find", "id"]
     asked = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    is_off = wait(lambda: show("moss-bruecke", "ActiveState") == "inactive", 30)
-    check("the bridge stands before the word is asked for", is_off, journal("moss-bruecke"))
+    is_off = wait(lambda: show("moss-bridge", "ActiveState") == "inactive", 30)
+    check("the bridge stands before the word is asked for", is_off, journal("moss-bridge"))
     says(STRANGER, "code-kunstwort")
     said, _ = asked.communicate("code-kunstwort\n", timeout=90)
-    check("kennung while moss runs", STRANGER in said, said)
-    check("the bridge is back after it", wait(lambda: ask("version"), 40), journal("moss-bruecke"))
+    check("find id while moss runs", STRANGER in said, said)
+    check("the bridge is back after it", wait(lambda: ask("version"), 40), journal("moss-bridge"))
 
 
 def crash() -> None:
-    old = show("moss-bruecke", "MainPID"), show("moss-chat", "MainPID")
-    run("systemctl", "kill", "--signal=KILL", "moss-bruecke", "moss-chat")
+    old = show("moss-bridge", "MainPID"), show("moss-chat", "MainPID")
+    run("systemctl", "kill", "--signal=KILL", "moss-bridge", "moss-chat")
     check("the old socket is still there", SOCKET.exists())
 
     def is_back() -> bool:
-        new = show("moss-bruecke", "MainPID"), show("moss-chat", "MainPID")
+        new = show("moss-bridge", "MainPID"), show("moss-chat", "MainPID")
         return "0" not in new and not set(new) & set(old) and is_up()
 
-    check("both are back after a hard end", wait(is_back, 100), journal("moss-bruecke", "moss-chat"))
-    with changed("moss-bruecke.service", "[Service]\nExecStartPre=\nRestartSec=1\n"):
-        run("systemctl", "kill", "--signal=KILL", "moss-bruecke")
+    check("both are back after a hard end", wait(is_back, 100), journal("moss-bridge", "moss-chat"))
+    with changed("moss-bridge.service", "[Service]\nExecStartPre=\nRestartSec=1\n"):
+        run("systemctl", "kill", "--signal=KILL", "moss-bridge")
         time.sleep(3)
         check("null: with the old socket left there it does not come up", not wait(lambda: ask("version"), 8))
-    run("systemctl", "restart", "moss-bruecke")
+    run("systemctl", "restart", "moss-bridge")
     check("and with the shipped unit it does", wait(lambda: ask("version"), 20))
     # A chat without its bridge ends and waits 30 seconds for its next start. That start comes whatever `Restart` says
     # by then, so the chat must really run before the null control.
@@ -610,36 +609,36 @@ def crash() -> None:
 def lose_account() -> None:
     """A bridge that started while the network was away: it has no account for good."""
     (SIGNAL_DATA / "no-net").touch()
-    run("systemctl", "restart", "moss-bruecke")
+    run("systemctl", "restart", "moss-bridge")
     wait(lambda: ask("version"), 20)
     (SIGNAL_DATA / "no-net").unlink()
 
 
 def account_watch() -> None:
     fast = "[Timer]\nOnCalendar=\nOnCalendar=*:*:0/10\nAccuracySec=1s\n"
-    run("systemctl", "stop", "moss-wache.timer")
-    # One look by hand after the other: with the timer the next one could already have changed what `stand` says.
+    run("systemctl", "stop", "moss-watch.timer")
+    # One look by hand after the other: with the timer the next one could already have changed what `status` says.
     lose_account()
-    run("systemctl", "start", "moss-wache")
+    run("systemctl", "start", "moss-watch")
     check(
-        "`stand` says that the watch has acted", "hat die Brücke neu gestartet" in overview("wache"), overview("wache")
+        "`status` says that the watch has acted", "hat die Brücke neu gestartet" in overview("watch"), overview("watch")
     )
     wait(lambda: ask("listAccounts"), 20)
-    run("systemctl", "start", "moss-wache")
-    check("`stand` is calm about a healthy bridge", "nichts zu tun" in overview("wache"), overview("wache"))
+    run("systemctl", "start", "moss-watch")
+    check("`status` is calm about a healthy bridge", "nichts zu tun" in overview("watch"), overview("watch"))
     lose_account()
     time.sleep(12)
     check("null: without the watch the account stays away", ask("listAccounts") == [])
-    with changed("moss-wache.timer", fast):
-        run("systemctl", "start", "moss-wache.timer")
-        check("with it the account is back", wait(lambda: ask("listAccounts"), 40), journal("moss-wache"))
-        pid = show("moss-bruecke", "MainPID")
+    with changed("moss-watch.timer", fast):
+        run("systemctl", "start", "moss-watch.timer")
+        check("with it the account is back", wait(lambda: ask("listAccounts"), 40), journal("moss-watch"))
+        pid = show("moss-bridge", "MainPID")
         time.sleep(22)
-        check("a bridge with an account is left alone", show("moss-bruecke", "MainPID") == pid)
-        with changed("moss-wache.service", "[Service]\nExecCondition=\nExecCondition=/usr/bin/true\n"):
-            check("null: a watch that always acts", wait(lambda: show("moss-bruecke", "MainPID") != pid, 30))
-        run("systemctl", "stop", "moss-wache.timer")
-    run("systemctl", "restart", "moss-wache.timer")
+        check("a bridge with an account is left alone", show("moss-bridge", "MainPID") == pid)
+        with changed("moss-watch.service", "[Service]\nExecCondition=\nExecCondition=/usr/bin/true\n"):
+            check("null: a watch that always acts", wait(lambda: show("moss-bridge", "MainPID") != pid, 30))
+        run("systemctl", "stop", "moss-watch.timer")
+    run("systemctl", "restart", "moss-watch.timer")
     wait(lambda: ask("version"), 40)
 
 
@@ -647,15 +646,15 @@ def safety_number() -> None:
     path = SIGNAL_DATA / "identities.json"
     path.write_text(json.dumps({STRANGER: ["UNTRUSTED", "9" * 60], MIKA: ["UNTRUSTED", DIGITS]}))
     shutil.chown(path, "moss", "moss")
-    done = moss("sicherheitsnummer", typed=f"ja\n\n{DIGITS.replace('7', '8', 1)}\n")
-    is_off = show("moss-bruecke", "ActiveState") == "inactive"
+    done = moss("verify", "parent", typed=f"ja\n\n{DIGITS.replace('7', '8', 1)}\n")
+    is_off = show("moss-bridge", "ActiveState") == "inactive"
     is_open = path.read_text().count("UNTRUSTED") == 2
     check("one wrong digit: nothing accepted, bridge off", done.returncode == 1 and is_off and is_open, done.stderr)
     moss_good("start again", "start")
-    check("`start` brings the bridge back", wait(lambda: ask("version"), 40), journal("moss-bruecke"))
-    moss_good("sicherheitsnummer", "sicherheitsnummer", typed=f"ja\n\n{DIGITS}\n", says=f"Angenommen: {MIKA}")
+    check("`start` brings the bridge back", wait(lambda: ask("version"), 40), journal("moss-bridge"))
+    moss_good("verify parent", "verify", "parent", typed=f"ja\n\n{DIGITS}\n", says=f"Angenommen: {MIKA}")
     check("the stranger before the parent stays shut out", json.loads(path.read_text())[STRANGER][0] == "UNTRUSTED")
-    check("the bridge runs again by itself", wait(lambda: ask("version"), 40), journal("moss-bruecke"))
+    check("the bridge runs again by itself", wait(lambda: ask("version"), 40), journal("moss-bridge"))
 
 
 # Looks for the folder of `gpg` with the private key wherever another process could have it, for ten seconds.
@@ -669,46 +668,46 @@ done"""
 
 
 def seen_during(program: Path, private: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-    """`zurueckholen` while a step in the place of each other service looks for the key."""
+    """`restore` while a step in the place of each other service looks for the key."""
     found: dict[str, str] = {}
 
     def look(service: str) -> None:
         done = step(service, LOOK)
         found[service] = done.stdout.strip() if done.returncode == 0 else f"no look: {done.stderr}"
 
-    looking = [threading.Thread(target=look, args=(name,)) for name in ("bruecke", "chat", "kalender", "wache")]
+    looking = [threading.Thread(target=look, args=(name,)) for name in ("bridge", "chat", "calendar", "watch")]
     for one in looking:
         one.start()
     time.sleep(2)
-    done = run(program, "zurueckholen", typed=private + "\n")
+    done = run(program, "restore", typed=private + "\n")
     for one in looking:
         one.join()
     return done, found
 
 
 def restore(private: str) -> None:
-    source = (PI / "moss-dienst").read_text()
+    source = (PI / "mossd").read_text()
     for new, old in (
         (
-            "| als sicherung -- \\\n",
-            "| als sicherung -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n",
+            "| als backup -- \\\n",
+            "| als backup -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n",
         ),
         ('GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1\n', "GNUPGHOME=$RUNTIME_DIRECTORY\n"),
     ):
         assert source.count(new) == 1, new
         source = source.replace(new, old)
-    before = Path("/opt/moss/moss-dienst-alt")
+    before = Path("/opt/moss/mossd-alt")
     before.write_text(source)
     before.chmod(0o755)
     done, found = seen_during(before, private)
     is_seen = all(path.startswith("/run/moss-alt/") for path in found.values())
     check("null: with the key in /run every service finds it", done.returncode == 0 and is_seen, (found, done.stderr))
     (DATA / "daten/zurueckgeholt.db").unlink(missing_ok=True)
-    done, found = seen_during(Path("/usr/local/sbin/moss-dienst"), private)
+    done, found = seen_during(Path("/usr/local/sbin/mossd"), private)
     good = done.returncode == 0 and "2 Mitglieder" in done.stdout
-    check("zurueckholen", good, f"{done.returncode}\n{done.stdout}\n{done.stderr}")
+    check("restore", good, f"{done.returncode}\n{done.stdout}\n{done.stderr}")
     check("no other service finds the private key meanwhile", set(found.values()) == {""}, found)
-    moss_good("tauschen", "tauschen", typed="ja\n", says="Getauscht")
+    moss_good("swap", "swap", typed="ja\n", says="Getauscht")
     check("moss runs again after the swap", wait(is_up, 60), journal("moss-chat"))
 
 
@@ -717,21 +716,21 @@ def pasted_key() -> None:
 
     def at_shell(program: str | Path, how: str) -> tuple[str, str]:
         home = Path(tempfile.mkdtemp(prefix="shell-", dir="/tmp"))
-        return paste(home, f"sudo {program} zurueckholen", PASTES[how][1])
+        return paste(home, f"sudo {program} restore", PASTES[how][1])
 
     for how in ("Ctrl-C", "pasted twice", "a lost window"):
-        screen, history = at_shell("/usr/local/sbin/moss-dienst", how)
-        is_clean = "zurueckholen" in history and "kunstwort0" not in screen + history
+        screen, history = at_shell("/usr/local/sbin/mossd", how)
+        is_clean = "restore" in history and "kunstwort0" not in screen + history
         check(f"{how}: nothing of the key reaches the shell", is_clean, (screen, history))
         found = out("sh", "-c", f"grep -rlsI kunstwort00kunstwort00 /tmp /var/tmp /dev/shm /root {DATA}")
         check(f"{how}: nor any file", not found, found)
-        is_over = wait(lambda: not out("pgrep", "-f", "moss-dienst zurueckholen"), 15)
+        is_over = wait(lambda: not out("pgrep", "-f", "mossd restore"), 15)
         check(f"{how}: the command has ended", is_over, out("ps", "-ef"))
     check("nor the log", "kunstwort00kunstwort00" not in run("journalctl", "-o", "cat").stdout)
     check("nothing was brought back", not (DATA / "daten/zurueckgeholt.db").exists())
-    source = (PI / "moss-dienst").read_text()
+    source = (PI / "mossd").read_text()
     assert source.count(THROWN_AWAY) == 1
-    without = Path("/opt/moss/moss-dienst-ohne")
+    without = Path("/opt/moss/mossd-ohne")
     without.write_text(source.replace(THROWN_AWAY, ""))
     without.chmod(0o755)
     screen, history = at_shell(without, "Ctrl-C")
@@ -740,7 +739,7 @@ def pasted_key() -> None:
 
 def hanging_calendar() -> None:
     """A run that hangs while it reads. The time is short here; that the shipped one is 10 minutes, systemd says."""
-    unit, db = "moss-kalender", DATA / "daten/moss.db"
+    unit, db = "moss-calendar", DATA / "daten/moss.db"
     check(
         "a run of the calendar has a limit", show(unit, "TimeoutStartUSec") == "10min", show(unit, "TimeoutStartUSec")
     )
@@ -763,7 +762,7 @@ def hanging_calendar() -> None:
         return " ".join(as_moss(f"{code}\n    print(row[0])", db).split())
 
     give("Waldtag")
-    done = step("kalender", f"echo ja | {command} --allow 1 --for both && {command} --read")
+    done = step("calendar", f"echo ja | {command} --allow 1 --for both && {command} --read")
     check("the calendar is read once", done.returncode == 0 and stored() == "Waldtag", (done, stored()))
     os.mkfifo(answer.with_name("fifo"), 0o644)
     answer.with_name("fifo").replace(answer)
@@ -778,12 +777,12 @@ def hanging_calendar() -> None:
         run("systemctl", "restart", f"{unit}.timer")
         is_failed = wait(lambda: show(unit, "Result") == "timeout" and show(unit, "ActiveState") == "failed", 25)
         check("a run that hangs ends by itself and counts as failed", is_failed, journal(unit))
-        check("`stand` says so", "FEHLER (timeout)" in overview("kalender"), overview("kalender"))
+        check("`status` says so", "FEHLER (timeout)" in overview("calendar"), overview("calendar"))
         check("what was read before is still there, whole", stored() == "Waldtag", stored())
         give("Kino", "Zoo")
         check("the next time reads it again, by itself", wait(lambda: stored() == "Kino Zoo", 20), journal(unit))
         run("systemctl", "stop", f"{unit}.timer", unit)
-    done = step("kalender", f"{command} --forget 1")
+    done = step("calendar", f"{command} --forget 1")
     check("the calendar of this row is gone again", done.returncode == 0, done.stderr)
     run("systemctl", "reset-failed", unit)
     run("systemctl", "restart", f"{unit}.timer")
@@ -797,36 +796,36 @@ def stop() -> None:
     hangs = (
         f"[Service]\nExecStart=\nExecStart={python} -m moss.calendar --db {DATA}/daten/moss.db --file {fifo} --show\n"
     )
-    timers = ("moss-kalender.timer", "moss-sicherung.timer", "moss-wache.timer")
+    timers = ("moss-calendar.timer", "moss-backup.timer", "moss-watch.timer")
     for more, name in (("", "a hanging run of the calendar stops at once"), ("KillSignal=SIGTERM\n", "null: SIGTERM")):
-        with changed("moss-kalender.service", hangs + more):
-            run("systemctl", "reset-failed", "moss-kalender")
-            run("systemctl", "start", "--no-block", "moss-kalender")
-            wait(lambda: show("moss-kalender", "ActiveState") == "activating", 10)
+        with changed("moss-calendar.service", hangs + more):
+            run("systemctl", "reset-failed", "moss-calendar")
+            run("systemctl", "start", "--no-block", "moss-calendar")
+            wait(lambda: show("moss-calendar", "ActiveState") == "activating", 10)
             time.sleep(2)
-            run("systemctl", "stop", "moss-kalender")
-            result = show("moss-kalender", "Result")
-        check(f"{name} ({result})", (result == "success") != bool(more), journal("moss-kalender"))
-    run("systemctl", "reset-failed", "moss-kalender")
+            run("systemctl", "stop", "moss-calendar")
+            result = show("moss-calendar", "Result")
+        check(f"{name} ({result})", (result == "success") != bool(more), journal("moss-calendar"))
+    run("systemctl", "reset-failed", "moss-calendar")
 
-    with changed("moss-kalender.service", hangs):
-        run("systemctl", "start", "--no-block", "moss-kalender")
+    with changed("moss-calendar.service", hangs):
+        run("systemctl", "start", "--no-block", "moss-calendar")
         time.sleep(2)
         at = time.monotonic()
-        moss_good("stopp", "stopp", says="moss steht.")
+        moss_good("stop", "stop", says="moss steht.")
         took = time.monotonic() - at
-        check(f"stopp ends in time ({took:.0f} s)", took < 100)
+        check(f"stop ends in time ({took:.0f} s)", took < 100)
     # The worst case: neither hears the stop. As the first process of its PID space `sleep` ignores both signals.
     deaf = "[Service]\nExecStart=\nExecStart=/usr/bin/sleep 1000\n"
-    with changed("moss-bruecke.service", deaf), changed("moss-chat.service", deaf):
-        run("systemctl", "start", "moss-bruecke", "moss-chat")
+    with changed("moss-bridge.service", deaf), changed("moss-chat.service", deaf):
+        run("systemctl", "start", "moss-bridge", "moss-chat")
         time.sleep(1)
         at = time.monotonic()
-        moss_good("stopp, bridge and chat take their time", "stopp", says="moss steht.")
+        moss_good("stop, bridge and chat take their time", "stop", says="moss steht.")
         took = time.monotonic() - at
-        check(f"stopp ends within 100 seconds all the same ({took:.1f} s)", 90 < took < 100)
-    run("systemctl", "reset-failed", "moss-bruecke", "moss-chat")
-    units = ("moss-bruecke", "moss-chat", "moss-kalender", *timers)
+        check(f"stop ends within 100 seconds all the same ({took:.1f} s)", 90 < took < 100)
+    run("systemctl", "reset-failed", "moss-bridge", "moss-chat")
+    units = ("moss-bridge", "moss-chat", "moss-calendar", *timers)
     states = {unit: show(unit, "ActiveState") for unit in units}
     check("everything stands still, the timers too", set(states.values()) <= {"inactive", "failed"}, states)
     for unit in timers[:2]:
@@ -843,7 +842,7 @@ def stop() -> None:
         check(label, state == ("inactive" if unit == timers[0] else "active"), state)
     shutil.copy(PI / "units" / timers[1], SYSTEMD / timers[1])
     run("systemctl", "daemon-reload")
-    moss("stopp")
+    moss("stop")
 
 
 def by_hand(*command: str | Path) -> None:
@@ -862,7 +861,7 @@ def damaged_area() -> None:
         looked = run("fsck.ext4", "-p", device)
         check("null: without `-f` the check misses it", looked.returncode == 0, (zapped, looked))
         by_hand("cryptsetup", "close", "moss")
-        done = moss("oeffnen", typed=f"{PASSWORD}\n")
+        done = moss("unlock", typed=f"{PASSWORD}\n")
         is_said = (
             done.returncode == 1 and "ist beschädigt (Code 4)" in done.stderr and len(done.stderr.splitlines()) == 1
         )
@@ -937,10 +936,10 @@ def power_cut() -> None:
     if not is_shut:
         return
     done = moss("start")
-    check("start refuses", done.returncode == 1 and "oeffnen" in done.stderr, done.stderr)
+    check("start refuses", done.returncode == 1 and "mossd unlock" in done.stderr, done.stderr)
     done = run("systemctl", "start", "moss-chat")
     check("so does the service itself", done.returncode != 0 and show("moss-chat", "AssertResult") == "no", done.stderr)
-    done = moss("oeffnen", typed="falsch\n")
+    done = moss("unlock", typed="falsch\n")
     sentence = "Das Passwort stimmt nicht. Nichts wurde gestartet."
     check("a wrong password", done.returncode == 1 and sentence in done.stderr, done.stderr)
     check(
@@ -955,7 +954,7 @@ def power_cut() -> None:
     by_hand("cryptsetup", "close", "moss")
     behind = str(int(time.time()) - 30 * 86400)  # after a power cut the clock can be behind
     os.environ["E2FSCK_TIME"] = behind
-    moss_good("oeffnen", "oeffnen", typed=f"{PASSWORD}\n", says="moss startet")
+    moss_good("unlock", "unlock", typed=f"{PASSWORD}\n", says="moss startet")
     del os.environ["E2FSCK_TIME"]
     say(f"not promised: {seen(unflushed)}")
     is_there = last.exists() and last.read_text() == LAST
@@ -966,7 +965,7 @@ def power_cut() -> None:
     check("what was written last is there", is_there, detail)
     for path in (last, unflushed, cut):
         path.unlink(missing_ok=True)
-    check("everything is back", wait(is_up, 60), journal("moss-bruecke", "moss-chat"))
+    check("everything is back", wait(is_up, 60), journal("moss-bridge", "moss-chat"))
 
 
 def sign_of_life() -> None:
@@ -974,7 +973,7 @@ def sign_of_life() -> None:
     old = path.read_text() if path.exists() else "0"
     is_new = wait(lambda: path.exists() and int(path.read_text()) > int(old), 240)
     check("moss gives a sign of life", is_new, journal("moss-chat"))
-    check("`stand` shows it", bool(re.search("letztes Zeichen: +vor [0-3] Minuten", moss("stand").stdout)))
+    check("`status` shows it", bool(re.search("letztes Zeichen: +vor [0-3] Minuten", moss("status").stdout)))
 
 
 # Versions of moss on a `main` beside it: no network, and short waits, so that a sign of life takes seconds. A change is
@@ -983,7 +982,7 @@ QUICK = (
     ("src/moss/alive.py", "SETTLED_SECONDS: Final = 120", "SETTLED_SECONDS: Final = 3"),
     ("src/moss/scheduler.py", "TICK_SECONDS: Final = 30", "TICK_SECONDS: Final = 2"),
     ("src/moss/channels/signal.py", "RECEIVE_SECONDS: Final = 60", "RECEIVE_SECONDS: Final = 3"),
-    ("deploy/pi/wechsel.sh", "GEDULD=300", "GEDULD=30"),
+    ("deploy/pi/switch.sh", "GEDULD=300", "GEDULD=30"),
 )
 LATER = ("src/moss/store.py", "\n)\n\n\nHARDENING", '\n    ("CREATE TABLE later (x TEXT) STRICT",),\n)\n\n\nHARDENING')
 RELEASE = DATA / "chat/.config/moss/claude-release.json"
@@ -1026,22 +1025,22 @@ def first_parent(db: Path) -> str:
 def update_asks_first() -> None:
     new = publish("Kürzer warten", *QUICK, ("src/moss/parse.py", "", "\n# another rule\n"))
     old, pid = version(), show("moss-chat", "MainPID")
-    command = ["/usr/local/sbin/moss-dienst", "update"]
+    command = ["/usr/local/sbin/mossd", "update"]
     shown = Path(tempfile.mkdtemp(prefix="pi-")) / "shown"
     with shown.open("w") as screen:
         first = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=screen, text=True)
     wait(lambda: "Kürzer warten" in shown.read_text(), 20)
-    for word in ("update", "zurueck", "monat"):
+    for word in ("update", "rollback", "monthly"):
         done = moss(word, typed="nein\n")
         is_refused = done.returncode == 1 and "In einem anderen Fenster" in done.stderr
         check(f"{word} beside an open update is refused", is_refused, done)
-    mode = Path("/run/moss-dienst.lock").stat().st_mode & 0o777
+    mode = Path("/run/mossd.lock").stat().st_mode & 0o777
     check("moss itself cannot take the lock", mode == 0o600, oct(mode))
     first.communicate("nein\n", timeout=60)
     said = shown.read_text()
     is_said = "Danach hilft Claude beim Verstehen erst wieder" in said and "Kürzer warten" in said
     check("the update shows what is new and what no longer counts", first.returncode == 1 and is_said, (said, new))
-    done = moss("monat", typed="nein\n")
+    done = moss("monthly", typed="nein\n")
     check("null: with that window gone nothing is refused", "Nichts geändert, moss läuft weiter" in done.stderr, done)
     is_same = (version(), show("moss-chat", "MainPID")) == (old, pid)
     check("and a no leaves moss running as it was", is_same)
@@ -1064,7 +1063,7 @@ def update_after_a_kill_and_back() -> None:
 
     brought = DATA / "kalender/release.json"
     brought.write_text(json.dumps(valid_artifact(src_sha256(Path("/opt/moss", version(), "src/moss")))))
-    moss_good("a release for this version", "claude-freigabe", str(brought))
+    moss_good("a release for this version", "set", "claude-release", str(brought))
     old, new = version(), publish("Nur ein Text", ("README.md", "", "\nneu\n"))
     db = DATA / "daten/moss.db"
     check("moss runs, so an entry stays in the `-wal`", wait(is_up, 40))
@@ -1079,8 +1078,8 @@ def update_after_a_kill_and_back() -> None:
     copy = DATA / f"daten/moss.db.vor-{new}"
     check("the last entry is in the copy", first_parent(copy) == STRANGER, first_parent(copy))
     check("null: in the file without its `-wal` it is not", first_parent(alone) != STRANGER, first_parent(alone))
-    moss_good("an entry after the update", "eltern", "umziehen", "1", typed=f"{LATE}\n", says="moved")
-    moss_good("zurueck", "zurueck", typed="ja\n", says="Fertig")
+    moss_good("an entry after the update", "move", "parent", "1", typed=f"{LATE}\n", says="moved")
+    moss_good("rollback", "rollback", typed="ja\n", says="Fertig")
     check("the old version runs", version() == old and wait(is_up, 20), journal("moss-chat"))
     check("the entry after the update is still there", first_parent(db) == LATE, first_parent(db))
     check("null: with the copy it would be gone", first_parent(copy) == STRANGER)
@@ -1092,16 +1091,16 @@ def new_schema_and_back() -> None:
     db = DATA / "daten/moss.db"
     before = first_parent(db)
     moss_good("update, new schema", "update", typed="ja\n", says="Fertig")
-    moss_good("an entry after it", "eltern", "umziehen", "1", typed=f"{STRANGER}\n", says="moved")
+    moss_good("an entry after it", "move", "parent", "1", typed=f"{STRANGER}\n", says="moved")
     wait(is_up, 40)
     pid = show("moss-chat", "MainPID")
-    done = moss("zurueck", typed="nein\n")
+    done = moss("rollback", typed="nein\n")
     day = time.strftime("%d.%m.%Y")
     is_said = done.returncode == 1 and f"Sie ist vom {day}" in done.stdout and "ALLES SEITDEM FEHLT DANN" in done.stdout
     check("the way back names the day of the copy", is_said, done)
     is_same = version() == new and show("moss-chat", "MainPID") == pid and first_parent(db) == STRANGER
     check("and a no changes nothing", is_same)
-    moss_good("zurueck, new schema", "zurueck", typed="ja\n", says="Fertig")
+    moss_good("rollback, new schema", "rollback", typed="ja\n", says="Fertig")
     is_back = version() == old and first_parent(db) == before
     check("version and database of before", is_back and wait(is_up, 20), journal("moss-chat"))
     aside = max((DATA / "daten").glob("moss.db.alt-*Z"))
@@ -1112,12 +1111,12 @@ def broken_version() -> None:
     old = version()
     new = publish("Kaputt", ("src/moss/alive.py", "", '\nraise SystemExit("broken")\n'))
     done = moss("update", typed="ja\n")
-    is_said = done.stderr.rstrip().endswith("Tippe: sudo moss-dienst zurueck")
+    is_said = done.stderr.rstrip().endswith("Tippe: sudo mossd rollback")
     check("a version that does not live names the way back", done.returncode == 1 and is_said, done)
     done = moss("start")
-    is_refused = done.returncode == 1 and "moss-dienst zurueck" in done.stderr
+    is_refused = done.returncode == 1 and "mossd rollback" in done.stderr
     check("until then `start` refuses", version() == new and MARKER.exists() and is_refused, done)
-    moss_good("zurueck from a broken version", "zurueck", typed="ja\n", says="Fertig")
+    moss_good("rollback from a broken version", "rollback", typed="ja\n", says="Fertig")
     check("the old version lives again", version() == old and not MARKER.exists() and wait(is_up, 20))
 
 
@@ -1140,7 +1139,7 @@ def once_a_month() -> None:
     log.parent.mkdir()
     for path in (log.parent, brew.parent, brew.parent.parent / "Cellar/signal-cli"):
         shutil.chown(path, owner)  # on the runner another user may have installed it
-    for name in ("apt-get", "dpkg"):  # before the real ones in the PATH of `moss-dienst`
+    for name in ("apt-get", "dpkg"):  # before the real ones in the PATH of `mossd`
         Path("/usr/sbin", name).write_text("#!/bin/sh\nexit 0\n")
         Path("/usr/sbin", name).chmod(0o755)
     bridge = Path("/opt/moss/signal-cli")
@@ -1154,16 +1153,16 @@ def once_a_month() -> None:
         brew.write_text(BREW.replace("VERSION", number))
         brew.chmod(0o755)
         log.unlink(missing_ok=True)
-        done = moss("monat", typed="ja\nnein\n")
+        done = moss("monthly", typed="ja\nnein\n")
         said = log.read_text().splitlines()
         if number == "98":
             is_back = done.returncode == 1 and "läuft wieder die alte" in done.stderr and os.readlink(bridge) == first
             check("a new bridge that does not answer makes room for the old one", is_back, (done, said))
-            check("and the old one runs", wait(is_up, 40), journal("moss-bruecke", "moss-chat"))
+            check("and the old one runs", wait(is_up, 40), journal("moss-bridge", "moss-chat"))
             check("nothing is cleaned up before the check", not any("cleanup" in line for line in said), said)
             check("the month does not count", not Path("/etc/moss/monat").exists())
     is_new = done.returncode == 0 and "/Cellar/signal-cli/99/" in os.readlink(bridge)
-    check("a new bridge that answers stays", is_new and wait(is_up, 20), (done, journal("moss-bruecke")))
+    check("a new bridge that answers stays", is_new and wait(is_up, 20), (done, journal("moss-bridge")))
     check("then the old one is cleaned up", "cleanup signal-cli python@3.14" in said, said)
     check("and the month counts", Path("/etc/moss/monat").exists())
     check("Homebrew runs as its owner", owner != "root" and owner in said and "root" not in said, said)
@@ -1192,7 +1191,7 @@ def main() -> int:
     attempt(set_up)
     attempt(system)
     attempt(clock)
-    if os.path.ismount(DATA) and (PI / "moss-dienst").exists():
+    if os.path.ismount(DATA) and (PI / "mossd").exists():
         services()
     else:
         skipped.append("every row that needs the program and the open area")

@@ -1,5 +1,5 @@
 """A real terminal with a shell in it that writes a history, as after `ssh`: for what a paste leaves behind.
-Runs on the Mac (`test_pi_dienst.py`) and in the CI job `pi` (`pi_system.py`)."""
+Runs on the Mac (`test_pi_mossd.py`) and in the CI job `pi` (`pi_system.py`)."""
 
 import contextlib
 import os
@@ -30,7 +30,7 @@ PASTES = {  # what stands before the command, and what comes when it asks
     # Good without the throwing away too: it shows that the command ends.
     "a lost window": ("", [KEY[:HALF], 0.3, REST[0], GONE]),
 }
-THROWN_AWAY = "        verwirf\n"  # the line of `moss-dienst` that the null control of the job `pi` takes out
+THROWN_AWAY = "        verwirf\n"  # the line of `mossd` that the null control of the job `pi` takes out
 
 
 class Shell:

@@ -1,0 +1,6 @@
+[Unit]
+Description=moss: watch over the Signal account
+PartOf=moss.target
+
+[Timer]
+OnCalendar=*:0/15

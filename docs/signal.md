@@ -1,11 +1,14 @@
 # Signal: the echo and the chat (operator)
 
-**Read, not tried.** Nobody has run these steps yet. The `signal-cli` commands come from its source and man page, release
-0.14.11; Homebrew on the Pi comes from its formula and its web page. moss itself was tested only against a small
-counterpart on a Mac, never against Signal and never on a Pi. So every step below is read only, "Move to the other
-device" too. Tried with stand-ins, without Signal: the blocks with input in steps 3, 4 and 5, the start of moss in step 6,
-and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and restored connection (9); in step 8 the blocks, and the
-six trials as tests with a clock of their own. Tried on a Mac with an empty folder: the Time Machine commands in step 3.
+**On the Pi set up with `docs/pi.md`** you need only step 1 here for the set-up; the rest is done there with `mossd`.
+That way has worked once with the real Signal (29 December 2026, `signal-cli` on a Pi 5, an account without a number):
+taking over the account, the user name, finding the identifier, both parents, and an answer to `Hilfe`.
+
+**The blocks below are read, not tried** in this form. The `signal-cli` commands come from its source and man page,
+release 0.14.11. "Move to the other device" is read only, too. Tried with stand-ins, without Signal: the blocks with
+input in steps 3, 4 and 5, the start of moss in step 6, and in step 7 the numbers 1, 3, 4, 5, 6, 7 and a lost and
+restored connection (9); in step 8 the blocks, and the six trials as tests with a clock of their own. Tried on a Mac
+with an empty folder: the Time Machine commands in step 3.
 
 What you get: first the echo (steps 1 to 7), you write to moss from your phone and your own text comes back, no
 reminders, no Claude. Then the real chat (step 8). Do the echo first: it shows that the identifier is yours, before
@@ -29,9 +32,26 @@ Use invented texts for every trial.
 
 ## 1. The account (once, on an Android phone)
 
-This step is from press reports, not from Signal. In the Signal beta (8.28 or newer) choose "Register without number",
-pay the fee, and save Account ID and Recovery Key in your password manager. Then set a neutral user name without your
-family name: without one, nobody can write to the account first.
+It works only with the Signal app from the **Play Store on an Android device**, not with Signal Desktop, and the fee is
+paid through Google Play. The normal app is enough, no beta (read in the source of 8.39.5). Take a device on which
+nobody uses Signal with an account of their own.
+
+On the screen that asks for the phone number choose "Register without number", pay, and save Account ID and Recovery Key
+in your password manager. **Do not turn on two-factor login (TOTP):** moss cannot type in that code when it takes the
+account over in step 3.
+
+Then the account needs a neutral user name without your family name: without one, nobody can write to it first. If the
+app does not let you set one, go on without it. It is set after step 3:
+
+- on the Pi with `sudo mossd set username NAME` (`docs/pi.md`, step 5),
+- with the blocks here, while the bridge does not run:
+
+  ```sh
+  signal-cli --scrub-log updateAccount --username NAME
+  signal-cli --scrub-log updateProfile --given-name moss
+  ```
+
+It prints `Your new username:` with a dot and a number at the end. The number belongs to the name.
 
 ## 2. Install
 
@@ -59,9 +79,9 @@ brew pin signal-cli
 signal-cli --version
 ```
 
-The last line must print `signal-cli 0.14.11` or newer. If it prints an error on the Pi, stop here and keep the
-message together with the output of `getconf PAGESIZE`: the Pi 5 uses larger memory pages than most computers, and
-whether this program runs with them is not known.
+The last line must print `signal-cli 0.14.11` or newer. It has run on one Pi 5. If it prints an error on yours, stop
+here and keep the message together with the output of `getconf PAGESIZE`: the Pi 5 uses larger memory pages than most
+computers.
 
 moss, if it is not on this device yet:
 
@@ -109,8 +129,14 @@ not in the history of the shell. The block checks the form of both and sends not
 )
 ```
 
-Good is a line with `"result"`: go on with step 4. Do not paste any output of this step or step 4 anywhere, it can hold
-the Account ID.
+Good is a line with `"result"`, also when `Fatal error: java.lang.InterruptedException: null` stands beside it: that one
+is harmless, the account worked all the same. An account without a user name gets it now (step 1). Then go on with
+step 4.
+
+`INFO AccountHelper - The Signal protocol expects that incoming messages are regularly received.` comes with nearly
+every command from now on and is harmless too.
+
+Do not paste any output of this step or step 4 anywhere, it can hold the Account ID.
 
 Never use `signal-cli register --recovery-key ...`: every program on the device could read the key while it runs.
 
@@ -339,7 +365,8 @@ What to try:
 6. Set a reminder in 5 minutes, stop the bridge, wait until six minutes after the reminder was due, start the bridge and
    write `Hilfe`. The reminder comes once, with "verspätet" (only from five minutes on it says so).
 
-Not tried by anybody: all of this against Signal itself, two real phones, a whole day with briefings, and the Pi.
+Not tried yet with the real Signal: this list, and a whole day with briefings. Only `Hilfe` was, and the answer came at
+once.
 
 ### When something goes wrong
 

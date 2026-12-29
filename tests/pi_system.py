@@ -547,7 +547,7 @@ def start() -> None:
     check("bridge and chat are there", wait(is_up, 60), journal("moss-bridge", "moss-chat"))
     check("the limit for memory", show("moss-chat", "MemoryMax") == str(512 << 20))
     look = "stat -c %n /var/lib/moss-stand/backup/gut /var/lib/moss-stand/chat; touch /var/lib/moss-stand/backup/gut"
-    seen = inside("chat", "/bin/sh", "-c", f"{look} 2>/dev/null || echo closed").split()
+    seen = inside("moss-chat", "/bin/sh", "-c", f"{look} 2>/dev/null || echo closed").split()
     names = [Path(one).name for one in seen]
     check("the chat sees the times and cannot change them", names == ["gut", "chat", "closed"], seen)
     print(moss_good("status", "status", says="offen"))

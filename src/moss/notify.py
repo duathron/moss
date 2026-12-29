@@ -137,6 +137,7 @@ class Round:
         send: Send,
         end_talk: Callable[[int], None],
         thinking: Thinking,
+        copies: Callable[[int], dict[int, str] | None] = lambda now: None,
     ) -> None:
         self._conn, self._channel, self._only = conn, channel, only_address
         self._send, self._end_talk = send, end_talk
@@ -152,6 +153,7 @@ class Round:
         self._checkups_on: date | None = None
         self._pass_due = True
         self._thinking = thinking
+        self._copies = copies  # what is wrong with the backups, see `copies.Watch`
         self._lookahead: Lookahead | None = None
         self._has_sent = False  # in this round
         self._has_begun = False
@@ -519,7 +521,10 @@ class Round:
             with _caught("question after a visit"):  # it reads the list of health words, and nothing else here does
                 question = visits.question(self._conn, member, since, int(at.timestamp()))
                 is_asked = True
-            unread = briefing.calendar_text(self._conn, member, at)
+            wrong = self._copies(int(at.timestamp()))
+            known = memory.marker(self._conn, f"stale-{member}") or ""
+            news = [line for number, line in (wrong or {}).items() if str(number) not in known]
+            unread = "\n".join(filter(None, (briefing.calendar_text(self._conn, member, at), *news)))
             extra = more.daily(self._conn, member, today, last, int(at.timestamp()), is_asked=bool(question))
             text = briefing.daily_text(
                 self._conn,
@@ -544,6 +549,9 @@ class Round:
             self._mark(f"visits-{member}", today if sent and is_asked else since)
             if sent and question:
                 chat_plans.ask_about_visits(member, int(at.timestamp()), since)
+            if wrong is not None:  # told once; what is over may be told again when it comes back
+                told_of = "".join(str(number) for number in wrong if sent or str(number) in known)
+                memory.set_marker(self._conn, f"stale-{member}", told_of or "0")
             if sent:
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
                 extra.sent()

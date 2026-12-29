@@ -4796,20 +4796,17 @@ def _after_a_run(
 WHO_ARE_YOU: Final = "Eure Familie kenne ich noch nicht. Damit ich besser mitdenken kann, schreib: Fragen"
 
 
+_OPEN_OR_VALID: Final[tuple[memory.Status, ...]] = ("active", "proposed")
+
+
 def _who_are_you(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
-    """Once for each parent, below the first plan: without a parent on the list moss cannot tell who is who. Not beside
-    the first greeting, which says the same."""
-    greeted = conn.execute("SELECT greeted_at FROM member_state WHERE member_id = ?", (member_id,)).fetchone()
+    """Once for each parent, below the first plan: without a parent on the list moss cannot tell who is who."""
     knows_a_parent = any(
         isinstance(entry.content, Fact) and entry.content.role == "parent"
-        for status in ("active", "proposed")
+        for status in _OPEN_OR_VALID
         for entry in memory.entries(conn, member_id, "fact", status)
     )
-    if (
-        knows_a_parent
-        or (greeted is not None and greeted[0] == now)
-        or memory.marker(conn, f"family-{member_id}") is not None
-    ):
+    if knows_a_parent or memory.marker(conn, f"family-{member_id}") is not None:
         return None
     memory.set_marker(conn, f"family-{member_id}", _today(now).isoformat())
     return WHO_ARE_YOU

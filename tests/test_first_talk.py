@@ -279,6 +279,16 @@ def test_a_present_among_the_answers_is_left_out_and_the_other_parent_hears_noth
     assert "Kette" not in empty(f"zeig {number}", me=M2) and "Kette" not in empty("zeig", me=M2)
 
 
+def test_what_was_answered_before_is_not_asked_again(talk: Talk) -> None:
+    started(talk)
+    talk.claude.answers = [party(fragen=("Wer kommt mit?",)), party(fragen=(QUESTIONS[2], "Wer kommt mit?"))]
+    talk("a. Im Garten\nc. acht", after=1)
+    talk("a. Oma Erna", after=2)
+    said = talk("fertig", after=3)
+    [number] = talk.open()
+    assert f"Vorschlag {number}" in said and content(talk.conn, number).questions.count(QUESTIONS[2]) == 0
+
+
 # ---- D: "alle ja" ----
 
 

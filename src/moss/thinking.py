@@ -3012,7 +3012,7 @@ def _mark_last_time(conn: sqlite3.Connection, result: Result, learned: int | Non
 
 
 def _without_answered(thought: Thought, answered: Collection[str]) -> Thought:
-    """What a parent has just answered is not asked again, also if Claude puts it once more."""
+    """What a parent has answered is not asked again, also if Claude puts it once more."""
     keys = {_key_text(question) for question in answered if not question.startswith(NOT_PLANNED)}
     marked = zip(thought.plan.questions, thought.question_gifts, strict=True)
     left = [(question, gift) for question, gift in marked if _key_text(question) not in keys]
@@ -3230,7 +3230,10 @@ def refine(
         whole = running.plans
 
     if not is_silent:
-        thought = _without_answered(thought, answered)
+        earlier = keep.answers(conn, sheet.viewer)  # in a plan for both only what both read
+        thought = _without_answered(
+            thought, [*answered, *(a.question or "" for n in numbers for a in earlier.get(n, ()))]
+        )
         there = {_key_text(step.text) for one in whole for step in one.steps}
         thought = _with_lead(
             conn,

@@ -1,0 +1,8 @@
+# After the backup, and three more times: a run that finds everything there only looks.
+[Unit]
+Description=moss: encrypted backups into the Google Drive
+PartOf=moss.target
+
+[Timer]
+OnCalendar=04,10,16,22:00
+Persistent=yes

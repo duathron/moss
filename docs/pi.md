@@ -1,9 +1,9 @@
 # moss on the Raspberry Pi (operator)
 
-**Done once on a real Pi 5** (29 December 2026, invented data): steps 1 to 3, the Signal part of step 5, and the start
-in step 6. `signal-cli` ran behind the wall and moss answered `Hilfe` at once. The commands had other names then, and the
-user name was set with `signal-cli` by hand. For everything else there is no report from a Pi yet: the scripts run in CI
-on another Linux, with a stand-in for Signal. What is still open is at the end.
+**Done once on a real Pi 5** (29 December 2026, invented data): steps 1 to 4, in step 5 Signal, the login at Google and a
+test calendar, and in step 6 the start, `Hilfe`, `mossd check` (`Die Wand hält.`), a backup and the way back from it. For
+everything else there is no report from a Pi yet: the scripts run in CI on another Linux, with a stand-in for Signal.
+What is still open is at the end.
 
 What you get: moss runs by itself, starts again after a crash and backs itself up every night. Everything of the family
 lies in one encrypted file. The price: **after every power cut moss is silent until you type a password** ("After a power
@@ -251,8 +251,9 @@ sudo mossd status
    sudo mossd restore
    ```
 
-   The second one asks for the **private** key: copy the whole note and paste it. The numbers of both must be the same.
-   Paste only after it has asked. Ctrl-C ends it, also in the middle of the key: what still comes is thrown away.
+   The second one asks for the **private** key. **Copy the note only after it has asked**, then paste it here and press
+   Enter: whoever copies a command after the key has lost the key from the clipboard. The numbers of both must be the
+   same. If it says `Das war nicht der private Schlüssel`, do it again in this order. Ctrl-C ends it, also in the middle of the key: what still comes is thrown away.
    This was a test, so remove what it brought back, with the line it prints.
 4. Pull the plug once, on purpose, and do the next section. Better now than on the first evening it happens.
 5. Does moss wait for the clock? Do "After a power cut" once more with the cable to the internet pulled out of the
@@ -311,6 +312,8 @@ private to one parent.
 | moss shall have another user name | `mossd set username USERNAME` |
 | a calendar less | `mossd calendar show`, `mossd calendar forget N` |
 | moss says it cannot read the calendar | `mossd calendar read`, then the table in `docs/calendar.md`, 6; a new login is `mossd calendar login` |
+| the backups shall go into Google Drive too | `mossd drive login`: `docs/backup.md`, step 6 |
+| moss says that backups fail or do not arrive | `mossd status` shows which: the backup, the Drive or the Mac. Then the tables in `docs/backup.md`, steps 5 and 6 |
 | the database is broken, or you want an older day back | `mossd restore`, compare the numbers, `mossd swap`. Everything since that backup is missing |
 | a new version of moss, the one before it, the updates of the month | `mossd update`, `mossd rollback`, `mossd monthly`: next section |
 | read what a parent has reported as misunderstood | `mossd reports`: see below |
@@ -344,8 +347,11 @@ watch has `nichts zu tun`.
 
 The backups lie on the Pi, in `/var/lib/moss-ausgang`, encrypted, for 14 days. **As long as nothing fetches them, a
 broken card takes them along.** So let your Mac fetch them into iCloud Drive every hour: `docs/backup.md`, step 5, ten
-minutes, once. A backup you make by hand with `mossd backup` travels only after the next night. If one has to leave the
-Pi now:
+minutes, once. The Pi can also bring them into the Google Drive of the moss account by itself, without the Mac: step 6
+there. When for two days no backup has worked or none has arrived in the Drive, or when the Mac has fetched none for
+seven days, moss says so to both parents in the briefing, and again every week until it works. After each start it waits
+8 hours with that. No Mac any more: the end of step 5 there. A backup you make by hand with `mossd backup` travels only
+after the next night. If one has to leave the Pi now:
 
 ```sh
 sudo systemctl start moss-backup
@@ -483,7 +489,8 @@ A card that breaks once often does it again. Think of an SSD.
    ```
 
    Do not rename the file: moss reads the day from its name.
-4. Step 5 without `mossd set username`, `mossd find id` and `mossd add parent`, then step 6. The Signal account always
+4. Step 5 without `mossd set username`, `mossd find id` and `mossd add parent`, then step 6. If the backups went into
+   Google Drive, log in there anew too: `sudo mossd drive login`. The Signal account always
    comes with the Recovery Key, never as a copy of a folder. Your phone will say that the safety number of moss has
    changed; this one time that is expected.
 5. When all works, wipe the old one: write a new system on its card.
@@ -494,6 +501,7 @@ A card that breaks once often does it again. Think of an SSD.
 |---|---|
 | `/var/lib/moss-tresor.img` | the encrypted area; open it is `/var/lib/moss` |
 | `/var/lib/moss-ausgang` | the encrypted backups |
+| `/var/lib/moss-stand` | when a backup and an upload have worked last, nothing else |
 | `/opt/moss/aktuell` | the program; older versions lie beside it, `/opt/moss/vor-…` names the one before |
 | `/var/lib/moss/daten/moss.db.protokoll` | the voluntary protocol of the parents, if one of them has switched it on |
 | `/var/lib/moss/daten/moss.db.vor-…` | the database from before an update, for 7 days |
@@ -501,6 +509,5 @@ A card that breaks once often does it again. Think of an SSD.
 | `/etc/moss/sicherung.asc` | the public key, not secret |
 | `journalctl -u 'moss-*'` | the log, without any text of the family |
 
-Not known yet on a real Pi: how much memory `signal-cli` needs in the long run, whether `mossd check` finds the wall and
-the limits for memory in order, the way back from a backup, a power cut, `mossd update`, `mossd rollback` and
-`mossd monthly`, and everything with the real Google.
+Not known yet on a real Pi: how much memory `signal-cli` needs in the long run, a power cut, `mossd update`,
+`mossd rollback` and `mossd monthly`, and the backups in Google Drive.

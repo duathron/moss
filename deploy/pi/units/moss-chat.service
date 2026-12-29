@@ -9,9 +9,12 @@ BindPaths=/var/lib/moss/chat
 BindPaths=/var/lib/moss/leben
 BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
 InaccessiblePaths=/var/lib/moss-ausgang
+# Empty, never written: its time says since when moss runs on this device. Beside it lie the times that the backup and
+# the upload leave (src/moss/copies.py): outside the data area, so the chat needs no way to their folders.
+StateDirectory=moss-stand/chat
 MemoryMax=512M
 ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss --channel signal \
-    --db /var/lib/moss/daten/moss.db --llm claude --alive /var/lib/moss/leben/moss
+    --db /var/lib/moss/daten/moss.db --llm claude --alive /var/lib/moss/leben/moss --copies /var/lib
 Restart=always
 RestartSec=30
 KillSignal=SIGINT

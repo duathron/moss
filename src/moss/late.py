@@ -28,12 +28,12 @@ LOOK_FIRST: Final = (
     "Was du wolltest, ist vielleicht schon gemacht. Schau erst nach, bevor du es noch einmal schickst: "
     "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
-# lines of a dump that say nothing about the family: the audit, the sums of the pilot, the two times of `begin`, and the
-# mark that the file must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again,
-# as does the mark that answers to a plan may be about a present: the message gets the same question again
+# lines of a dump that say nothing about the family: the audit, the sums of the pilot, the two times of `begin`, that
+# a message was refused as a present (what it does to notes counts), the day of the last question of a briefing, and the
+# mark that the file must be cleaned (`store.SCRUB_DUE`), which stays after a question that was asked and dropped again
 _BESIDE: Final = re.compile(
     r"""\S+ \S+ "(?:audit(?:_drop)?"|pilot_count"|"""
-    r"""app_meta" VALUES\('(?:(?:last|owed|present|settling-(?:passed|head|missing|sunday))-|scrub_due'))"""
+    r"""app_meta" VALUES\('(?:(?:last|owed|present|question|settling-(?:passed|head|missing|sunday))-|scrub_due'))"""
 )
 
 

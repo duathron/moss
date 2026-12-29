@@ -1,0 +1,22 @@
+# The encrypted backups into the Google Drive of the moss account (docs/backup.md, step 6). It can read the outbox, not
+# change it, and it sees neither the database nor the login for the calendar.
+[Unit]
+Description=moss: encrypted backups into the Google Drive
+After=time-sync.target moss-backup.service
+# Without the login (mossd drive login) it does nothing, and that is no failure.
+ConditionPathExists=/var/lib/moss/drive/.config/moss/google-drive-token.json
+
+[Service]
+Type=oneshot
+Environment=HOME=/var/lib/moss/drive
+# `-`: the folder comes with the login.
+BindPaths=-/var/lib/moss/drive
+StateDirectory=moss-stand/upload
+MemoryMax=512M
+# As for the calendar. A large file on a slow line may take half an hour (drive.py).
+TimeoutStartSec=2h
+ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s -m moss.drive --upload \
+    --from /var/lib/moss-ausgang --state /var/lib/moss-stand/upload
+KillSignal=SIGINT
+SuccessExitStatus=130
+TimeoutStopSec=9

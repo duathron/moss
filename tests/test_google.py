@@ -428,7 +428,7 @@ def test_a_save_that_fails_leaves_the_old_key_and_no_copy(
 
     monkeypatch.setattr(google.os, step, full)
     with pytest.raises(google.CalendarError, match="nicht speichern"):
-        google._save("1//neu-geheim")
+        google._save(google.KEY_FILE, "1//neu-geheim")
     assert stored(world) == REFRESH
     assert sorted(p.name for p in world.folder.iterdir()) == [google.CLIENT_FILE, google.KEY_FILE]
 

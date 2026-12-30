@@ -320,7 +320,9 @@ if sys.argv[2:]:
     import conftest
 subprocess.run([sys.executable, "-c", sys.argv[1]], check=True)
 """
-HEARS = "import signal; print(signal.getsignal(2) is not signal.SIG_IGN and not signal.pthread_sigmask(signal.SIG_BLOCK, ()))"
+HEARS = """import signal
+print(signal.getsignal(signal.SIGINT) != signal.SIG_IGN and not signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+"""
 
 
 @pytest.mark.parametrize(("path", "hears"), [((), "False"), ((str(ROOT / "tests"),), "True")])

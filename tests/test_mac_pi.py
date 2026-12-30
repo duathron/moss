@@ -37,9 +37,11 @@ FILES = {
     ".config/moss/google-client.json": '{"installed": {"client_secret": "kunstwort"}}\n',
     ".ssh/moss-abholen.pub": "ssh-ed25519 AAAA muster\n",
 }
-# A run in the background starts with SIGINT ignored, its children inherit that, and `sh` cannot trap such a signal.
+# A run in the background can start with SIGINT ignored or blocked. Its children inherit both, and then no trap of `sh`
+# ever runs.
 AT_A_TERMINAL = """import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_SETMASK, ())
 os.execv(sys.argv[1], sys.argv[1:])"""
 
 

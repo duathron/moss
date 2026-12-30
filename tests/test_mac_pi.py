@@ -4,6 +4,7 @@ folder what the real ones would do on the Pi, and nothing reaches the network.""
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -36,6 +37,10 @@ FILES = {
     ".config/moss/google-client.json": '{"installed": {"client_secret": "kunstwort"}}\n',
     ".ssh/moss-abholen.pub": "ssh-ed25519 AAAA muster\n",
 }
+# A run in the background starts with SIGINT ignored, its children inherit that, and `sh` cannot trap such a signal.
+AT_A_TERMINAL = """import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])"""
 
 
 class Start(Mac):
@@ -114,7 +119,9 @@ def test_after_an_abort_nothing_is_left_on_the_pi(start):
     (start.folder / "hangs").touch()
     env = {"HOME": str(start.home), "TMPDIR": str(start.folder / "tmp")}
     process = subprocess.Popen(  # noqa: S603 - argv list
-        ["/bin/sh", str(start.script), "anna@moss.local"], env=env, start_new_session=True
+        [sys.executable, "-c", AT_A_TERMINAL, "/bin/sh", str(start.script), "anna@moss.local"],
+        env=env,
+        start_new_session=True,
     )
     end = time.monotonic() + 15
     while not (start.folder / "waits-now").exists():

@@ -92,7 +92,7 @@ class Talk:
         self.takes, self.rings = 0, False
         self.engine = Engine(DOOR, True, Health(FakeClock(0.0), print), lambda: NOW_DT)
 
-        def understand(text: str, now: datetime, engine: Any, family: Any) -> Understanding:
+        def understand(text: str, now: datetime, engine: Any, family: Any, here: Any = None) -> Understanding:
             self.asked.append(text)
             code, late = brain.by_code(text, now), now + timedelta(seconds=self.takes)
             if self.rings:

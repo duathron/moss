@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from confirm_world import M1, M2, World, put_row
 from llm_world import ScriptedClaude
+from local_world import Small
 from memory_world import person, plan, step
 from test_agenda import add, at, d
 from test_settling import Claude, Home
@@ -35,6 +36,7 @@ from moss import (
     confirm,
     keep,
     late,
+    local,
     memory,
     protocol,
     protocol_file,
@@ -135,6 +137,16 @@ def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) 
     path = desk.path
     path.rename(path.with_name("weg"))
     assert desk.say("Protokoll").endswith(protocol.IS_OFF_TEXT)  # who has it on stands only there
+
+
+def test_what_the_small_model_takes_for_health_is_left_out(on: Desk) -> None:
+    text = "Mika schreit seit Tagen jede Nacht stundenlang"
+    assert on.noted(text) != LEFT_OUT
+    small = Small()
+    small.ill = ("schreit",)
+    local.use(local.Model(small.path))
+    assert local.here().health(text) and on.noted(text) == LEFT_OUT
+    small.close()
 
 
 def test_an_entry_says_who_has_understood_and_has_placeholders(on: Desk) -> None:

@@ -54,6 +54,7 @@ from moss import (
     confirm,
     family,
     keep,
+    local,
     memory,
     pilot,
     protocol,
@@ -89,6 +90,7 @@ from moss.cli_text import (
     EXPIRED_TEXT,
     FAILED_TEXT,
     FIRST_CONTACT_TEXT,
+    FORGET_HINT,
     FORGOTTEN_TEXT,
     GATHERED_TEXT,
     HEALTH_LONG_TEXT,
@@ -104,6 +106,7 @@ from moss.cli_text import (
     NO_TIME_TEXT,
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
+    NOTHING_KNOWN_TEXT,
     NOTHING_OPEN_TEXT,
     ONLY_YOU_TEXT,
     OPEN_NOTE,
@@ -370,9 +373,21 @@ def _understood_text(
             return held, None
         # not the hint about an older question than the one that is open
         return settling.still_open(conn, member_id, now_ts, turn.was) or held, None
-    understood = brain.understand(text, now, engine, partial(_family, conn, member_id))
-    outcome = understood.outcome
-    turn.by = _BY.get(understood.reason, "code")
+    names = partial(_family, conn, member_id)
+    if engine is None and not _stays_here(turn):
+        understood = brain.understand(text, now, None, names, local.here())
+    else:
+        understood = brain.understand(text, now, engine, names)
+    if local.here().holds(text):
+        engine = None  # nothing behind this may send it either: no second look, no plan, no question that leads there
+    outcome, read = understood.outcome, None
+    if understood.is_here and isinstance(outcome, brain.Wish):
+        with confirm.undone_on_error(conn, member_id):
+            read = _read_here(conn, member_id, text, now_ts, outcome)
+        if read is None:
+            understood = replace(understood, outcome=brain.by_code(text, now), is_here=False)
+            outcome = understood.outcome
+    turn.by = "code" if understood.is_here else _BY.get(understood.reason, "code")
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
         turn.by = "code"
     if isinstance(outcome, brain.Offer) and (
@@ -393,6 +408,8 @@ def _understood_text(
         core = HELP_TEXT
     elif isinstance(outcome, brain.PauseHint):
         core = PAUSE_HINT_TEXT
+    elif read is not None:
+        core = read
     elif isinstance(outcome, brain.Wish):
         with confirm.undone_on_error(conn, member_id):
             said = None
@@ -480,6 +497,24 @@ def _understood_text(
         return chat_facts.ask_word(conn, member_id, left, is_open, now_ts, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
+
+
+def _stays_here(turn: _Turn) -> bool:
+    return turn.was.stays_here or turn.is_only_a_wish
+
+
+def _read_here(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str | None:
+    """The answer to a wish that the small model on the device has read. Like those of Claude it is never done without a
+    yes. None: it leads to nothing here, then the parent gets the answer as without that model."""
+    if wish.intent in _BY_MATCH:
+        said = chat_match.handle(conn, member_id, text, now, None, wish)
+        if said is None and not chat_plans.fits_nothing(conn, member_id, text, now, wish):
+            said = chat_plans.handle(conn, member_id, text, now, None, None, wish)
+        return said
+    if wish.intent == "wissen eintragen" and chat_facts.runs_short(text) is None:
+        return None
+    said = chat_facts.handle(conn, member_id, text, now, None, None, wish)
+    return None if said.startswith((NOTHING_KNOWN_TEXT, FORGET_HINT)) else said
 
 
 _A_CLOCK: Final = re.compile(
@@ -859,7 +894,7 @@ def _new_text(
             turn.is_kind = True
             return kind, None, False  # as above: nothing is stored
     # what is on their mind, or what they missed, does not go to Claude, whatever the message looks like
-    engine = None if turn.was.stays_here or turn.is_only_a_wish else engine
+    engine = None if _stays_here(turn) else engine
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 

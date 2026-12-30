@@ -18,7 +18,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Final
 
-from moss import assign_probe, brain, release
+from moss import assign_probe, brain, local, release
 from moss.brain import Engine, Health
 from moss.claude import MODEL, Door
 
@@ -48,7 +48,7 @@ def open_engine(say: Callable[[str], None], wall: Callable[[], datetime], hashed
         assigns = found is not None and _may_assign(found)
         if not assigns:
             say(NO_RELEASE if found is None else NO_ASSIGNING)
-        return Engine(door, found is not None, Health(monotonic, say), wall, assigns)
+        return Engine(door, found is not None, Health(monotonic, say), wall, assigns, local.here())
     except Exception:
         say(NO_DOOR)
         return None

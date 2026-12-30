@@ -8,12 +8,13 @@ Briefing?".
 """
 
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Final
 
-from moss import chat_plans, memory, protocol, scheduler, state, sundays
+from moss import chat_plans, local, memory, protocol, scheduler, state, sundays
 from moss.brain import Engine
 from moss.scheduler import TZ
 
@@ -33,6 +34,14 @@ CLAUDE_TEXTS: Final = {
     "lost": "Gerade nicht, zuletzt kam keine Antwort. Ich versuche es bei der nächsten Nachricht wieder.",
     "ok": "Soweit ich weiß, ja. Ob Claude antwortet, merke ich erst, wenn ich etwas frage.",
 }
+BROKEN_TEXT: Final = (
+    "Fast alles. Das kleine Sprachmodell auf dem Raspberry Pi antwortet seit über einer Stunde nicht. Ob etwas nach "
+    "Gesundheit klingt, erkenne ich darum nur an einzelnen Wörtern. Am Raspberry Pi nachsehen: sudo mossd status"
+)
+_DOES_ALL_WORK: Final = re.compile(
+    r"(?:laeuft|funktioniert|geht|klappt) (?:(?:bei dir|denn|noch|gerade|jetzt) )*alles(?: noch| gut| rund| bei dir)*"
+    r"|ist (?:bei dir )?(?:noch )?alles (?:ok|okay|in ordnung|gut)"
+)
 
 _TOPICS: Final = {
     "protocol": chat_plans._set("protokoll protokollierst"),
@@ -57,6 +66,8 @@ _OFF: Final = chat_plans._set("aus ausgeschaltet")  # asked the other way round,
 def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, engine: Engine | None) -> str | None:
     """None: not such a question."""
     words = chat_plans._words(text)
+    if _DOES_ALL_WORK.fullmatch(" ".join(words)) is not None and local.here().is_broken():
+        return BROKEN_TEXT  # else this question goes the way of every message
     topics = [name for name, about in _TOPICS.items() if not about.isdisjoint(words)]
     if len(topics) != 1 or len(words) < 2 or words[0] not in _FIRST:
         return None

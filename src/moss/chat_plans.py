@@ -31,6 +31,7 @@ from moss import (
     family,
     keep,
     last_time,
+    local,
     memory,
     parse,
     portions,
@@ -2477,15 +2478,19 @@ def with_day(day: Day | DayAsk, write: Callable[[str], str], before: str, now: i
     return "\n".join([f"{before}{write(_typed_day(day.day, now))}", *_no_clock(day, now)])
 
 
-def _is_health(conn: sqlite3.Connection, member_id: int, text: str, day: date | None = None) -> bool:
-    """`day`: the one the text is for. It counts too: "Bei Dr. Huber anrufen" is health because a day belongs to it."""
-    if day is not None:
-        text = f"{text}\n{thinking.day_text(day)}"
+def _is_health(
+    conn: sqlite3.Connection, member_id: int, text: str, day: date | None = None, *, asks: bool = True
+) -> bool:
+    """`day`: the one the text is for. It counts too: "Bei Dr. Huber anrufen" is health because a day belongs to it.
+
+    `asks`: this is something a parent has just written, so the small model on the device is asked behind the word
+    lists. Else only what it has said already counts: whoever looks through a list must not wait for it."""
+    dated = text if day is None else f"{text}\n{thinking.day_text(day)}"
     try:
         names, _ = family.for_filter(conn, member_id)
     except ValueError:  # nobody can say which practices the family has: in doubt it is health
         return True
-    return privacy.is_health(text, names)
+    return privacy.is_health(dated, names) or (local.here().health if asks else local.here().holds)(text)
 
 
 def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
@@ -3262,7 +3267,8 @@ def _keep(
 
 
 def _has_health(conn: sqlite3.Connection, member_id: int, plan: Plan) -> bool:
-    return any(_is_health(conn, member_id, f"{plan.title}\n{step.text}", step.due_on) for step in plan.steps)
+    texts = ((f"{plan.title}\n{step.text}", step.due_on) for step in plan.steps)
+    return any(_is_health(conn, member_id, text, day, asks=False) for text, day in texts)
 
 
 PREPARE: Final = "Vorbereiten: "  # begins the one step of a plan nobody has said more about
@@ -4989,6 +4995,10 @@ def _plan_alone(conn: sqlite3.Connection, member_id: int, got: Command, now: int
     why = "" if cause is None else _WHY_NOT[cause]
     first = BY_MYSELF if cause is None else f"{why} So merke ich es mir schon mal:"
     try:
+        made = _made(conn, member_id, got, now)
+        there = _is_there(conn, member_id, made.plan, now, made.private or made.gift) if made.health else None
+        if there is not None:  # it was stored while nobody could say that it is about health
+            memory.mark_health(conn, member_id, there)
         with memory._transaction(conn):
             said = _plan_new(conn, member_id, got, now, first)
     except _No as no:
@@ -5609,8 +5619,10 @@ def _without_health(
 ) -> tuple[tuple[Part, ...], str]:
     """The answers that may go to Claude, and what moss says about the others. An answer about health stays here. The
     others go only if each stands behind its own letter: else the lines beside it can belong to it."""
-    ill = [part for part in parts if _is_health(conn, member_id, part.text)]
-    if not ill and not _is_health(conn, member_id, text):
+    is_ill = _is_health(conn, member_id, text)  # first, so that the small model sees the parts only if it has to
+    judged = [local.here().health(part.text, alone=True) for part in parts] if is_ill else [False] * len(parts)
+    ill = [part for part, yes in zip(parts, judged, strict=True) if yes or _is_health(conn, member_id, part.text)]
+    if not ill and not is_ill:
         return parts, ""
     left = tuple(part for part in parts if part not in ill)
     is_clear = bool(ill) and all(part.letter is not None for part in parts)
@@ -5824,10 +5836,17 @@ def _think_again(
     if (question := _who_first(conn, member_id, "again", str(entry.id), now, engine)) is not None:
         return question
     noted = memory.notes(conn, member_id).get(entry.id, ()) if replies else ()
+    gone = ""
+    if ill := [note for note in noted if local.here().health(note.text)]:  # noted while nobody could say so
+        memory.drop_notes(conn, member_id, [note.id for note in ill])
+        gone = f"{_quoted(_short(note.text) for note in ill)} klingt nach Gesundheit, das nehme ich nicht mit.\n"
+        noted, replies = tuple(note for note in noted if note not in ill), _answers(conn, member_id).get(entry.id, [])
+        if not replies:
+            return gone.strip()
     for reply in replies:
         held = chat_facts.hold(conn, member_id, _answer_of(reply), now)
         if held is not None:
-            return f"{held}\nDeine Antworten zu {quote(plan.title)} bleiben notiert. Danach: {_cmd('fertig')}"
+            return f"{gone}{held}\nDeine Antworten zu {quote(plan.title)} bleiben notiert. Danach: {_cmd('fertig')}"
     unjudged, had_answers = _is_unjudged(conn, entry.id), entry.id in keep.answers(conn, member_id)
     result = _with_patience(
         lambda announce: thinking.refine(
@@ -5845,7 +5864,7 @@ def _think_again(
         send_now,
     )
     if result.cause not in (None, "nothing"):
-        raise _No(_not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))
+        raise _No(gone + _not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))
     shown = _after_a_run(conn, member_id, result, now, entry.private and not unjudged, entry, had_answers, unjudged)
     if shown is None or (result.cause == "nothing" and not result.settled):
         shown = "\n".join(filter(None, (_nothing_new(conn, member_id, entry.id, plan, result, replies, now), shown)))
@@ -5853,7 +5872,7 @@ def _think_again(
         shown = f"{shown}\n{_kept_alone(conn, member_id, entry, plan, result, replies, now)}"
     others = _not_done(conn, member_id, _answers(conn, member_id))
     waits = f"\nZu einem anderen Plan hast du noch Antworten. Auch dafür: {_cmd('fertig')}" if others else ""
-    return f"{shown}{waits}"
+    return f"{gone}{shown}{waits}"
 
 
 def _nothing_new(

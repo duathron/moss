@@ -120,6 +120,9 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.
+- If a small language model answers at `~/.config/moss/modell/socket` on the same device, moss asks it two things. Behind
+  the word lists: is this text about health? A yes keeps it from Claude, a no changes nothing. And what a message means
+  that Claude does not read. It never decides for a parent, and without it all is as before.
 - Before a new plan (`plane ...`) goes to Claude, moss asks about words in its title that the filter does not know: an
   ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
   Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged

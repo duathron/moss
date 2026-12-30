@@ -3,7 +3,8 @@
 The guard replaces the Python-level entry points of `socket` (connect, connect_ex, sendto, sendmsg,
 getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, create_connection, getnameinfo), and `bind` with a
 name, which would ask DNS. It is on from the import of `conftest.py`. Allowed: AF_INET with an
-IPv4 literal (a `str`) in 127.0.0.0/8, and no call opens more. Everything else raises `NetworkBlocked`, a
+IPv4 literal (a `str`) in 127.0.0.0/8, and a socket file that this very test has made and named in
+`SOCKET_FILES`; no call opens more. Everything else raises `NetworkBlocked`, a
 `BaseException` so that no `except Exception` / `except OSError` in the code under test swallows it. The guard
 imports nothing from moss, so no change in `src` can break it.
 
@@ -19,6 +20,7 @@ import socket
 from collections.abc import Callable, Iterator
 from typing import Any
 
+SOCKET_FILES: set[str] = set()  # empty again after every test
 LOOPBACK = ipaddress.IPv4Network("127.0.0.0/8")
 
 
@@ -91,6 +93,8 @@ def _check(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     if name in ("socket.connect", "socket.connect_ex"):
         sock = args[0]
         addr = args[1] if len(args) > 1 else kwargs.get("address")
+        if sock.family == socket.AF_UNIX and addr in SOCKET_FILES:
+            return
         if sock.family != socket.AF_INET or not _addr_ok(addr):
             raise _block(name)
     elif name == "socket.sendto":
@@ -146,6 +150,7 @@ def check_state() -> None:
         problems.append("guard switched off")
     ORIGINALS.update(_PRISTINE)
     _ENABLED[0] = True
+    SOCKET_FILES.clear()
     install()
     if problems:
         raise AssertionError("; ".join(problems))

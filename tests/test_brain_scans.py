@@ -21,6 +21,7 @@ ALLOWED_MOSS = {
     # the filter and the door by their public entries only
     "moss.privacy": {"REASONS", "Filtered", "Hidden", "Name", "NotSent", "Piece", "as_typed", "mended", "outgoing"},
     "moss.claude": {"REASONS", "Door", "Failed", "ask", "request_bytes"},
+    "moss.words": {"is_known", "name_stems"},
 }
 # Standard-library modules that `brain.py` must not use: no clock, no thread, no log, no database, no network.
 FORBIDDEN_STDLIB = {"logging", "threading", "time", "sqlite3", "subprocess", "socket", "os", "sys", "io", "pathlib"}
@@ -218,7 +219,7 @@ def test_s6_null_control_a_plant_in_another_file_is_found(name: str) -> None:
 # ---- S8: where the outcome cases are built ---------------------------------------------------------------------------
 
 OUTCOMES = {"Offer", "Ask", "Help", "PauseHint", "Wish", "NoReminder"}
-OUTCOME_HOMES = {("brain.py", "by_code"), ("brain.py", "outcome_of"), ("brain.py", "reminder_of")}
+OUTCOME_HOMES = {("brain.py", where) for where in ("by_code", "_outcome", "_reminder", "_or_here")}
 OUTCOME_HOMES |= {("brain.py", "route")}  # it only compares with them
 
 

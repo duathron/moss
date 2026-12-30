@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
 
-from moss import family, memory, privacy, receipt, scheduler, store
+from moss import family, local, memory, privacy, receipt, scheduler, store
 from moss.memory import (
     Care,
     Covering,
@@ -838,7 +838,7 @@ def offer_rule(conn: sqlite3.Connection, step_ids: Sequence[int], text: str, now
         if is_second or not found or not all(found):
             raise EntryError from None
         practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
-        health = privacy.is_health(text, practices)
+        health = privacy.is_health(text, practices) or local.here().health(text)
         number = memory.propose(
             conn, Fact("circumstance", text), created_by=None, private=False, health=health, now=now
         )

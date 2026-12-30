@@ -14,7 +14,7 @@ Nothing here may cost an answer, and no log line carries a text: `before`, `note
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
@@ -38,6 +38,7 @@ from moss import (
     family,
     keep,
     leakcheck,
+    local,
     matching,
     memory,
     only_own,
@@ -405,6 +406,10 @@ def _in_place(text: str, filtered: str) -> str:
     return f"{begin}{filtered.strip()}{text[len(text.rstrip()) :]}" if text.strip() else text
 
 
+def _is_health(text: str, names: Sequence[privacy.Name]) -> bool:
+    return privacy.is_health(text, names) or local.here().holds(text)
+
+
 def _filtered(
     conn: sqlite3.Connection, member_id: int, now: int, heard: Heard, was: Private, after: Private
 ) -> tuple[str, str] | None:
@@ -430,7 +435,7 @@ def _filtered(
         or reader.read(text).receivers()  # "für Jonas" can be a present without the word
         for words, text in zip(folded, (heard.text, _FOR_BOTH.sub("", rest)), strict=True)
     ]
-    if is_for_one[0] or _HEAD.match(folded[0]) or privacy.is_health(heard.text, names):
+    if is_for_one[0] or _HEAD.match(folded[0]) or _is_health(heard.text, names):
         _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
         return None
     if is_for_one[1]:

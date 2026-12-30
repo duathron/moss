@@ -21,14 +21,14 @@ import sqlite3
 import unicodedata
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from string import ascii_lowercase
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from moss import agenda, auth, claude, family, keep, last_time, leakcheck, memory, privacy, scheduler, store
+from moss import agenda, auth, claude, family, keep, last_time, leakcheck, local, memory, privacy, scheduler, store
 from moss.memory import Entry, Fact, Plan, Rhythm, Step, Viewer, Word
 from moss.parse import _MONTH_NUMBER, _NUMBER_OF
 from moss.privacy import Filtered, Name, NotSent, Piece
@@ -1864,6 +1864,8 @@ class _Written:
     text: str
     own: tuple[str, ...] = ()
     hidden: tuple[privacy.Hidden, ...] = ()  # what was hidden when the plan it belongs to was made
+    said: str = ""  # what a parent has written of it, for the small model on the device; empty if nobody has
+    plan: int | None = None  # of which plan that is a title or a step
 
 
 class _Sheet:
@@ -1878,7 +1880,7 @@ class _Sheet:
     ) -> None:
         """`asked_by` only for a private plan: then private entries of this person may go along. `answered`: what
         `_answered_for` has found, only for the run of the order it was asked for."""
-        self.run, self.asked_by, self.today = run, asked_by, today
+        self.conn, self.run, self.asked_by, self.today = conn, run, asked_by, today
         self.viewer: Viewer = memory.SHARED if asked_by is None else asked_by
         # in a shared run the texts of both parents go along, so a word that only one of them has cleared stays hidden
         cleared = [memory.label(word.content) for word in answered if word.status == "active"]
@@ -1893,6 +1895,7 @@ class _Sheet:
             note: [] for some in self.once_hidden.values() for note in some if note[0] == "DATUM"
         }
         self.own = {at: tuple(word for word in words if word in free) for at, words in marks.items()}
+        self.said: list[_Written] = []  # what of the subject a parent has written
         self.pieces: list[Piece] = []
         self.meaning: dict[int, Any] = {}  # position of a piece -> what it stands for
         self.sources: dict[int, Source] = {}  # position of a piece -> what it comes from
@@ -1927,15 +1930,19 @@ class _Sheet:
     def written(self, number: int, text: str, shown: str) -> _Written:
         """`shown`, which has this text of plan `number` in it, with the words Claude wrote itself in the text, and with
         what stays hidden in all that belongs to the plan."""
-        return _Written(shown, self.own.get((number, text), ()), self.once_hidden.get(number, ()))
+        said = "" if (number, text) in self.own else text
+        return _Written(shown, self.own.get((number, text), ()), self.once_hidden.get(number, ()), said, number)
 
     def beside(self, numbers: Iterable[int], text: str) -> _Written:
         """A text of a parent that belongs to these plans: an answer, a note, an order about one of them."""
-        return _Written(text, (), tuple(dict.fromkeys(h for n in numbers for h in self.once_hidden.get(n, ()))))
+        return _Written(text, (), tuple(dict.fromkeys(h for n in numbers for h in self.once_hidden.get(n, ()))), text)
 
     def add(self, *texts: str | _Written, means: Any = None, typed: bool = False) -> None:
-        """Texts of the subject itself. If the filter blocks one, nothing leaves."""
+        """Texts of the subject itself. If the filter blocks one, nothing leaves. A plain text has nothing in it that a
+        parent has written, but for a day."""
         for one in (_Written(t) if isinstance(t, str) else t for t in texts):
+            if one.said:
+                self.said.append(one)
             if means is not None:
                 self.meaning[len(self.pieces)] = means
             if typed:
@@ -1953,7 +1960,8 @@ class _Sheet:
         typed: bool = False,
     ) -> bool:
         """What belongs to one entry, or to an appointment, as a whole or not at all. `means` is for the first text,
-        `source` is what it comes from if that is no entry."""
+        `source` is what it comes from if that is no entry. What the small model has not seen yet is left away too: it
+        sees it when nobody waits. A plain text is as in `add`."""
         private, health = (entry.private, entry.health) if entry else (False, False)
         creator = entry.created_by if entry and entry.created_by is not None else NOBODY
         parts = [_Written(t) if isinstance(t, str) else t for t in texts]
@@ -1964,6 +1972,9 @@ class _Sheet:
         sent = self._filtered(group)
         if isinstance(sent, NotSent) or len(sent.kept) < len(group) or _is_health(self.names, *(p.text for p in parts)):
             return False
+        if not local.here().may_go(*(p.said for p in parts if p.said)):
+            self._keep_verdicts(parts, None if entry is None else entry.id)
+            return False
         if means is not None:
             self.meaning[len(self.pieces)] = means
         if typed:
@@ -1973,6 +1984,20 @@ class _Sheet:
         if source is not None:
             self.sources |= dict.fromkeys(range(len(self.pieces), len(self.pieces) + len(group)), source)
         self.pieces += group
+        return True
+
+    def _keep_verdicts(self, parts: Iterable[_Written], number: int | None = None) -> None:
+        """What the small model takes to be about health marks its entry for good, as the word lists do when it is
+        stored: after a restart nobody asks again. `number`: the entry of a text that belongs to no plan."""
+        found = {number if one.plan is None else one.plan for one in parts if local.here().said_yes(one.said)}
+        for one in found - {None}:
+            memory.mark_health(self.conn, self.viewer, one)
+
+    def is_held(self) -> bool:
+        """Does the small model take the subject to be about health? Asked on the spot, if need be."""
+        if not local.here().any_health(one.said for one in self.said):
+            return False
+        self._keep_verdicts(self.said)
         return True
 
     def tells(self, kind: Extra) -> bool:
@@ -2097,6 +2122,8 @@ class _Sheet:
         sent = self._filtered(self.pieces, birthday)
         if isinstance(sent, NotSent):
             return "health" if sent.reason == "health" else "filter"
+        if self.is_held():
+            return "health"
         if announce is not None:
             announce()
         answer = _ask_claude(door, self.run, sent, self.today)
@@ -2338,13 +2365,33 @@ def _add_family(
     here = dict(enumerate(known for _, known in plans))
     others = _coming(calendar, sheet.names, sheet.today) if with_events else []
     told = [(sheet.event(OTHER_EVENT, e), e) for e in others if not itself(e) and not is_repeat(e, here)]
-    for text in _exact_first((_has_day(text, event), text) for text, event in told):
-        sheet.add_known(text)
+    for text, event in _exact_first((_has_day(*one), one) for one in told):
+        sheet.add_known(_Written(text, said=event.title))
     if days is not None:
         try:
             _add_household(sheet, conn, *days)
         except ValueError, TypeError:
             raise _DamagedError from None
+
+
+def typed_texts(conn: sqlite3.Connection, viewer: Viewer, now: int) -> Iterator[str]:
+    """What a parent or a calendar has written of all that `_add_family` can tell in a run of this viewer, for the small
+    model on the device. What is missing here is seen after the first run that has left it out."""
+    today = _today(now)
+    yield from (one.title for one in merged(shared_calendar(conn, today), today))
+    for entry in _entries(conn, viewer, "fact", "active"):
+        if isinstance(entry.content, Fact) and entry.content.kind == "circumstance" and not entry.health:
+            yield entry.content.name
+    for entry in _entries(conn, viewer, "rhythm", "active"):
+        if isinstance(entry.content, Rhythm) and not entry.health:
+            yield entry.content.text
+    yield from (one.name for one in keep.closures(conn, viewer, today))
+    said = keep.answers(conn, viewer)
+    for entry, known in _plans(conn, viewer, now):
+        plan = entry.content
+        if isinstance(plan, Plan) and not entry.health and _is_recent(entry, known, today):
+            yield from (plan.title, *(step.text for step in plan.steps), *([plan.note] if plan.note else []))
+            yield from (one.text for one in said.get(entry.id, ()))
 
 
 def _begin(calendar: Iterable[CalendarEntry], day: date, *texts: str) -> time | None:
@@ -2420,7 +2467,8 @@ def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: d
 
     def add(text: str, one: keep.Absence | keep.Closure) -> None:
         if text.endswith(day_text(one.first_on, one.last_on)):
-            sheet.add_known(text, source=one)
+            said = one.name if isinstance(one, keep.Closure) else ""
+            sheet.add_known(_Written(text, said=said), source=one)
 
     today, done = sheet.today, keep.done_on(conn, sheet.viewer)
     for entry in _entries(conn, sheet.viewer, "rhythm", "active") if sheet.tells("routines") else ():
@@ -2430,7 +2478,7 @@ def _add_household(sheet: _Sheet, conn: sqlite3.Connection, first: date, last: d
             if terms:
                 head = f"{ROUTINE}: {rhythm.text}, {_how_often(rhythm)}"
                 text = sheet.placed(head, rhythm.text, date.fromordinal(terms[0]), before=("wieder am ", "wieder "))
-                sheet.add_known(text, entry=entry)
+                sheet.add_known(_Written(text, said=rhythm.text), entry=entry)
     owners = _owners(conn, sheet.names)
     for away in keep.absences(conn, sheet.viewer, first, last) if sheet.tells("absences") else ():
         if name := owners.get(away.member_id):
@@ -2950,7 +2998,7 @@ def think(
     if not is_shown:
         sheet.hide(text, order.day)
     sheet.add(label + ":")
-    sheet.add(text, typed=True)
+    sheet.add(_Written(text, said=text), typed=True)
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
     sheet.add(known_sentence(subject))
@@ -3202,7 +3250,7 @@ def refine(
     for about_it, answer in pairs:
         if about_it is not None:  # right before its answer: the instruction reads both together
             is_asked = about_it in asked
-            shown = asked[about_it] if is_asked else sheet.beside(numbers, about_it)
+            shown = asked[about_it] if is_asked else replace(sheet.beside(numbers, about_it), said="")
             sheet.add(QUESTION + ":", shown, means=_Asked(about_it) if is_asked else None)
         sheet.add(ANSWER + ":")
         sheet.add(sheet.beside(numbers, answer), typed=True)
@@ -3790,6 +3838,7 @@ def _with_old_steps(
 
 MAX_EVENTS: Final = 30  # in one call
 MAX_BLOCKS: Final = 3
+JUDGING: Final = 20.0  # seconds for the small model to see the appointments of one call that it has not seen yet
 MAX_PICKS: Final = 3
 Pick = Event | Idea
 LEADS: Final = ("diese Woche", "bald", "hat Zeit")  # when the family has to begin, as Claude says it
@@ -3936,7 +3985,7 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     for event in _coming(calendar, names, today):
         if event.day < today or _is_there(conn, event, views, names):
             continue
-        if _is_health(names, event_text(EVENT, event)):
+        if _is_health(names, event_text(EVENT, event)) or local.here().holds(event.title):
             rest.append(_leftover(conn, event, "health", names))
         elif not _key(event.title):  # nothing but a sign the store refuses: no plan could have this title
             rest.append(_leftover(conn, event, "unjudged", names))
@@ -3975,15 +4024,20 @@ def judge(
     except ValueError:
         return _not_judged(conn, door, block, calendar, now)
     names = sheet.names
+    local.here().judge([event.title for event in block.events], JUDGING)
     told_events = [(sheet.event(EVENT, event), event) for event in block.events]
     kept = set()
     for text, event in _exact_first((_has_day(*one), one) for one in told_events):
         # an unknown word beside a present is not asked about: the question would tell
         open_words = gift_for([event.title], names) is None
-        if sheet.add_known(text, means=event, typed=open_words):
+        if sheet.add_known(_Written(text, said=event.title), means=event, typed=open_words):
             kept.add(event)
     events = [event for event in block.events if event in kept]
-    away = [_leftover(conn, e, "unjudged", names) for e in block.events if e not in events]
+    away = [
+        _leftover(conn, e, "health" if local.here().holds(e.title) else "unjudged", names)
+        for e in block.events
+        if e not in events
+    ]
     _add_family(sheet, conn, calendar, now, with_events=False, days=(today, today + AHEAD))
     back = sheet.send(door)
     if back == "timeout" and not block.halved and len(block.events) > 1:
@@ -4313,7 +4367,10 @@ def think_pick(
         is_shown = text.endswith(day_text(pick.day))
     if not is_shown:
         sheet.hide(pick.title, pick.day, pick.last_day if isinstance(pick, Event) else None)
-    sheet.add(_Written(text, hidden=() if isinstance(pick, Event) else pick.hidden))
+    is_typed = isinstance(pick, Event)
+    sheet.add(
+        _Written(text, hidden=() if isinstance(pick, Event) else pick.hidden, said=pick.title if is_typed else "")
+    )
     source = _last_note(_plans(conn, memory.SHARED, now), pick.title, today)
     note = _add_note(sheet, source)
     subject = replace(subject, note=note)
@@ -4531,7 +4588,7 @@ def _add_answers(
     old = [(one.question, one.text) for n in numbers for one in stored.get(n, ()) if one.question not in again]
     for question, text in _newest_counts([*old, *new]):
         sheet.hide_days_of(text)
-        asked = () if question is None else (QUESTION + ":", sheet.beside(numbers, question))
+        asked = () if question is None else (QUESTION + ":", replace(sheet.beside(numbers, question), said=""))
         sheet.add_known(*asked, ANSWER + ":", sheet.beside(numbers, text))
 
 

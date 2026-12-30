@@ -317,7 +317,7 @@ def _offered(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> _
         one
         for one in _dates(conn, member_id, now)
         if chat_plans._words(chat_plans._one_form(one.title)) == words
-        if not chat_plans._is_health(conn, member_id, one.title)
+        if not chat_plans._is_health(conn, member_id, one.title, asks=False)
     ]
     if not dates:
         return None
@@ -369,12 +369,14 @@ def _claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loo
         return None
     if chat_dates._is_somebody_elses(chat_plans._one_form(text), now):
         return None
-    if chat_plans.is_to_keep(text, chat_plans.called(conn, member_id)) or chat_plans._is_health(conn, member_id, text):
+    if chat_plans.is_to_keep(text, chat_plans.called(conn, member_id)) or chat_plans._is_health(
+        conn, member_id, text, asks=False
+    ):
         return None
     if said.who != "?" and chat_plans.in_talk(member_id, now):
         return None  # it may be the answer to a question of a plan
     things = _things(conn, member_id, said, family, now)
-    things = [one for one in things if not chat_plans._is_health(conn, member_id, one.title)]
+    things = [one for one in things if not chat_plans._is_health(conn, member_id, one.title, asks=False)]
     if not things:
         return None
     if said.who == "?":
@@ -608,7 +610,7 @@ def cannot(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str
     known = {*somebody, *children, *does, *nouns} | _AROUND | chat_plans._PLACES
     if any(word not in known and not word[0].isdigit() for word in words) or len(somebody) != 1:
         return None
-    if not (does if nouns else children and does & _CARES) or chat_plans._is_health(conn, member_id, text):
+    if not (does if nouns else children and does & _CARES) or chat_plans._is_health(conn, member_id, text, asks=False):
         return None
     if does & _TAKES and not nouns:
         return CANNOT_TEXT

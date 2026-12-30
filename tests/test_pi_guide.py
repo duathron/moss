@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import termios
 import time
 
 import pi_system
@@ -368,7 +369,11 @@ def test_a_paste_before_the_first_question_is_not_seen(pi, is_done):
         all_done(pi)
     shell = Guide(pi)
     shell.wait("mossd setup\r\n")
-    time.sleep(0.5)  # Bash has to start first
+    end = time.monotonic() + 10
+    while termios.tcgetattr(shell.end)[6][termios.VQUIT] == b"\x1c":  # until Bash has started, nobody can hide it
+        assert time.monotonic() < end, "the guide does not take the terminal"
+        shell.look(0.01)
+    assert "Abholen durch den Mac" not in shell.screen  # the list still builds up
     shell.type(KEY)
     if not is_done:
         shell.wait("Bitte ja oder nein.")

@@ -30,6 +30,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from functools import partial
@@ -43,6 +44,7 @@ from moss import (
     chat_choice,
     chat_dates,
     chat_facts,
+    chat_family,
     chat_forms,
     chat_kind,
     chat_known,
@@ -382,8 +384,7 @@ def _understood_text(
         engine = None  # nothing behind this may send it either: no second look, no plan, no question that leads there
     outcome, read = understood.outcome, None
     if understood.is_here and isinstance(outcome, brain.Wish):
-        with confirm.undone_on_error(conn, member_id):
-            read = _read_here(conn, member_id, text, now_ts, outcome)
+        read = _read_here(conn, member_id, text, now_ts, outcome)
         if read is None:
             understood = replace(understood, outcome=brain.by_code(text, now), is_here=False)
             outcome = understood.outcome
@@ -503,9 +504,29 @@ def _stays_here(turn: _Turn) -> bool:
     return turn.was.stays_here or turn.is_only_a_wish
 
 
+class _Nothing(Exception):
+    """What the small model has read leads to nothing."""
+
+
 def _read_here(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str | None:
-    """The answer to a wish that the small model on the device has read. Like those of Claude it is never done without a
-    yes. None: it leads to nothing here, then the parent gets the answer as without that model."""
+    """The answer to a wish that the small model on the device has read. None: it leads to nothing here. Then nothing of
+    the try is left, no question and no end of a talk either, and the parent gets the answer as without that model."""
+    talk, half = copy(chat_plans._states.get(member_id)), chat_family._halves.get(member_id)
+    try:
+        with confirm.undone_on_error(conn, member_id), memory._transaction(conn):
+            if (said := _tried_here(conn, member_id, text, now, wish)) is None:
+                raise _Nothing
+            return said
+    except _Nothing:
+        for kept, was in ((chat_plans._states, talk), (chat_family._halves, half)):
+            kept.pop(member_id, None)
+            if was is not None:
+                kept[member_id] = was
+        return None
+
+
+def _tried_here(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str | None:
+    """Like the answers to what Claude has read it is never done without a yes."""
     if wish.intent in _BY_MATCH:
         said = chat_match.handle(conn, member_id, text, now, None, wish)
         if said is None and not chat_plans.fits_nothing(conn, member_id, text, now, wish):
@@ -1180,6 +1201,7 @@ def respond(
 ) -> list[Outbound]:
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
+    local.here().begin()
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:

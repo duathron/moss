@@ -587,7 +587,7 @@ def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
     practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
     # behind the word lists the small model on the device, as for every new text of a parent
     return chat_facts.is_health_entry(
-        content, typed, lambda text: privacy.is_health(text, practices) or local.here().health(text)
+        content, typed, lambda text: privacy.is_health(text, practices) or local.here().is_yes(text)
     )
 
 

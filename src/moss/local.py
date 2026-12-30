@@ -28,7 +28,8 @@ HEALTH: Final = 6.0  # seconds for a short text
 FURTHER: Final = 2.0  # and for each further piece of a longer one: the service judges it sentence by sentence
 SHORT: Final = 25  # characters: a shorter sentence is judged together with the next one
 LONG: Final = 200  # a longer one is cut
-LONGEST: Final = 90.0  # nobody waits longer than that, then the word lists alone decide
+PIECE: Final = 400  # characters: a longer text is asked about in pieces of about this size
+LONGEST: Final = 30.0  # nobody waits longer than that for one message, then the word lists alone decide
 READING: Final = 15.0
 WHOLE: Final = 400  # characters: a longer text is not read here
 READY: Final = 1.0  # to say whether it is ready
@@ -41,7 +42,7 @@ BROKEN: Final = 3600.0
 MOST: Final = 20_000  # texts of each kind that are remembered
 _ANSWER: Final = 64 * 1024  # bytes
 
-Lost = str  # why there is no answer: "absent", "starting", "stopped", "other" or "failed"
+Lost = str  # why there is no answer: "absent", "starting", "stopped", "late", "other" or "failed"
 
 
 def _key(text: str) -> str:
@@ -56,6 +57,22 @@ def _time_for(text: str) -> float:
     return min(HEALTH + FURTHER * (min(ends, len(text) // SHORT) + len(text) // LONG), LONGEST)
 
 
+def _pieces(text: str) -> list[str]:
+    """Whole sentences together, as many as `PIECE` holds: the service judges them one by one anyway."""
+    pieces = [""]
+    for sentence in re.split(r"(?<=[.!?]\s)|(?<=\n)", text):
+        if pieces[-1] and len(pieces[-1]) + len(sentence) > PIECE:
+            pieces.append("")
+        pieces[-1] += sentence
+    return pieces
+
+
+def _remember[T](kept: dict[str, T], key: str, value: T) -> None:
+    kept[key] = value
+    if len(kept) > MOST:
+        del kept[next(iter(kept))]
+
+
 class Model:
     """`path` None: there is no such model. `clock` is a monotonic clock."""
 
@@ -63,32 +80,33 @@ class Model:
         self._path, self._clock = path, clock
         self._yes: dict[str, None] = {}
         self._no: dict[str, None] = {}
-        self._apart: dict[str, None] = {}  # harmless, though it is a part of something about health
+        self._unheard: dict[str, bool] = {}  # no answer came; whether somebody has waited for it
         self._waiting: dict[str, str] = {}  # texts for `idle`, by their key
         self._begun = self._heard = clock()  # when it has answered last
         self._fails, self._last_fail, self._idle_from = 0, 0.0, 0.0
-        self._lost = 0  # lost answers in a row, those in the background too
+        self._spent = 0.0  # so long somebody has waited since `begin`
         self._is_gone = False  # there is a socket, but nobody behind it
         self._loading: float | None = None  # since when it says that it is loading
 
     # ---- health ----
 
-    def health(self, text: str, *, alone: bool = False) -> bool:
-        """Is this about health? Asked on the spot if it is not known. Without an answer it is not, as far as the model
-        goes. A part of a text that was held back is held back too, but for one judged `alone`, and then without an
-        answer it is held."""
-        key = _key(text)
-        if alone and key in self._no:
-            self._apart[key] = None
-        known = self._verdict(key)
-        if known is not None and not (alone and known and key not in self._yes):
-            return known
-        answer = self._ask({"was": "gesundheit", "text": text}, _time_for(text))
-        return self._learn(key, answer, alone=alone) if isinstance(answer, dict) else alone
+    def begin(self) -> None:
+        """A new message, or a new step of moss's own work: whoever waits for it waits `LONGEST` at most."""
+        self._spent = 0.0
+
+    def is_yes(self, text: str) -> bool:
+        """Does the model say that this very text is about health? Asked on the spot if it is not known."""
+        known = self._verdict(_key(text))
+        return (self._look(text) if known is None else known) is True
+
+    def health(self, text: str) -> bool:
+        """Must this stay here? Without an answer it must if it is a part of something held back, or the other way
+        round. A mark is not stored for that: see `is_yes`."""
+        return self.is_yes(text) or self.holds(text)
 
     def any_health(self, texts: Iterable[str]) -> bool:
-        """Is one of these texts, which stand on their own, about health? One question for all that are new, and only if
-        that is a yes one for each of them."""
+        """Must one of these texts, which stand on their own, stay here? One question for all that are new, and only if
+        that is a yes one for each of them, up to the first yes."""
         new = []
         for text in dict.fromkeys(texts):
             known = self._verdict(_key(text))
@@ -96,17 +114,20 @@ class Model:
                 return True
             if known is None:
                 new.append(text)
-        if len(new) < 2:
-            return any(map(self.health, new))
-        return self.health("\n".join(new)) and any([self.health(text, alone=True) for text in new])
+        whole = "\n".join(new)
+        if len(new) > 1 and not self.is_yes(whole):
+            return self._verdict(_key(whole)) is None and any(self._is_near(_key(text)) for text in new)
+        return any(map(self.health, new))
 
     def holds(self, text: str) -> bool:
-        """What is known already, without a question."""
-        return self._verdict(_key(text)) is True
+        """As `health`, but without a question: what nobody has asked about is not held."""
+        key = _key(text)
+        known = self._verdict(key)
+        return known is True or (known is None and key in self._unheard and self._is_near(key))
 
     def said_yes(self, text: str) -> bool:
-        """Has the model said so of this very text, and not only of one around it?"""
-        return _key(text) in self._yes
+        """Has the model said so of this very text?"""
+        return self._verdict(_key(text)) is True
 
     def may_go(self, *texts: str) -> bool:
         """May these go along beside something else? While there is a model only what it has seen; it sees the rest
@@ -115,10 +136,10 @@ class Model:
         if any(known.values()):
             return False
         new = [text for text, verdict in known.items() if verdict is None]
-        if not new or not self._is_there():
-            return True
-        self.see_later(new)
-        return False
+        if new and self._is_there():
+            self.see_later(new)
+            return False
+        return not any(self._is_near(_key(text)) for text in new)
 
     def see_later(self, texts: Iterable[str]) -> None:
         for text in texts:
@@ -132,7 +153,7 @@ class Model:
         for text in texts:
             if self._clock() >= end:
                 return
-            self.health(text)
+            self.is_yes(text)
 
     def idle(self, stop: Callable[[], bool]) -> None:
         """One text that waits, while nobody else does: `stop` ends it."""
@@ -141,10 +162,7 @@ class Model:
             if self._verdict(key) is not None:
                 del self._waiting[key]
                 continue
-            answer = self._ask({"was": "gesundheit", "text": text}, _time_for(text), stop)
-            if isinstance(answer, dict):
-                self._learn(key, answer)
-            if answer in ("failed", "other"):  # behind all the others, and not at once
+            if self._look(text, stop) in ("failed", "other"):  # behind all the others, and not at once
                 self._idle_from = self._clock() + BACK_OFF
                 self._waiting[key] = self._waiting.pop(key)
             return
@@ -153,21 +171,38 @@ class Model:
         return bool(self._waiting)
 
     def _verdict(self, key: str) -> bool | None:
-        """`key` of a text; None: nobody has said anything about it yet."""
-        if not key or key in self._apart:
-            return False
-        is_more = key.count(" ") > 2  # a single word says too little of the text it stands in
-        if key in self._yes or any((is_more and key in held) or held in key for held in self._yes):
+        """A yes counts for the very same text, a no for every part of it too. None: nobody has said anything yet."""
+        if key in self._yes:
             return True
-        return False if key in self._no or any(key in seen for seen in self._no) else None
+        return False if key in self._no or any(key in seen for seen in self._no) or not key else None
 
-    def _learn(self, key: str, answer: dict[str, Any], *, alone: bool = False) -> bool:
-        is_health = bool(answer["ja"])
-        kept = self._yes if is_health else self._apart if alone else self._no
-        kept[key] = None
-        if len(kept) > MOST:
-            del kept[next(iter(kept))]
+    def _is_near(self, key: str) -> bool:
+        """Is it a part of something held back, or the other way round? Only this decides if no answer comes."""
+        return any(key in held or held in key for held in self._yes)
+
+    def _look(self, text: str, stop: Callable[[], bool] | None = None) -> bool | Lost:
+        """Ask piece by piece: a yes counts at once, and a second try begins where the first has ended. If somebody has
+        waited for this text in vain, the second try is short."""
+        key = _key(text)
+        end = self._spent + (HEALTH if self._unheard.get(key) else LONGEST)
+        for piece in _pieces(text):
+            known = self._verdict(_key(piece))
+            if known is None:
+                question = {"was": "gesundheit", "text": piece}
+                answer = self._ask(question, _time_for(piece), stop, LONGEST if stop else end - self._spent)
+                if not isinstance(answer, dict):
+                    if stop is None:
+                        _remember(self._unheard, key, answer == "failed")
+                    return answer
+                known = self._learn(_key(piece), answer["ja"])
+            if known:
+                return self._learn(key, True)
+        return self._learn(key, False)
+
+    def _learn(self, key: str, is_health: bool) -> bool:
+        _remember(self._yes if is_health else self._no, key, None)
         self._waiting.pop(key, None)
+        self._unheard.pop(key, None)
         return is_health
 
     # ---- understanding ----
@@ -201,7 +236,7 @@ class Model:
 
     def _is_there(self) -> bool:
         """Will it answer soon? Else nothing waits for it."""
-        if self._is_gone or self._lost >= FAILS or not self.is_set_up():
+        if self._is_gone or self._fails >= FAILS or not self.is_set_up():
             return False
         return self._loading is None or self._clock() < self._loading + STARTING
 
@@ -211,15 +246,25 @@ class Model:
     # ---- the line ----
 
     def _ask(
-        self, question: dict[str, str], limit: float, stop: Callable[[], bool] | None = None
+        self,
+        question: dict[str, str],
+        limit: float,
+        stop: Callable[[], bool] | None = None,
+        within: float = LONGEST,
     ) -> dict[str, Any] | Lost:
         """The checked answer, or why there is none. With `stop` it is work in the background: then a lost answer says
-        nothing about the pause, a long text of the calendar must not switch off the guard for messages."""
+        nothing about the pause, a long text of the calendar must not switch off the guard for messages. Nor does one
+        that had less than its `limit`, because only `within` was left."""
         if not self.is_set_up() or (question["was"] != "bereit" and self._is_paused()):
             return "absent"
+        is_waited_for = stop is None and question["was"] != "bereit"
+        left = min(within, LONGEST - self._spent) if is_waited_for else limit
+        if left <= 0:
+            return "late"
         self._is_gone = False
+        begun = self._clock()
         try:
-            answer = _checked(question["was"], self._exchange(question, limit, stop))
+            answer = _checked(question["was"], self._exchange(question, min(limit, left), stop))
         except FileNotFoundError, ConnectionRefusedError, PermissionError:
             self._is_gone = True
             return "absent"
@@ -227,16 +272,16 @@ class Model:
             return "stopped"
         except Exception:
             answer = "failed"
+        if is_waited_for:
+            self._spent += self._clock() - begun
         if isinstance(answer, dict):
-            self._lost, self._loading, self._heard = 0, None, self._clock()
+            self._loading, self._heard = None, self._clock()
             self._fails = self._fails if question["was"] == "bereit" else 0
         elif answer == "starting":
             self._loading = self._clock() if self._loading is None else self._loading
-        elif answer == "failed":
-            self._lost += 1
-            if stop is None and question["was"] != "bereit":
-                self._fails += 1
-                self._last_fail = self._clock()
+        elif answer == "failed" and is_waited_for and limit <= left:
+            self._fails += 1
+            self._last_fail = self._clock()
         return answer
 
     def _exchange(self, question: dict[str, str], limit: float, stop: Callable[[], bool] | None) -> bytes:

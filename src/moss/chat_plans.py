@@ -2490,7 +2490,7 @@ def _is_health(
         names, _ = family.for_filter(conn, member_id)
     except ValueError:  # nobody can say which practices the family has: in doubt it is health
         return True
-    return privacy.is_health(dated, names) or (local.here().health if asks else local.here().holds)(text)
+    return privacy.is_health(dated, names) or (local.here().is_yes if asks else local.here().holds)(text)
 
 
 def _for_note(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> tuple[memory.Entry, Plan]:
@@ -4722,11 +4722,14 @@ ONCE_MORE: Final = "Das dauert länger als sonst, ich versuche es noch einmal."
 
 
 def _announce(send_now: Callable[[str], object] | None, text: str = WAITING) -> Callable[[], None]:
-    """Tell the parent to wait. If that fails, only this message is missing."""
+    """Tell the parent to wait, once. If that fails, only this message is missing."""
+    is_told = send_now is None
 
     def tell() -> None:
-        if send_now is None:
+        nonlocal is_told
+        if is_told or send_now is None:
             return
+        is_told = True
         try:
             send_now(text)
         except Exception as exc:
@@ -4736,10 +4739,13 @@ def _announce(send_now: Callable[[str], object] | None, text: str = WAITING) -> 
 
 
 def _with_patience(
-    run: Callable[[Callable[[], None]], thinking.Result], send_now: Callable[[str], object] | None
+    run: Callable[[Callable[[], None]], thinking.Result],
+    send_now: Callable[[str], object] | None,
+    tell: Callable[[], None],
 ) -> thinking.Result:
-    """One run, and exactly one more if Claude did not answer in time. The door counts both against the budget."""
-    result = _ran(lambda: run(_announce(send_now)), thinking.Result("store"))
+    """One run, and exactly one more if Claude did not answer in time. The door counts both against the budget. `tell`:
+    the `_announce` of this message."""
+    result = _ran(lambda: run(tell), thinking.Result("store"))
     if result.cause != "timeout":
         return result
     return _ran(lambda: run(_announce(send_now, ONCE_MORE)), thinking.Result("store"))
@@ -4833,10 +4839,15 @@ def _thought(
     held = chat_facts.hold(conn, member_id, text, now)
     if held is not None:
         return held
-    if _is_health(conn, member_id, text, day):
+    if _is_health(conn, member_id, text, day, asks=False):
         return thinking.Result("health")
     if (question := first()) is not None:
         return question
+    tell = _announce(send_now)
+    if engine is not None and local.here().is_set_up():
+        tell()
+    if _is_health(conn, member_id, text, day):
+        return thinking.Result("health")
     return _with_patience(
         lambda announce: thinking.think(
             conn,
@@ -4849,6 +4860,7 @@ def _thought(
             old=old,
         ),
         send_now,
+        tell,
     )
 
 
@@ -5620,8 +5632,7 @@ def _without_health(
     """The answers that may go to Claude, and what moss says about the others. An answer about health stays here. The
     others go only if each stands behind its own letter: else the lines beside it can belong to it."""
     is_ill = _is_health(conn, member_id, text)  # first, so that the small model sees the parts only if it has to
-    judged = [local.here().health(part.text, alone=True) for part in parts] if is_ill else [False] * len(parts)
-    ill = [part for part, yes in zip(parts, judged, strict=True) if yes or _is_health(conn, member_id, part.text)]
+    ill = [p for p in parts if _is_health(conn, member_id, p.text) or (is_ill and local.here().health(p.text))]
     if not ill and not is_ill:
         return parts, ""
     left = tuple(part for part in parts if part not in ill)
@@ -5836,8 +5847,10 @@ def _think_again(
     if (question := _who_first(conn, member_id, "again", str(entry.id), now, engine)) is not None:
         return question
     noted = memory.notes(conn, member_id).get(entry.id, ()) if replies else ()
-    gone = ""
-    if ill := [note for note in noted if local.here().health(note.text)]:  # noted while nobody could say so
+    gone, tell = "", _announce(send_now)
+    if noted and engine is not None and local.here().is_set_up():
+        tell()
+    if ill := [note for note in noted if local.here().is_yes(note.text)]:  # noted while nobody could say so
         memory.drop_notes(conn, member_id, [note.id for note in ill])
         gone = f"{_quoted(_short(note.text) for note in ill)} klingt nach Gesundheit, das nehme ich nicht mit.\n"
         noted, replies = tuple(note for note in noted if note not in ill), _answers(conn, member_id).get(entry.id, [])
@@ -5862,6 +5875,7 @@ def _think_again(
             used=[note.id for note in noted],
         ),
         send_now,
+        tell,
     )
     if result.cause not in (None, "nothing"):
         raise _No(gone + _not_thought(conn, member_id, entry, plan, result.cause, bool(replies), now))

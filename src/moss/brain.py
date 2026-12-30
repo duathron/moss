@@ -387,7 +387,7 @@ class NoReminder:
 
 
 class Here(Protocol):
-    """The small model on this device. It never raises; without an answer it holds nothing back and has read nothing."""
+    """The small model on this device. It never raises; without an answer it has read nothing."""
 
     def health(self, text: str) -> bool: ...
 

@@ -2122,10 +2122,10 @@ class _Sheet:
         sent = self._filtered(self.pieces, birthday)
         if isinstance(sent, NotSent):
             return "health" if sent.reason == "health" else "filter"
+        if announce is not None:
+            announce()  # before the small model is asked: that can take a while too
         if self.is_held():
             return "health"
-        if announce is not None:
-            announce()
         answer = _ask_claude(door, self.run, sent, self.today)
         if isinstance(answer, claude.Failed):
             return _cause(answer.reason)

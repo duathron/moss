@@ -123,6 +123,7 @@ class Home:
         self.conn, self.out, self.clock = conn, Out(), FakeClock(1000.0)
         self.now = NOW_DT
         self.engine: Engine | None = None
+        self.wait: Callable[[str], object] | None = None  # gets what moss says before it thinks
         receipt.begin(0)  # as in conftest: a test can have two of these
         self.start(None)
 
@@ -136,7 +137,12 @@ class Home:
         self.now += timedelta(minutes=after)
         self.clock.now += 60 * after
         said = chat.respond(
-            self.conn, me, Inbound(CLI_LOCAL, text), self.now, engine=self.engine if engine else None, send_now=None
+            self.conn,
+            me,
+            Inbound(CLI_LOCAL, text),
+            self.now,
+            engine=self.engine if engine else None,
+            send_now=self.wait,
         )
         return "\n".join(one.text for one in said)
 

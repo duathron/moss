@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from release_world import assign_part, valid_artifact
 
-from moss import access, assign_probe, brain, claude, release
+from moss import access, assign_probe, brain, claude, local, release
 
 LIVE = release.src_sha256()
 
@@ -27,6 +27,7 @@ def test_f46_the_access_is_there_for_thinking_without_a_release(
 ) -> None:
     engine, said = engine_of(tmp_path, monkeypatch)
     assert engine is not None and type(engine.door) is claude.Door and engine.released is False
+    assert engine.here is local.here()
     assert said == ["moss: claude off until restart: key", access.NO_RELEASE]
 
 

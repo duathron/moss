@@ -25,10 +25,12 @@ from typing import Any, Final
 SOCKET: Final = "~/.config/moss/modell/socket"
 CONNECT: Final = 0.3  # seconds
 HEALTH: Final = 6.0  # seconds for a short text
-FURTHER: Final = 4.0  # and for each further piece of a long one: the service judges it in pieces
-PIECE: Final = 200  # characters: its pieces are up to 300 long, but end with a sentence
+FURTHER: Final = 2.0  # and for each further piece of a longer one: the service judges it sentence by sentence
+SHORT: Final = 25  # characters: a shorter sentence is judged together with the next one
+LONG: Final = 200  # a longer one is cut
+LONGEST: Final = 90.0  # nobody waits longer than that, then the word lists alone decide
 READING: Final = 15.0
-WHOLE: Final = 1200  # a longer text is not read here
+WHOLE: Final = 400  # characters: a longer text is not read here
 READY: Final = 1.0  # to say whether it is ready
 FAILS: Final = 2  # so many lost answers in a row begin a pause
 PAUSE: Final = 60.0
@@ -46,6 +48,12 @@ def _key(text: str) -> str:
     """The words of a text, each between two spaces: `a in b` then compares whole words."""
     words = re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
     return f" {' '.join(words)} " if words else ""
+
+
+def _time_for(text: str) -> float:
+    """How long the answer about this text may take."""
+    ends = len(re.findall(r"[.!?]\s|\n", text.strip()))
+    return min(HEALTH + FURTHER * (min(ends, len(text) // SHORT) + len(text) // LONG), LONGEST)
 
 
 class Model:
@@ -75,8 +83,7 @@ class Model:
         known = self._verdict(key)
         if known is not None and not (alone and known and key not in self._yes):
             return known
-        pieces = len(text) // PIECE
-        answer = self._ask({"was": "gesundheit", "text": text}, HEALTH + FURTHER * pieces)
+        answer = self._ask({"was": "gesundheit", "text": text}, _time_for(text))
         return self._learn(key, answer, alone=alone) if isinstance(answer, dict) else alone
 
     def any_health(self, texts: Iterable[str]) -> bool:
@@ -134,8 +141,7 @@ class Model:
             if self._verdict(key) is not None:
                 del self._waiting[key]
                 continue
-            limit = HEALTH + FURTHER * (len(text) // PIECE)
-            answer = self._ask({"was": "gesundheit", "text": text}, limit, stop)
+            answer = self._ask({"was": "gesundheit", "text": text}, _time_for(text), stop)
             if isinstance(answer, dict):
                 self._learn(key, answer)
             if answer in ("failed", "other"):  # behind all the others, and not at once

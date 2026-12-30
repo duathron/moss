@@ -13,6 +13,7 @@ import pytest
 from confirm_world import M2
 from local_world import Home, Small
 from memory_world import active, plan, step
+from test_smoke import enrolled, run_moss
 from thinking_store import family_store, link
 from thinking_world import outlook_answer
 
@@ -287,8 +288,9 @@ def test_a_long_letter_gets_more_time_and_a_message_ends_work_in_the_background(
 
     monkeypatch.setattr(local.Model, "_exchange", exchange)
     model.health("Laterne")
+    model.health("Die Laterne hängt am Tor im Hof. " * 8)  # many sentences, few characters
     model.health("Laterne am Tor. " * 256)
-    assert limits == [6.0, 86.0]
+    assert limits == [6.0, 22.0, 90.0]
     small.how = "stumm"
     model.see_later(["Kerzen", "Decke"])
     begun = time.monotonic()
@@ -364,6 +366,13 @@ def test_the_model_reads_what_claude_does_not(home: Home, small: Small) -> None:
     assert "Pause" in say("Ruhe jetzt bitte mal für eine Weile")
     assert say("Demnächst steht wieder ein Fest an") == without
     assert not home.out.has("Laterne")
+
+
+def test_the_program_finds_the_model_in_its_home(tmp_path: Path, small: Small) -> None:
+    small.read = {LANTERN: ("erinnerung", "Morgen um 9", "die Laterne")}
+    args = ["--channel", "cli", "--db", enrolled(tmp_path)]
+    done = run_moss(args, f"{LANTERN}\n".encode(), HOME=small.folder.name)
+    assert "09:00 Uhr an „die Laterne“ erinnern?" in done.stdout.decode() and done.returncode == 0
 
 
 # ---- what it knows stays here ------------------------------------------------------------------------------------

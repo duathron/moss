@@ -31,8 +31,8 @@ class Small:
 
     def __init__(self) -> None:
         self.folder = tempfile.TemporaryDirectory(prefix="m-", dir="/tmp")  # a path of a socket has 104 bytes at most
-        self.path = Path(self.folder.name) / "modell" / "socket"
-        self.path.parent.mkdir()
+        self.path = Path(self.folder.name) / ".config/moss/modell/socket"  # the folder is the HOME of a program
+        self.path.parent.mkdir(parents=True)
         self.ill: tuple[str, ...] | Callable[[str], bool] = ()
         self.read: dict[str, tuple[str, str | None, str | None]] = {}
         self.how: str | None = None

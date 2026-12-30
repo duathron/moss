@@ -373,7 +373,7 @@ Before there is any data (the steps above are not done yet) a new version comes 
 
 ## The small model
 
-If you like, a small language model runs on the Pi beside moss, without the internet. It is there to look at a text before
+If you like, moss gets a small language model of its own, here on the Pi and without the internet. It is there to look at a text before
 that goes to Claude (if it finds something about a person's health, the text stays here) and to read a sentence when
 Claude is not there. moss works without it as before, and no update asks you about it.
 

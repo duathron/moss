@@ -128,7 +128,7 @@ def commands():
     return {name.strip(' "\\\n') for one in labels for name in one} - {""} | set(files)
 
 
-NEEDS_NO_AREA = {"unlock", "stop", "status", "set backup-key", "set fetch-key"}
+NEEDS_NO_AREA = {"unlock", "stop", "status", "setup", "set backup-key", "set fetch-key"}
 
 
 def test_every_command_is_in_the_help_and_runs_only_with_the_area_open(pi):
@@ -790,11 +790,40 @@ def test_the_overview_says_when_the_last_upload_was(pi):
     own.mkdir(parents=True)
     stand.mkdir(parents=True)
     (own / "google-drive-token.json").touch()
-    assert line_of(pi, "in Google Drive:").endswith("  noch nie")
+    assert line_of(pi, "in Google Drive:").endswith("  noch nie. Noch einmal: sudo systemctl start moss-upload")
     (stand / "gut").touch()
     assert line_of(pi, "in Google Drive:").endswith("  vor 0 Minuten")
     (stand / "anmelden").touch()
     assert line_of(pi, "in Google Drive:").endswith("eine neue Anmeldung: sudo mossd drive login")
+
+
+def test_every_bad_line_of_the_overview_names_the_command_that_repairs_it(pi):
+    good(pi.run("add", "parent", typed=f"{MIKA}\n"))
+    google = pi.data / "kalender/.config/moss"
+    google.mkdir(parents=True, exist_ok=True)
+    old = pi.outbox / "moss-20261201T023000Z.db.gpg"
+    old.touch()
+    os.utime(old, (1796000000, 1796000000))
+    (pi.data / "leben/moss").write_text("1796000000\n")
+    bad = {"Result": "timeout", "InactiveExitTimestamp": "Thu"}
+    told = {f"moss-{name}.service": bad for name in ("calendar", "backup", "upload", "watch")}
+    told |= {"moss-bridge.service": {"ActiveState": "failed"}, "moss-chat.service": {"ActiveState": "inactive"}}
+    (pi.folder / "units.json").write_text(json.dumps(told))
+    for label, command in {
+        "bridge:": "sudo mossd start",
+        "chat:": "sudo mossd start",
+        "calendar:": "sudo systemctl start moss-calendar",
+        "backup:": "sudo systemctl start moss-backup",
+        "letztes Zeichen:": "sudo mossd setup",
+        "letzte Sicherung:": "sudo mossd backup",
+        "Monatslauf:": "sudo mossd monthly",
+        "Claude-Freigabe:": "sudo mossd set claude-release",
+    }.items():
+        assert command in line_of(pi, label), label
+    (pi.folder / "mounted").rename(pi.folder / "was-mounted")
+    pi.image.touch()
+    assert "sudo mossd unlock" in line_of(pi, "Datenbereich:")
+    assert line_of(pi, "letztes Zeichen:").endswith("der Datenbereich ist zu")  # not `noch keins`
 
 
 # ---- for the parts that come later

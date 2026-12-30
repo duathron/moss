@@ -1,43 +1,19 @@
-"""The set-up of the Pi for the Mac that fetches the backups, in a folder (`pi_world`). `sshd` is a stand-in that reads
-the files as the real one does, as far as this set-up asks. What the real one allows is in `tests/pi_system.py`."""
+"""The set-up of the Pi for the Mac that fetches the backups, in a folder (`pi_world`). `sshd` (`pi_world`) reads the
+files as the real one does, as far as this set-up asks. What the real one allows is in `tests/pi_system.py`."""
 
 import subprocess
-import sys
 
 import pytest
 from pi_world import PI, Pi
-
-SSHD = r"""#!PYTHON -I
-import json, pathlib, re, sys
-world = pathlib.Path("WORLD")
-with open(world / "calls.jsonl", "a") as log:
-    log.write(json.dumps(["sshd", *sys.argv[1:]]) + "\n")
-text = "\n".join(path.read_text() for path in sorted((world / "etc/ssh/sshd_config.d").glob("*.conf")))
-if "Broken" in text:
-    sys.exit(255)
-if "-T" in sys.argv:
-    user = re.search("user=([^,]*)", sys.argv[-1])[1]
-    ours = (world / "included").exists() and user == "moss-abholen"
-    found = re.search("AuthorizedKeysFile (.*)", text) if ours else None
-    print("passwordauthentication no")
-    print("\n".join(re.findall("AllowUsers .*", text)).lower())
-    print("port 2222" if "Port 2222" in text else "port 22")
-    print("authorizedkeysfile", found[1] if found else ".ssh/authorized_keys")
-"""
 
 
 @pytest.fixture
 def pi(tmp_path):
     pi = Pi(tmp_path)
     pi.set_up_done()
-    (tmp_path / "etc/ssh/sshd_config.d").mkdir(parents=True)
-    (tmp_path / "included").touch()
-    pi._program(tmp_path / "bin/sshd", SSHD.replace("PYTHON", sys.executable).replace("WORLD", str(tmp_path)))
-    pi._program(tmp_path / "bin/chgrp", "#!/bin/sh\n")
+    pi.with_sshd()
     # `moss` may enter only what everybody may; GNU find ends with an error when it cannot go back
     pi._program(tmp_path / "bin/runuser", '#!/bin/sh\n[ "$(pwd)" = / ] || exit 1\nshift 3\nexec "$@"\n')
-    script = pi.deploy / "setup.d/20-fetch.sh"
-    script.write_text(script.read_text().replace("/usr/sbin/sshd", f"{tmp_path}/bin/sshd"))
     pi.conf = tmp_path / "etc/ssh/sshd_config.d/00-moss-abholen.conf"
     pi.keys = tmp_path / "etc/ssh/moss-abholen.keys"
     return pi

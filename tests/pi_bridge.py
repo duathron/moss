@@ -1,9 +1,9 @@
 """A stand-in for the program `signal-cli` in the place of the service on the Pi. Everything in it is invented.
 
 What it knows lies in `$XDG_DATA_HOME/signal-cli`, as with the real one: `data/<number>` for each try to take the
-account over, `identities.json` {who: [state, digits]}, `inbox.jsonl` for `receive`: whoever
-reads it first uses it up, the daemon or the program. A file `no-net` there means that
-the network is gone; a daemon started then has no account for good.
+account over, with the two fields of the real file that `look.py` reads, `identities.json` {who: [state, digits]},
+`inbox.jsonl` for `receive`: whoever reads it first uses it up, the daemon or the program, and then `later.jsonl` takes
+its place. A file `no-net` there means that the network is gone; a daemon started then has no account for good.
 """
 
 import json
@@ -23,7 +23,7 @@ GOOD_KEY = "K" * 64
 
 
 def accounts() -> list[str]:
-    return sorted(path.name for path in (HOME / "data").glob("[0-9]*") if path.read_text() == "good")
+    return sorted(path.name for path in (HOME / "data").glob("[0-9]*") if json.loads(path.read_text())["registered"])
 
 
 def has_net() -> bool:
@@ -35,6 +35,8 @@ def take_inbox() -> list[str]:
     lines = path.read_text().splitlines() if path.exists() else []
     if lines:
         path.write_text("")
+        if (later := HOME / "later.jsonl").exists():  # what comes after that
+            later.rename(path)
     return lines
 
 
@@ -70,7 +72,7 @@ def json_rpc() -> None:
     (HOME / "data").mkdir(parents=True, exist_ok=True)
     is_good = params["recoveryKey"] == GOOD_KEY
     entry = HOME / "data" / str(100000 + len(list((HOME / "data").iterdir())))
-    entry.write_text("good" if is_good else "bad")
+    entry.write_text(json.dumps({"registered": is_good, "username": None}))
     answer = (
         {"result": {}} if is_good else {"error": {"code": -1, "message": "Account key or recovery key is incorrect"}}
     )
@@ -97,7 +99,10 @@ def main(args: list[str]) -> int:
         if name == "taken":
             print("Failed to set username: not available", file=sys.stderr)
             return 1
-        print(f"Your new username: {name if '.' in name else name + '.42'} (https://signal.example/x)")
+        name = name if "." in name else f"{name}.42"
+        for entry in accounts():
+            (HOME / "data" / entry).write_text(json.dumps({"registered": True, "username": name}))
+        print(f"Your new username: {name} (https://signal.example/x)")
     elif "trust" in args:
         known, who = identities(), args[-1]
         if args[args.index("--verified-safety-number") + 1] != known[who][1]:

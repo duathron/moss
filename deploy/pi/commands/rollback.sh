@@ -15,6 +15,9 @@ fi
 [[ $alt =~ ^[0-9a-f]{40}$ && -d /opt/moss/$alt/src ]] ||
     halt "Die alte Version liegt nicht mehr da. Nichts geändert, bitte nachfragen."
 
+sag "Jetzt: $(version "$(laufend)")"
+sag "Zurück auf: $(version "$alt")"
+
 kopie=$DB.vor-$neu
 lesbar() { # `passt` or `neuer`, judged by the old version alone: its helper fits its own code, a newer one may not
     als backup -- /usr/bin/env "PYTHONPATH=/opt/moss/$alt/src" \
@@ -25,7 +28,7 @@ if [[ $tausch == ja && ! -e $kopie && $(lesbar) == neuer ]]; then tausch=nein; f
 if [[ $tausch != ja ]]; then # else the yes has been given, and the power went after it
     case $(lesbar || true) in
         passt)
-            ja "Zurück zur Version vom $(tag_von "$alt")? Alle Einträge bleiben." || halt "Nichts geändert."
+            ja "Zurück auf $(version "$alt")? Alle Einträge bleiben." || halt "Nichts geändert."
             ;;
         neuer)
             if [[ ! -e $kopie ]]; then
@@ -39,7 +42,7 @@ Ist die Datenbank kaputt, hilft eine Sicherung: sudo mossd restore"
             sag "Das Update hat die Datenbank umgebaut. Zurück geht es nur mit der Kopie von davor.
 Sie ist vom $(date -r "$kopie" '+%d.%m.%Y, %H:%M') Uhr. ALLES SEITDEM FEHLT DANN, neue Einträge und Änderungen. Was moss seitdem
 vergessen sollte, ist wieder da, und eine Erinnerung kann noch einmal kommen. Die jetzige Datenbank bleibt liegen."
-            ja "Zurück zur Version vom $(tag_von "$alt")?" || halt "Nichts geändert."
+            ja "Zurück auf $(version "$alt")?" || halt "Nichts geändert."
             tausch=ja
             ;;
         *) halt "Die Datenbank lässt sich nicht lesen. Nichts geändert.
@@ -65,4 +68,4 @@ rm -f "$UNFERTIG"
 anhalten # another window could have started the new version again
 starte_und_warte || halt "Die alte Version ist wieder eingesetzt, hat sich aber noch nicht gemeldet. Ist das Internet da?
 Nachsehen: sudo mossd status"
-sag "Fertig. Es läuft wieder die Version vom $(tag_von "$alt")."
+sag "Fertig. Zurückgestellt von $(version "$neu") auf $(version "$alt")."

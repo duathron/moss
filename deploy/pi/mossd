@@ -30,6 +30,7 @@ LIEGT='^(moss\.db\.alt-[0-9]{8}T[0-9]{6}Z(-wal|-shm|-journal)?|moss\.db\.vor-[0-
 
 HILFE='sudo mossd COMMAND
 
+  setup                    einrichten, reparieren und nachholen: Schritt für Schritt, immer wieder möglich
   unlock                   nach jedem Neustart: Datenbereich öffnen, moss starten
   start                    moss starten
   stop                     moss anhalten
@@ -69,6 +70,7 @@ ENDE=0
 TASTEN="" # how the terminal was before a key was pasted into it
 
 sag() { printf '%s\n' "$*"; }
+weiter() { [[ -n ${MOSSD_GUIDE:-} ]] || sag "$1"; } # what to do next. In `mossd setup` the guide knows that.
 halt() {
     printf '%s\n' "$*" >&2
     exit 1
@@ -92,7 +94,11 @@ ja() { # asks again until it is a yes or a no
     while :; do
         printf '%s ' "$1 (ja/nein)" >&2
         # Half an answer counts at the end of the input, but not when the time is over.
-        read -r -t "$FRIST" antwort || { (($? < 128)) && [[ -n $antwort ]]; } || halt "Keine Antwort, abgebrochen."
+        if [[ -n $TASTEN ]]; then
+            lies_antwort || halt "Keine Antwort, abgebrochen."
+        else
+            read -r -t "$FRIST" antwort || { (($? < 128)) && [[ -n $antwort ]]; } || halt "Keine Antwort, abgebrochen."
+        fi
         case $antwort in
             [jJ] | [jJ][aA]) return 0 ;;
             [nN] | [nN][eE][iI][nN]) return 1 ;;
@@ -100,10 +106,44 @@ ja() { # asks again until it is a yes or a no
         printf 'Bitte ja oder nein.\n' >&2
     done
 }
+lies_antwort() { # sets `antwort` of `ja`. Where a secret has been pasted the rest of it, or a second one, can come late:
+    # only what can become a yes or a no is shown, everything else is thrown away as a whole.
+    local zeichen=""
+    antwort=""
+    stty -icanon min 1 time 0 2>/dev/null || true
+    while :; do
+        IFS= read -rs -n 1 -t "$FRIST" zeichen || return 1
+        case $antwort$zeichen in
+            "$antwort") break ;; # Enter
+            [jJ] | [jJ][aA] | [nN] | [nN][eE] | [nN][eE][iI] | [nN][eE][iI][nN])
+                antwort+=$zeichen
+                printf '%s' "$zeichen" >&2
+                ;;
+            *$'\177' | *$'\b')
+                [[ -z $antwort ]] || printf '\b \b' >&2
+                antwort=${antwort%?}
+                ;;
+            *)
+                verwirf
+                antwort="?"
+                break
+                ;;
+        esac
+    done
+    printf '\n' >&2
+    sperre
+}
+sperre() { stty icanon -echo quit undef susp undef; } # Ctrl-Z would hand the rest of the paste to the shell
+ist_geheim() { # does this command ask for a secret first? Then nothing that is typed may be seen, from its start on.
+    case $1 in # not `reset account`: it asks ja/nein first, and that answer must be seen
+        unlock | restore | "set claude-key" | "add account" | "add parent" | "move parent") return 0 ;;
+    esac
+    return 1
+}
 einfuegen() { # from here on, and until this command has ended, nothing that is pasted reaches the shell behind it
     [[ -t 0 && -z $TASTEN ]] || return 0
     TASTEN=$(stty -g)
-    stty -echo quit undef susp undef # Ctrl-Z would hand the rest of the paste to that shell
+    sperre
 }
 verwirf() { # the rest of a paste, until nothing has come for two seconds: a shell would write it into its history
     local weg="x"
@@ -112,6 +152,10 @@ verwirf() { # the rest of a paste, until nothing has come for two seconds: a she
         weg=""
         ! read -rs -n 4096 -t 2 weg || weg="x" # an empty line is no end
     done
+}
+version() { # the name of a version for people, of its commit: bee5c56 vom 30.12.2026. Never fails.
+    git -C /opt/moss/repo show -s --abbrev=7 --format='%h vom %cd' --date=format:%d.%m.%Y "${1:-}" -- 2>/dev/null ||
+        sag "${1:0:7} (Tag nicht zu sehen)"
 }
 nummer() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]] || halt "Das ist keine Nummer: ${1:-(leer)}"; }
 datei() { [[ -f ${1:-} && -r $1 && -s $1 ]] || halt "Diese Datei finde ich nicht, oder sie ist leer: ${1:-(keine genannt)}"; }
@@ -209,7 +253,8 @@ start() {
     ! unfertig || exit 1 # `aufraeumen` says which command to type
     systemctl start --no-block moss.target
     if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then
-        sag "moss startet. In einer Minute zeigt 'sudo mossd status', ob alles läuft."
+        sag "moss startet."
+        weiter "In einer Minute zeigt 'sudo mossd status', ob alles läuft."
     else
         sag "Die Uhr ist noch nicht aus dem Netz gestellt. moss startet von selbst, sobald das Internet da ist."
     fi
@@ -235,70 +280,57 @@ vor() { # how long ago: vor SEKUNDEN_SEIT_1970
 vor_datei() { # by the time of a file
     if [[ -f $1 ]]; then vor "$(date -r "$1" +%s)"; else sag "noch nie"; fi
 }
+zeile() { # zeile LABEL CHECK: one line of the overview, from checks.sh
+    "pruefe_$2"
+    printf '%-17s %s\n' "$1:" "$WAS"
+}
 status() {
     local name wert lauf fremd=0
-    if offen; then sag "Datenbereich:     offen"; else sag "Datenbereich:     ZU. Zuerst: sudo mossd unlock"; fi
+    # shellcheck source=deploy/pi/checks.sh
+    . "$HIER/checks.sh"
+    zeile Datenbereich bereich
+    pruefe_abgebrochen
+    [[ $ZUSTAND != kaputt ]] || printf '%-17s %s\n' "Abgebrochen:" "$WAS"
+    zeile Einrichtung einrichtung
     for name in bridge chat; do
-        printf '%-17s %s\n' "$name:" "$(systemctl show -p ActiveState --value "moss-$name.service")"
+        wert=$(dienst "$name" ActiveState)
+        case $wert in
+            active) ;;
+            inactive) wert+=". Einschalten: sudo mossd start" ;;
+            *) wert+=". Warum: journalctl -u moss-$name -n 20. Neu starten: sudo mossd stop, dann sudo mossd start" ;;
+        esac
+        printf '%-17s %s\n' "$name:" "$wert"
     done
     [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] ||
-        sag "Uhr:              NICHT aus dem Netz gestellt. Nach einem Neustart wartet moss, bis das Internet da ist"
+        sag "Uhr:              NICHT aus dem Netz gestellt. Nach einem Neustart wartet moss, bis das Internet da ist. Ist es da:
+                  sudo systemctl restart systemd-timesyncd"
     for name in calendar backup upload watch; do
-        wert=$(systemctl show -p Result --value "moss-$name.service")
-        lauf=$(systemctl show -p InactiveExitTimestamp --value "moss-$name.service")
+        wert=$(dienst "$name" Result)
+        lauf=$(dienst "$name" InactiveExitTimestamp)
         case $name-$wert in
             watch-exec-condition) wert="nichts zu tun" ;;
             watch-success) wert="hat die Brücke neu gestartet, sie hatte kein Konto" ;;
             *-success) wert="gut" ;;
-            *) wert="FEHLER ($wert): journalctl -u moss-$name" ;;
+            *) wert="FEHLER ($wert): journalctl -u moss-$name, noch einmal: sudo systemctl start moss-$name" ;;
         esac
-        [[ $(systemctl show -p ActiveState --value "moss-$name.service") != activating ]] || wert="läuft gerade"
+        [[ $(dienst "$name" ActiveState) != activating ]] || wert="läuft gerade"
         if [[ -z $lauf ]]; then lauf="noch nicht gelaufen"; else lauf+=", $wert"; fi
-        printf '%-17s %s, Zeitplan %s\n' "$name:" "$lauf" \
-            "$(systemctl show -p ActiveState --value "moss-$name.timer")"
+        wert=$(systemctl show -p ActiveState --value "moss-$name.timer")
+        [[ $wert == active ]] || wert+=" (sudo mossd start)"
+        printf '%-17s %s, Zeitplan %s\n' "$name:" "$lauf" "$wert"
     done
-    wert=""
-    [[ ! -f $DATEN/leben/moss || -L $DATEN/leben/moss ]] || read -r -n 12 wert <"$DATEN/leben/moss" || true
-    if [[ ! $wert =~ ^[1-9][0-9]{0,11}$ ]]; then
-        wert="noch keins"
-    elif (($(date +%s) - wert < 1200)); then
-        wert=$(vor "$wert")
-    else
-        wert="$(vor "$wert"): moss arbeitet NICHT. Eben erst gestartet? Dann in 5 Minuten noch einmal"
+    zeile "letztes Zeichen" zeichen
+    zeile "letzte Sicherung" sicherung
+    zeile "am Mac angekommen" mac
+    zeile "in Google Drive" drive
+    wert=$(vor_datei /etc/moss/monat)
+    if [[ ! -f /etc/moss/monat ]] || (($(alter /etc/moss/monat) > 3456000)); then # 40 days
+        wert+=". Einmal im Monat: sudo mossd monthly"
     fi
-    sag "letztes Zeichen:  $wert"
-    name=$(neueste)
-    if [[ -n $name ]]; then wert="$name, $(vor_datei "$AUSGANG/$name")"; else wert="noch keine"; fi
-    sag "letzte Sicherung: $wert"
-    sag "am Mac angekommen: $(vor_datei /var/lib/moss-abholen/angekommen)"
-    if [[ ! -f $DATEN/drive/.config/moss/google-drive-token.json ]]; then
-        wert="nicht eingerichtet"
-    else
-        wert=$(vor_datei "$STAND/upload/gut")
-        [[ ! -e $STAND/upload/anmelden ]] || wert+=". Google verlangt eine neue Anmeldung: sudo mossd drive login"
-    fi
-    sag "in Google Drive:  $wert"
-    sag "Monatslauf:       $(vor_datei /etc/moss/monat)"
+    sag "Monatslauf:       $wert"
     wert=$(readlink "${HIER%/deploy/pi}" || true)
-    sag "Version:          ${wert##*/}"
-    # moss says at its start when the release does not fit; only the present run counts.
-    lauf=$(systemctl show -p InvocationID --value moss-chat.service)
-    if [[ ! -e $DATEN/chat/.config/moss/claude-release.json ]]; then
-        wert="fehlt"
-    elif [[ ! -e $DATEN/chat/.config/moss/claude.env ]]; then
-        wert="abgelegt, aber der Schlüssel fehlt: sudo mossd set claude-key"
-    elif [[ -z $lauf ]]; then
-        wert="abgelegt, der Chat läuft nicht"
-    else
-        case $(journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf") in
-            *'gültige Freigabe fehlt'*) wert="passt nicht zu dieser Version, Claude hilft nicht beim Verstehen" ;;
-            *'Claude lässt sich nicht einrichten'* | *'claude off until restart'*)
-                wert="abgelegt, aber Claude ist AUS: journalctl -u moss-chat, oft ist es der Schlüssel" ;;
-            *'Der Chat über Signal läuft'*) wert="abgelegt, nichts beanstandet" ;;
-            *) wert="abgelegt. Ob sie passt, steht nicht im Log: sudo mossd stop, dann sudo mossd start" ;;
-        esac
-    fi
-    sag "Claude-Freigabe:  $wert"
+    sag "Version:          $(version "${wert##*/}")"
+    zeile Claude-Freigabe freigabe
     if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
         read -r wert </sys/class/thermal/thermal_zone0/temp
         sag "Hitze:            $((wert / 1000)) °C (ab 80 bremst der Pi)"
@@ -320,6 +352,10 @@ status() {
 
 # ---- Signal
 
+nicht_geschickt() { # the one end of `add account` after which it may simply be done again: 4 says so to `setup`
+    printf '%s Nichts wurde geschickt.\n' "$1" >&2
+    exit 4
+}
 add_account() {
     local id key antwort
     # Each try leaves an entry beside `accounts.json`, also one that failed.
@@ -331,22 +367,28 @@ add_account() {
     frag_geheim key "Recovery Key:"
     id=${id//[[:space:]-]/}
     key=${key//[[:space:]]/}
-    [[ $id =~ ^[0-9A-Fa-f]{32}$ ]] || halt "Die Account ID hat 32 Zeichen, 0-9 und a-f. Nichts wurde geschickt."
-    [[ $key =~ ^[0-9A-Za-z#=]{64}$ ]] || halt "Der Recovery Key hat 64 Zeichen. Nichts wurde geschickt."
+    [[ $id =~ ^[0-9A-Fa-f]{32}$ ]] || nicht_geschickt "Die Account ID hat 32 Zeichen, 0-9 und a-f."
+    [[ $key =~ ^[0-9A-Za-z#=]{64}$ ]] || nicht_geschickt "Der Recovery Key hat 64 Zeichen."
     pausiere moss-bridge.service
     antwort=$(
         printf '{"jsonrpc":"2.0","id":1,"method":"register","params":{"account":"%s","recoveryKey":"%s"}}\n' \
             "$id" "$key" | als bridge -- "$SIGNAL_CLI" --scrub-log jsonRpc --receive-mode manual
     ) || true
     case $antwort in
-        *'"result"'*) sag "Das Konto ist da. Hat es noch keinen Benutzernamen: sudo mossd set username NAME
-Hat es einen, dann weiter: sudo mossd find id" ;;
+        *'"result"'*)
+            sag "Das Konto ist da."
+            weiter "Hat es noch keinen Benutzernamen: sudo mossd set username NAME
+Hat es einen, dann weiter: sudo mossd find id"
+            ;;
         *'key is incorrect'* | *'Invalid recovery key'*)
             halt "Ein Wert stimmt nicht, nichts ist umgezogen. Vergleiche beide, dann: sudo mossd reset account" ;;
         *'Rate limit reached'*)
             halt "Signal bremst, nichts ist umgezogen. Warte mindestens einen Tag, dann: sudo mossd reset account" ;;
         *'TOTP token is required'*) halt "Signal verlangt einen zweiten Code, nichts ist umgezogen. Bitte nachfragen." ;;
-        *'already registered'*) sag "Ein früherer Versuch hat geklappt. Weiter: sudo mossd find id" ;;
+        *'already registered'*)
+            sag "Ein früherer Versuch hat geklappt."
+            weiter "Weiter: sudo mossd find id"
+            ;;
         *) halt "Unklar, ob das Konto umgezogen ist. Nicht wiederholen, sondern: sudo mossd find id
 (docs/signal.md, Schritt 3, Tabelle)" ;;
     esac
@@ -374,8 +416,8 @@ Er hat 3 bis 32 Zeichen, nur a bis z, Ziffern und _, und vorn keine Ziffer. Beis
 Steht dort 'No local users found', dann zuerst: sudo mossd add account"
     als bridge -- "$SIGNAL_CLI" --scrub-log updateProfile --given-name moss </dev/null ||
         sag "Nur der angezeigte Name \"moss\" ließ sich nicht setzen. Das macht nichts." >&2
-    sag "Der Benutzername steht oben. Die Zahl am Ende gehört dazu: Nur mit ihr findet man moss bei Signal.
-Weiter: sudo mossd find id"
+    sag "Der Benutzername steht oben. Die Zahl am Ende gehört dazu: Nur mit ihr findet man moss bei Signal."
+    weiter "Weiter: sudo mossd find id"
 }
 find_id() {
     local wort
@@ -481,13 +523,15 @@ set_claude_release() {
     ! grep -q client_secret "$1" || halt "Das ist die Datei von Google: sudo mossd set google-client"
     ablegen chat "$DATEN/chat/.config/moss/claude-release.json" <"$1"
     systemctl try-restart moss-chat.service
-    sag "Abgelegt. Ob sie zu dieser Version passt, zeigt in einer Minute 'sudo mossd status'."
+    sag "Abgelegt."
+    weiter "Ob sie zu dieser Version passt, zeigt in einer Minute 'sudo mossd status'."
 }
 set_google_client() {
     datei "${1:-}"
     grep -q client_secret "$1" || halt "Das ist nicht die Datei von Google (google-client.json)."
     ablegen calendar "$DATEN/kalender/.config/moss/google-client.json" <"$1"
-    sag "Abgelegt. Lösche jetzt deine Kopie: $1"
+    sag "Abgelegt."
+    weiter "Lösche jetzt deine Kopie: $1" # that of the guide is removed by deploy/mac/pi.sh
 }
 calendar_login() { moss calendar moss.calendar --db "$DB" --login --port 8765; }
 calendar_show() { moss calendar moss.calendar --db "$DB" --show; }
@@ -509,7 +553,8 @@ set_backup_key() {
     ! grep -q 'PRIVATE KEY' "$1" || halt "Das ist der PRIVATE Schlüssel. Er gehört nur in den Passwortmanager. Lösche die Datei."
     grep -q '^-----BEGIN PGP PUBLIC KEY BLOCK-----' "$1" || halt "Das ist kein öffentlicher Schlüssel."
     install -m 0644 "$1" "$SCHLUESSEL"
-    sag "Abgelegt. Probiere es gleich aus: sudo mossd backup"
+    sag "Abgelegt."
+    weiter "Probiere es gleich aus: sudo mossd backup"
 }
 backup() { moss backup moss.backup make --db "$DB" --to "$AUSGANG" --key "$SCHLUESSEL"; }
 
@@ -613,10 +658,8 @@ haupt() {
     [[ $(id -u) == 0 ]] || halt "Bitte mit sudo: sudo mossd $befehl"
     trap aufraeumen EXIT
     trap 'exit 130' INT TERM HUP
-    case $befehl in # before anything can stop them: who knows the command pastes at once
-        # not `reset account`: it asks ja/nein first, and that answer must be seen
-        restore | "set claude-key" | "add account" | "add parent" | "move parent") einfuegen ;;
-    esac
+    # Before anything can stop them: who knows the command pastes at once. `setup` asks for secrets in between.
+    if [[ $befehl == setup ]] || ist_geheim "$befehl"; then einfuegen; fi
     case $befehl in # each one is a function with this name
         unlock | start | stop | status) "$befehl" ;;
         "set backup-key") set_backup_key "$@" ;;

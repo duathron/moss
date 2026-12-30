@@ -30,7 +30,16 @@ PASTES = {  # what stands before the command, and what comes when it asks
     # Good without the throwing away too: it shows that the command ends.
     "a lost window": ("", [KEY[:HALF], 0.3, REST[0], GONE]),
 }
-THROWN_AWAY = "        verwirf\n"  # the line of `mossd` that the null control of the job `pi` takes out
+THROWN_AWAY = "\n        verwirf\n"  # the line at the end of `mossd` that the null control of the job `pi` takes out
+
+
+def states(said: str) -> list[dict[str, str]]:
+    """The lists that `mossd setup` has shown: {step: state}."""
+    found = []
+    for part in said.split("So steht es:\n")[1:]:
+        rows = [line for line in part.split("\n\n")[0].splitlines() if line.startswith("  ")]
+        found.append({row[18:].split(":")[0]: row[2:18].strip() for row in rows})
+    return found
 
 
 class Shell:

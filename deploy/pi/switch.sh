@@ -24,7 +24,6 @@ laufend() { # the commit that runs
     [[ ${ziel##*/} =~ ^[0-9a-f]{40}$ ]] || halt "Ich erkenne nicht, welche Version hier läuft. Nichts geändert."
     sag "${ziel##*/}"
 }
-tag_von() { git -C "$REPO" show -s --format=%cd --date=format:%d.%m.%Y "$1"; }
 
 gesichert() { # a backup, or a yes to one that moss cannot read as a whole: else one bad entry would forbid its own repair
     local davor

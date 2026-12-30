@@ -1,7 +1,8 @@
 # moss on the Raspberry Pi (operator)
 
-**Done once on a real Pi 5** (29 December 2026, invented data): steps 1 to 4, in step 5 Signal, the login at Google and a
-test calendar, and in step 6 the start, `Hilfe`, `mossd check` (`Die Wand hält.`), a backup and the way back from it.
+**Done once on a real Pi 5** (29 December 2026, invented data): steps 1 to 3, then by single commands the key, Signal, the
+login at Google, a test calendar and the start; `Hilfe`, `mossd check` (`Die Wand hält.`), a backup and the way back.
+**The guided way of step 4 has not run on a real Pi yet.**
 After that one `mossd update`, the Mac that fetches the backups, and the login and first upload to Google Drive. Then a
 power cut: the plug was out for a few minutes, and once the data area was unlocked, everything was `active` again. For
 everything else there is no report from a Pi yet: the scripts run in CI on another Linux, with a stand-in for Signal.
@@ -104,7 +105,7 @@ sudo sh /opt/moss/repo/deploy/pi/setup.sh
 It asks for this password three times. If the data area is already there, it asks only for its password, or for nothing
 when it is open.
 
-**Good:** `Fertig. Weiter in docs/pi.md mit Schritt 4.` Without this line step 3 is not done.
+**Good:** `Fertig.` and `Weiter: sudo mossd setup`. Without this line step 3 is not done.
 
 | It says | What to do |
 |---|---|
@@ -115,131 +116,76 @@ when it is open.
 
 Without this password only a backup helps. Nobody can reset it.
 
-## 4. The key for the backups (5 minutes)
+## 4. Everything else, with one command (30 minutes)
 
-On the Mac do step 1 of `docs/backup.md`: it puts the private key into your password manager and leaves the public one in
-`~/moss-backup-public.asc`. Then, on the Mac:
+**Not tried yet on a real Pi.** The commands it starts are the ones of the table below, and those have run there.
 
-```sh
-scp ~/moss-backup-public.asc NAME@moss.local:
-```
+Lay ready, on the Mac or in your password manager. What is missing you can add later, the command says so:
 
-On the Pi:
+- the public key for the backups: step 1 of `docs/backup.md`
+- Account ID and Recovery Key of moss at Signal: step 1 of `docs/signal.md`
+- your key for Claude, and the release that a measured run has written: the file that the `--assign` run of
+  `scripts/eval_llm.py` wrote to its `--out`
+- the file of Google: step 2 of `docs/calendar.md`. The app there must stand on "In production", or the login ends after
+  seven days.
+- your phone, and that of the second parent
 
-```sh
-sudo mossd set backup-key moss-backup-public.asc
-```
-
-**Good:** `Abgelegt.` (The backup itself works only after step 5.) If it says `mossd: command not found`, the second
-run of step 3 is missing.
-
-## 5. Accounts (15 minutes)
-
-**Signal.** Account ID and Recovery Key are in your password manager (`docs/signal.md`, step 1 says what they look like).
-This logs the other device out:
+Then **on the Mac**, in the folder of the repo:
 
 ```sh
-sudo mossd add account
+sh deploy/mac/pi.sh NAME@moss.local ~/moss-eval/COMMIT/freigabe.json
 ```
 
-**Good:** `Das Konto ist da.` Above it can stand `Fatal error: java.lang.InterruptedException: null`: harmless, the
-account works all the same. If it says anything else, do what it says and do not simply repeat it.
+(Without a release leave the last word out.) It brings the files over into the memory of the Pi, opens the tunnel for the
+logins at Google and starts `sudo mossd setup` in the same window. That shows a list of what is done and what is not,
+and goes through what is not: one sentence what it is for, then `ja` or `nein`. If something fails it says why and goes on
+with what works without it. At the end the list comes again. It takes no private key along, and removes its copies.
 
-From here on nearly every command prints `INFO AccountHelper - The Signal protocol expects that incoming messages are
-regularly received.` That is harmless too: moss fetches them as soon as it runs.
+**Start it again whenever you like**: also weeks later, and also when something is broken. It looks at what is really
+there, asks nothing that is done, and never deletes or replaces anything. On the Pi itself `sudo mossd setup` does the
+same, only without the files of the Mac; at the logins it says which line opens the tunnel.
 
-**The user name.** Without one nobody can write to moss first. If the account has none, for example because the app did
-not let you set it, choose one without your family name (3 to 32 characters: letters without umlauts, digits, `_`, no
-digit first):
+Good to know on the way:
 
-```sh
-sudo mossd set username USERNAME
-```
+- **Signal.** This logs the other device out. moss never tries the takeover a second time by itself, because that can lock
+  the account: if it ends unclear, do what stands there. `Fatal error: java.lang.InterruptedException: null` and `INFO
+  AccountHelper - …` are harmless.
+- **The user name.** The number at its end belongs to it: both of you type all of it into the search of Signal. The
+  command can show it only if `signal-cli` knows it, else it says `nicht zu sehen`. If the account already has a name,
+  leave the field empty.
+- **You.** The code word is one nobody can guess. If two identifiers appear, somebody else knows the word: take neither,
+  and use a new one.
+- **Google.** Choose **the account of moss** in the browser, and show the address to nobody while it waits.
 
-**Good:** `Your new username: …`, the name with a dot and a number at its end. **The number belongs to the name.** Both
-of you type all of it into the search of Signal to find moss. Keep it to yourselves.
+**Good:** in the last list everything is `fertig`, except what you left out.
 
-**You.** Think of a code word nobody can guess. The command waits for you to send it to moss from your phone. While it
-runs moss does not listen: what anybody else writes to it then is lost.
+| It says | What to do |
+|---|---|
+| `Der Anschluss 8765 ist auf diesem Mac belegt` | Close the other window with the Pi, then once more |
+| `command not found` | The second run of step 3 is missing |
+| `Der Ordner … passt nicht zu der Version, die läuft` | Do not start `setup.sh`, it would change the version without a backup. Ask |
+| `Das mache ich nicht von selbst` | That would replace something. The command stands behind it; read what it says first |
 
-```sh
-sudo mossd find id
-```
+**One by one.** Each step is also a command of its own (`sudo mossd …`), for later and for replacing something:
 
-It prints your identifier, 36 characters. If it prints two, somebody else knows the word: take neither, and do it
-again with a new word. Copy it and paste it into the next one (it stays invisible):
+| What | Command |
+|---|---|
+| key for the backups | `set backup-key FILE` |
+| Signal account; a wrong value, or a new try from the beginning | `add account`; `reset account` |
+| user name | `set username USERNAME` |
+| a parent | `find id`, then `add parent`. A wrong one: `move parent 1` |
+| Claude | `set claude-key`, `set claude-release FILE` |
+| Google | `set google-client FILE`, `calendar login` |
+| calendars | `calendar show`, `calendar allow 1 both` (instead of `both` the number of one parent), `calendar read` |
 
-```sh
-sudo mossd add parent
-```
+A file for it first goes into the memory of the Pi, never onto the unencrypted card:
+`scp FILE NAME@moss.local:/dev/shm/`. The tunnel for a login, in a second window on the Mac:
+`ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 NAME@moss.local`.
 
-**Good:** `member 1`. For the second parent do both once more, with their phone: `member 2`. A wrong one:
-`sudo mossd move parent 1` asks for the right identifier.
+## 5. Try it (10 minutes)
 
-**Claude.** First your key, then the release that a measured run has written on the Mac. On the Pi:
-
-```sh
-sudo mossd set claude-key
-```
-
-On the Mac. The release is the file that the `--assign` run of `scripts/eval_llm.py` wrote to its `--out`, here
-`freigabe.json` in a folder named after the measured `COMMIT`:
-
-```sh
-scp ~/moss-eval/COMMIT/freigabe.json NAME@moss.local:/dev/shm/claude-release.json
-scp ~/.config/moss/google-client.json NAME@moss.local:/dev/shm/
-```
-
-(`/dev/shm` is memory: the secret in the file of Google never gets onto the unencrypted card.
-Keep the window on the Pi open meanwhile: the system may clear that place when you log out.)
-
-On the Pi:
-
-```sh
-sudo mossd set claude-release /dev/shm/claude-release.json
-sudo mossd set google-client /dev/shm/google-client.json
-rm /dev/shm/claude-release.json /dev/shm/google-client.json
-```
-
-**Google.** The app must stand on "In production", or the login ends after seven days (`docs/calendar.md`, 2.3). The
-browser runs on the Mac, so open a **second window on the Mac** for a tunnel and leave it open:
-
-```sh
-ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 NAME@moss.local
-```
-
-In that window:
-
-```sh
-sudo mossd calendar login
-```
-
-Open the printed address in the browser on the Mac, choose **the account of moss**, allow reading. **Good:**
-`Angemeldet, nur zum Lesen.` Show the address to nobody while it waits.
-
-```sh
-sudo mossd calendar show
-sudo mossd calendar allow 1 both
-sudo mossd calendar read
-```
-
-If `calendar show` lists your own calendars, it was the wrong account: `docs/calendar.md`, step 3. Instead of `both` the
-number of one parent makes a calendar private to them.
-
-## 6. Start and try it (10 minutes)
-
-```sh
-sudo mossd start
-```
-
-Wait three minutes, then:
-
-```sh
-sudo mossd status
-```
-
-**Good:** `bridge:` and `chat:` are `active`, and `letztes Zeichen` is a few minutes old at most. If not, look at
-`journalctl -u moss-chat -n 20`; the table "What moss says" in `docs/signal.md` explains the lines.
+If `sudo mossd status` does not show `bridge:` and `chat:` as `active`, look at `journalctl -u moss-chat -n 20`; the table
+"What moss says" in `docs/signal.md` explains the lines.
 
 1. Write `Hilfe` to moss from your phone. The answer comes.
 2. The wall between the services, and that a service over its memory limit is ended. It must end with `Die Wand hält.`;
@@ -290,7 +236,7 @@ This does not work from outside your home, and not from a phone.
 
 ## What a second parent needs
 
-To write with moss: nothing but the entry in step 5. To wake it after a power cut while you are away: a computer at home,
+To write with moss: nothing but their entry in step 4. To wake it after a power cut while you are away: a computer at home,
 a login of their own on the Pi, and the password of the data area in **their** password manager. The login, with their
 public key instead of `ssh-ed25519 ...`:
 
@@ -308,7 +254,8 @@ private to one parent.
 
 | You want | Command (always with `sudo` before it) |
 |---|---|
-| see how it is | `mossd status` |
+| see how it is; each bad line names its repair | `mossd status` |
+| something is broken, missing or was left out | `mossd setup`, or on the Mac `sh deploy/mac/pi.sh NAME@moss.local` if a file of the Mac is needed |
 | stop it, start it | `mossd stop` (up to 100 seconds), `mossd start` |
 | a parent has a new phone, moss is silent for them | `mossd verify parent`. Ask them in person or call them yourself, **never within Signal**: a stranger may answer there. The 60 digits come **from the phone**, never from a message |
 | a parent has a new Signal account | `mossd find id`, then `mossd move parent N` |
@@ -390,7 +337,8 @@ Lass das Fenster offen, bis `Fertig` dasteht. moss schweigt solange. Was ihr in 
 moss zuerst, stellt um und wartet auf ein Lebenszeichen der neuen Version. Steht vor der Frage `ACHTUNG: Danach hilft
 Claude beim Verstehen erst wieder mit einer neuen Freigabe`: Ohne sie läuft moss weiter, versteht aber weniger. Du
 kannst `nein` sagen und das Update später machen, oder die Datei danach mit `sudo mossd set claude-release FILE`
-ablegen. Steht da `Zu dieser Version gehört noch ein Schritt`: Warte auf `Fertig`, dann tippe die genannte Zeile ab.
+ablegen. Steht am Ende `Zu dieser Version gehört noch ein Schritt am System`: `ja`, dann macht es ihn gleich.
+Mit `nein` holst du ihn später nach: `sudo mossd setup`.
 
 **`sudo mossd rollback`** bringt die Version vor dem letzten Update wieder. Meist bleibt jeder Eintrag. Hat das Update
 die Datenbank umgebaut, geht es nur mit der Kopie von davor: moss nennt dir Tag und Uhrzeit und fragt. **Alles seit
@@ -402,7 +350,7 @@ antwortet. Tut sie es nicht, läuft wieder die alte. Danach fragt es nach einem 
 Stromausfall `sudo mossd unlock`.
 
 Ist etwas abgebrochen (Strom weg, Fenster zu, Strg-C), ist nichts verloren. Anmelden, `sudo mossd unlock`, und tun,
-was dasteht:
+was dasteht. Weißt du nicht weiter: `sudo mossd setup` sieht nach, was fehlt, und bietet es an.
 
 | Es steht da | Was tun |
 |---|---|
@@ -444,7 +392,7 @@ Never use `fsck -y`: it can throw data away.
    sudo sh /opt/moss/repo/deploy/pi/setup.sh
    ```
 
-   At its end the script sends you to step 4 of the set-up. **Not this time: go on here, and do not start moss yet.**
+   At its end the script sends you to `sudo mossd setup`. **Not this time: go on here, and do not start moss yet.**
    If it says `fehlt der Platz`: make no room, take a new card and follow "A new device".
 4. `sudo mossd restore` takes the newest backup on this Pi. Only if there is none or it fails, take the one from the Mac
    ("A new device", step 3). Then `sudo mossd swap`. What came after that backup is missing.
@@ -473,12 +421,12 @@ A card that breaks once often does it again. Think of an SSD.
    On the Mac: `ssh-keygen -R moss.local`. Else ssh refuses the new one: `REMOTE HOST IDENTIFICATION HAS CHANGED`.
    The hourly job of the Mac now reports an error until step 3 here is done, first `Der Pi weist sich anders aus als
    bisher`. That is right: it never accepts a new device by itself. The backups in iCloud stay as they are.
-2. On the new one steps 1 to 4 (step 4 only the copying, the key stays the same). Your first login in step 1 asks
+2. On the new one steps 1 to 3. Your first login in step 1 asks
    whether you trust the new device; after your `yes` the hourly job trusts it too. **Do not start moss before step 3
    here is done:** an empty moss makes empty backups, and three of them can push the good ones out of iCloud. If a
    command says `Der Datenbereich ist noch zu` because the Pi was restarted: `sudo mossd unlock`, and `sudo mossd stop`
    right after it.
-3. Bring the newest backup to it and put it in place, before anything of step 5. On the Mac:
+3. Bring the newest backup to it and put it in place, before step 4. On the Mac:
 
    ```sh
    cd "$HOME/Library/Mobile Documents/com~apple~CloudDocs/moss-sicherung"
@@ -494,9 +442,8 @@ A card that breaks once often does it again. Think of an SSD.
    ```
 
    Do not rename the file: moss reads the day from its name.
-4. Step 5 without `mossd set username`, `mossd find id` and `mossd add parent`, then step 6. If the backups went into
-   Google Drive, log in there anew too: `sudo mossd drive login`. The Signal account always
-   comes with the Recovery Key, never as a copy of a folder. Your phone will say that the safety number of moss has
+4. Steps 4 and 5. The parents are already in the backup; at the user name leave the field empty, moss keeps the one it
+   has. The Signal account always comes with the Recovery Key, never as a copy of a folder. Your phone will say that the safety number of moss has
    changed; this one time that is expected.
 5. When all works, wipe the old one: write a new system on its card.
 

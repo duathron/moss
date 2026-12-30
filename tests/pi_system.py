@@ -23,7 +23,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from pi_terminal import PASTES, THROWN_AWAY, paste
+from pi_terminal import PASTES, THROWN_AWAY, paste, states
 
 HERE = Path(__file__).resolve().parent.parent
 REPO = Path("/opt/moss/repo")
@@ -294,6 +294,11 @@ def real_signal_cli() -> None:
     others = [path for path in DATA.rglob("*signal-cli*") if not path.is_relative_to(DATA / "bruecke")]
     others += [path for home in ("/root", "/home") for path in Path(home).glob("**/.local/share/signal-cli")]
     check("and nowhere else", not others, others)
+    # What it leaves is what `look.py` must understand: a try without an account is never offered again.
+    tried = [path for path in (SIGNAL_DATA / "data").glob("*") if not path.name.startswith("accounts.json")]
+    shown = states(moss("setup", typed="nein\n" * 12).stdout)
+    is_right = bool(shown) and shown[0]["Signal-Konto"] == ("kaputt" if tried else "offen")
+    check("`setup` understands what the real program leaves", is_right, (tried, shown))
     look = moss("check")
     check("the wall holds with the real program", look.returncode == 0, look.stdout + look.stderr)
     if SIGNAL_DATA.exists():
@@ -553,6 +558,36 @@ def start() -> None:
     print(moss_good("status", "status", says="offen"))
 
 
+def guide() -> None:
+    """`mossd setup` on a device that is nearly done. It changes nothing without a yes."""
+    began = show("moss-chat", "InvocationID")
+    said = moss_good("setup", "setup", typed="nein\n" * 12, says="Das kann nur ein Mensch prüfen")
+    [first, last] = states(said)
+    good = (
+        "Datenbereich",
+        "Abgebrochenes",
+        "Einrichtung",
+        "Schlüssel für die Sicherung",
+        "Signal-Konto",
+        "Benutzername",
+    )
+    good += ("Schlüssel für Claude", "Datei von Google", "Sicherung")
+    check("it sees what is done", {first[one] for one in good} == {"fertig"}, said)
+    check("and what is not", (first["Eltern"], first["Anmeldung beim Kalender"]) == ("offen", "offen"), said)
+    # moss has just been started, and the guide waits for its first sign of life. That comes without a yes.
+    came, now = first.pop("moss"), last.pop("moss")
+    check("the sign of life has come", came in ("offen", "fertig") and now == "fertig", said)
+    is_same = first == last and show("moss-chat", "InvocationID") == began
+    check("a no changes nothing", is_same, (said, began, show("moss-chat", "InvocationID")))
+    settings = Path("/etc/apt/apt.conf.d/52moss")
+    shipped = settings.read_text()
+    settings.write_text("// old\n")
+    said = moss_good("setup, a step of setup.sh", "setup", typed="ja\n" + "nein\n" * 12)
+    shown = [one["Einrichtung"] for one in states(said)]
+    check("it makes up for a step of setup.sh", (shown, settings.read_text()) == (["offen", "fertig"], shipped), said)
+    check("moss went on running", show("moss-chat", "InvocationID") == began)
+
+
 def wall() -> None:
     done = moss("check")
     print(done.stdout)
@@ -719,15 +754,15 @@ def seen_during(program: Path, private: str) -> tuple[subprocess.CompletedProces
     return done, found
 
 
+KEY_IN_RUN = (  # (line of `mossd`, the one of before)
+    ("| als backup -- \\\n", "| als backup -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n"),
+    ('GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1\n', "GNUPGHOME=$RUNTIME_DIRECTORY\n"),
+)
+
+
 def restore(private: str) -> None:
     source = (PI / "mossd").read_text()
-    for new, old in (
-        (
-            "| als backup -- \\\n",
-            "| als backup -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n",
-        ),
-        ('GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1\n', "GNUPGHOME=$RUNTIME_DIRECTORY\n"),
-    ):
+    for new, old in KEY_IN_RUN:
         assert source.count(new) == 1, new
         source = source.replace(new, old)
     before = Path("/opt/moss/mossd-alt")
@@ -765,7 +800,7 @@ def pasted_key() -> None:
     source = (PI / "mossd").read_text()
     assert source.count(THROWN_AWAY) == 1
     without = Path("/opt/moss/mossd-ohne")
-    without.write_text(source.replace(THROWN_AWAY, ""))
+    without.write_text(source.replace(THROWN_AWAY, "\n"))
     without.chmod(0o755)
     screen, history = at_shell(without, "Ctrl-C")
     check("null: without the throwing away it does", "kunstwort" in history, (screen, history))
@@ -1246,6 +1281,7 @@ def services() -> None:
     attempt(upload)
     attempt(fetch, is_possible=bool(private))
     attempt(start)
+    attempt(guide, is_possible=comes_up())
     attempt(wall)
     for row in (socket_folder, who_am_i, crash, account_watch, safety_number):
         attempt(row, is_possible=comes_up())

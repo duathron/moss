@@ -13,6 +13,8 @@
 KOMMT=${1:-}
 [[ -z $KOMMT || ($KOMMT =~ ^/dev/shm/moss-setup\.[A-Za-z0-9]{6}$ && -d $KOMMT && ! -L $KOMMT) ]] ||
     halt "Diesen Ordner kenne ich nicht. Hier auf dem Pi reicht: sudo mossd setup"
+WER=${SUDO_USER:-NAME}
+[[ $WER =~ ^[a-z_][a-z0-9_-]*$ ]] || WER=NAME
 SCHRITTE=(bereich abgebrochen einrichtung schluessel konto name eltern claude freigabe google anmeldung kalender moss
     sicherung drive mac)
 
@@ -94,8 +96,7 @@ Halte Account ID und Recovery Key aus dem Passwortmanager bereit."
 mach() { # mach WORDS ...: one command of mossd. Ctrl-C ends it, and here goes on what comes next.
     local rc=0
     trap : INT
-    # Commands that ask for a secret leave the terminal as they find it: there it stays dark.
-    [[ -z $TASTEN || " $* " =~ ^\ (add\ |set\ claude-key) ]] || stty echo
+    [[ -z $TASTEN ]] || ist_geheim "$*" || stty echo
     MOSSD_GUIDE=ja "$HIER/mossd" "$@" || rc=$?
     [[ -z $TASTEN ]] || sperre
     trap 'exit 130' INT
@@ -110,30 +111,47 @@ frag_sichtbar() { # like `frag`, after what is left of a paste is gone
     frag "$1" "$2"
     [[ -z $TASTEN ]] || sperre
 }
+TUNNEL="    ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 $WER@moss.local"
 tunnel() {
     if [[ -n $KOMMT ]]; then
         sag "Der Weg vom Mac hierher ist offen. Kopiere gleich die Adresse in den Browser am Mac."
         return
     fi
-    local wer=${SUDO_USER:-NAME}
-    [[ $wer =~ ^[a-z_][a-z0-9_-]*$ ]] || wer=NAME
     sag "Der Browser läuft am Mac. Öffne dort zuerst ein zweites Fenster und lass es offen:
-    ssh -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 $wer@moss.local
+$TUNNEL
 Kopiere dann die Adresse, die gleich erscheint, in den Browser am Mac."
+}
+von_hand() { # von_hand STEP: how to replace what is there, line by line. This guide does not do it.
+    local befehl="sudo mossd set backup-key"
+    case $1 in
+        schluessel | freigabe)
+            [[ $1 == schluessel ]] || befehl="sudo mossd set claude-release"
+            sag "Willst du eine neue Datei einsetzen, dann am Mac, mit ihrem Namen statt DATEI:
+    scp DATEI $WER@moss.local:/dev/shm/$DATEI
+und danach hier:
+    $befehl /dev/shm/$DATEI" ;;
+        anmeldung | drive)
+            sag "Wenn dieser Durchgang zu Ende ist, am Mac in einem zweiten Fenster, und lass es offen:
+$TUNNEL
+In diesem Fenster dann den Befehl von oben, und die Adresse, die er zeigt, in den Browser am Mac." ;;
+    esac
 }
 kurz() { # what is open the guide does itself, without the command. A repair by hand must be named.
     [[ $ZUSTAND != offen && $ZUSTAND != frei ]] || WAS=${WAS%%: *}
 }
 liste() { # also says whether something is left to do
     local name wort
-    NOCH="" FREIWILLIG=""
+    NOCH="" FREIWILLIG="" UNKLAR=""
     sag ""
     sag "So steht es:"
     for name in "${SCHRITTE[@]}"; do
         schritt "$name"
         "pruefe_$name"
         case $ZUSTAND in
-            unsichtbar) wort="nicht zu sehen" ;;
+            unsichtbar)
+                wort="nicht zu sehen"
+                [[ -n $WARTEN ]] || UNKLAR+="${UNKLAR:+, }$TITEL"
+                ;;
             frei) wort=freiwillig FREIWILLIG=ja ;;
             *) wort=$ZUSTAND ;;
         esac
@@ -157,7 +175,13 @@ tu_abgebrochen() {
 tu_einrichtung() {
     local rc=0
     trap : INT
-    einrichten || rc=$?
+    # In a shell of its own, so that the lock is free again after it. An update in another window changes the same links.
+    # What was seen before the question can be old by now.
+    (
+        allein
+        pruefe_einrichtung
+        [[ $ZUSTAND != offen ]] || einrichten
+    ) || rc=$?
     trap 'exit 130' INT
     return "$rc"
 }
@@ -273,10 +297,11 @@ gehe() {
     sag "== $TITEL"
     if [[ -n $HAND ]]; then
         sag "Das mache ich nicht von selbst: $WAS"
+        von_hand "$1"
         return 0
     fi
     if erst=$(fehlt_davor); then
-        sag "Kommt später. Davor fehlt: $erst."
+        sag "Kommt später. Zuerst muss fertig sein: $erst."
         return 0
     fi
     sag "$WOZU"
@@ -307,7 +332,6 @@ gehe() {
 # ---- the guide
 
 liste
-[[ -z $NOCH$FREIWILLIG ]] || einfuegen
 if [[ -z $NOCH && -n $FREIWILLIG ]]; then
     sag ""
     ja "Alles Nötige ist fertig. Jetzt noch das Freiwillige ansehen?" || FREIWILLIG=""
@@ -319,10 +343,12 @@ if [[ -n $NOCH$FREIWILLIG ]]; then
     liste
     [[ -z $NOCH$FREIWILLIG ]] || sag "
 Was offen ist, holst du jederzeit nach: sudo mossd setup"
-else
+elif [[ -z $UNKLAR ]]; then
     sag ""
     sag "Mehr ist nicht zu tun."
 fi
+[[ -z $UNKLAR ]] || sag "
+Nicht alles war zu sehen: $UNKLAR. Was du dort tun kannst, steht in der Liste."
 sag "
 Das kann nur ein Mensch prüfen, einmal, bevor echte Daten hineinkommen:
   Hol eine Sicherung zurück, mit dem Schlüssel aus dem Passwortmanager: sudo mossd restore

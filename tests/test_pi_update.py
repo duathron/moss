@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,28 @@ def test_an_update_shows_what_is_new_and_asks(pi):
     assert not list(pi.outbox.iterdir())
 
 
+def test_every_command_names_the_versions_in_the_same_way(pi):
+    def name(commit):
+        day = subprocess.run([*GIT, "-C", up, "show", "-s", "--format=%cs", commit], capture_output=True, timeout=9)
+        return f"{commit[:7]} vom {date.fromisoformat(day.stdout.decode().strip()):%d.%m.%Y}"
+
+    up = pi.folder / "upstream"
+    new, old = name(pi.publish("neu")), name(pi.first)
+    done = pi.run("update", typed="ja\n")
+    said = good(done)
+    assert f"\nJetzt: {old}\nNeu: {new}\n" in said
+    assert f"Jetzt umstellen auf {new}?" in done.stderr
+    assert f"Fertig. Umgestellt von {old} auf {new}." in said
+    assert f"neueste Version: {new}." in good(pi.run("update"))
+    assert f"\nVersion:          {new}\n" in pi.run("status").stdout
+    done = pi.run("rollback", typed="ja\n")
+    said = good(done)
+    assert said.startswith(f"Jetzt: {new}\nZurück auf: {old}\n")
+    assert f"Zurück auf {old}?" in done.stderr
+    assert f"Fertig. Zurückgestellt von {new} auf {old}." in said
+    assert is_whole(pi, pi.first)
+
+
 def test_no_pager_holds_up_an_update_at_a_terminal(pi):
     """The one of the Pi waits for a key when it does not know the terminal."""
     for name in ("less", "pager"):  # the default of git on the Mac and on Debian
@@ -165,7 +188,7 @@ def test_no_pager_holds_up_an_update_at_a_terminal(pi):
     pi.publish("Noch etwas", {"README": ("", "neu")})
     home = pi.folder / "home"
     home.mkdir()
-    screen, _ = paste(home, f"{pi.deploy}/mossd update", ["nein\n"], "Jetzt umstellen?")
+    screen, _ = paste(home, f"{pi.deploy}/mossd update", ["nein\n"], "Jetzt umstellen auf")
     assert "1 file changed" in screen
     assert "Press RETURN" not in screen
 
@@ -386,7 +409,7 @@ def test_locks_that_git_has_left_do_not_block_the_way_back(broken):
 def test_a_broken_clone_does_not_block_the_way_back(broken):
     (broken.folder / "opt/moss/repo/.git/HEAD").write_text("nothing")
     done = broken.run("rollback", typed="ja\n")
-    assert "Fertig" in good(done)
+    assert f"auf {broken.first[:7]} (Tag nicht zu sehen)." in good(done)
     assert "ließ sich nicht umstellen" in done.stderr
     assert broken.running() == broken.first
 

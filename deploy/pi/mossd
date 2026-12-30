@@ -134,6 +134,12 @@ lies_antwort() { # sets `antwort` of `ja`. Where a secret has been pasted the re
     sperre
 }
 sperre() { stty icanon -echo quit undef susp undef; } # Ctrl-Z would hand the rest of the paste to the shell
+ist_geheim() { # does this command ask for a secret first? Then nothing that is typed may be seen, from its start on.
+    case $1 in # not `reset account`: it asks ja/nein first, and that answer must be seen
+        unlock | restore | "set claude-key" | "add account" | "add parent" | "move parent") return 0 ;;
+    esac
+    return 1
+}
 einfuegen() { # from here on, and until this command has ended, nothing that is pasted reaches the shell behind it
     [[ -t 0 && -z $TASTEN ]] || return 0
     TASTEN=$(stty -g)
@@ -146,6 +152,10 @@ verwirf() { # the rest of a paste, until nothing has come for two seconds: a she
         weg=""
         ! read -rs -n 4096 -t 2 weg || weg="x" # an empty line is no end
     done
+}
+version() { # the name of a version for people, of its commit: bee5c56 vom 30.12.2026. Never fails.
+    git -C /opt/moss/repo show -s --abbrev=7 --format='%h vom %cd' --date=format:%d.%m.%Y "${1:-}" -- 2>/dev/null ||
+        sag "${1:0:7} (Tag nicht zu sehen)"
 }
 nummer() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]] || halt "Das ist keine Nummer: ${1:-(leer)}"; }
 datei() { [[ -f ${1:-} && -r $1 && -s $1 ]] || halt "Diese Datei finde ich nicht, oder sie ist leer: ${1:-(keine genannt)}"; }
@@ -319,7 +329,7 @@ status() {
     fi
     sag "Monatslauf:       $wert"
     wert=$(readlink "${HIER%/deploy/pi}" || true)
-    sag "Version:          ${wert##*/}"
+    sag "Version:          $(version "${wert##*/}")"
     zeile Claude-Freigabe freigabe
     if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
         read -r wert </sys/class/thermal/thermal_zone0/temp
@@ -648,10 +658,8 @@ haupt() {
     [[ $(id -u) == 0 ]] || halt "Bitte mit sudo: sudo mossd $befehl"
     trap aufraeumen EXIT
     trap 'exit 130' INT TERM HUP
-    case $befehl in # before anything can stop them: who knows the command pastes at once
-        # not `reset account`: it asks ja/nein first, and that answer must be seen
-        restore | "set claude-key" | "add account" | "add parent" | "move parent") einfuegen ;;
-    esac
+    # Before anything can stop them: who knows the command pastes at once. `setup` asks for secrets in between.
+    if [[ $befehl == setup ]] || ist_geheim "$befehl"; then einfuegen; fi
     case $befehl in # each one is a function with this name
         unlock | start | stop | status) "$befehl" ;;
         "set backup-key") set_backup_key "$@" ;;

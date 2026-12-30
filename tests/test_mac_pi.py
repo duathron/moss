@@ -1,4 +1,4 @@
-"""`deploy/mac/pi.sh`, the one command on the Mac, with an empty HOME. `ssh`, `scp` and `nc` are stand-ins: they do on a
+"""`deploy/mac/pi.sh`, the one command on the Mac, with an empty HOME. `ssh` and `nc` are stand-ins: they do on a
 folder what the real ones would do on the Pi, and nothing reaches the network."""
 
 import os
@@ -14,6 +14,7 @@ from test_pi_fetch import Mac
 SSH = r"""#!/bin/sh
 printf '%s\n' "$*" >>WORLD/ssh-calls
 [ ! -e WORLD/no-pi ] || { echo "ssh: connect to host moss.local: No route to host" >&2; exit 255; }
+[ ! -e WORLD/chatty ] || cat WORLD/chatty
 case " $* " in
 *" -M "* | *" -O exit "*) exit 0 ;;
 *" sudo mossd setup "*)
@@ -26,17 +27,12 @@ esac
 for last; do :; done
 eval "$(printf '%s\n' "$last" | sed 's|/dev/shm|WORLD/shm|g')" | sed 's|WORLD/shm|/dev/shm|g'
 """
-SCP = r"""#!/bin/sh
-printf '%s\n' "$*" >>WORLD/scp-calls
-shift 3
-for last; do :; done
-for one; do [ "$one" = "$last" ] || cp "$one" "WORLD/shm/${last##*/dev/shm/}"; done
-"""
 FILES = {
     "moss-backup-public.asc": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nMuster\n",
     ".config/moss/google-client.json": '{"installed": {"client_secret": "kunstwort"}}\n',
     ".ssh/moss-abholen.pub": "ssh-ed25519 AAAA muster\n",
 }
+RELEASE = '{"src_sha256": "muster"}\n'
 # A run in the background can start with SIGINT ignored or blocked. Its children inherit both, and then no trap of `sh`
 # ever runs.
 AT_A_TERMINAL = """import os, signal, sys
@@ -49,7 +45,7 @@ class Start(Mac):
     def __init__(self, folder) -> None:
         super().__init__(folder)
         (folder / "shm").mkdir()
-        for tool, text in {"ssh": SSH, "scp": SCP, "nc": "#!/bin/sh\n[ -e WORLD/taken ]\n"}.items():
+        for tool, text in {"ssh": SSH, "nc": "#!/bin/sh\n[ -e WORLD/taken ]\n"}.items():
             self.program(tool, text.replace("WORLD", str(folder)))
         for path in ("/usr/bin/basename", "/bin/ln"):
             (self.bin / os.path.basename(path)).symlink_to(path)
@@ -81,7 +77,7 @@ def start(tmp_path):
 def test_it_brings_the_files_opens_the_tunnel_and_leaves_nothing(start):
     start.with_files()
     release = start.folder / "eine freigabe.json"
-    release.write_text("{}\n")
+    release.write_text(RELEASE)
     done = start.start(start.script, "anna@moss.local", str(release))
     assert done.returncode == 0, done.stderr
     there = (start.folder / "there").read_text()
@@ -92,7 +88,7 @@ def test_it_brings_the_files_opens_the_tunnel_and_leaves_nothing(start):
     assert "-o ExitOnForwardFailure=yes" in calls[0]
     assert "-L 127.0.0.1:8765:127.0.0.1:8765 anna@moss.local" in calls[0]
     assert "umask 077" in calls[1]
-    assert " -t anna@moss.local sudo mossd setup /dev/shm/moss-setup." in calls[2]
+    assert " -t anna@moss.local sudo mossd setup /dev/shm/moss-setup." in calls[-3]
     assert "-O exit" in calls[-1]
     assert not start.left()
 
@@ -102,18 +98,67 @@ def test_it_names_what_is_missing_and_the_step_that_makes_it(start):
     assert done.returncode == 0, done.stderr
     for step in ("docs/backup.md, Schritt 1", "docs/calendar.md, Schritt 2", "sh deploy/mac/setup.sh", "Freigabe"):
         assert step in done.stdout
-    assert not start.calls("scp")
+    assert "cat >" not in start.calls("ssh")
 
 
-@pytest.mark.parametrize("name", FILES)
-def test_a_private_key_stays_here(start, name):
-    start.with_files()
-    with (start.home / name).open("a") as file:
-        file.write("-----BEGIN OPENSSH PRIVATE KEY-----\n")
-    done = start.start(start.script, "anna@moss.local")
-    assert (done.returncode, "PRIVATER Schlüssel" in done.stderr) == (1, True)
-    assert not start.calls("ssh") + start.calls("scp")
+PRIVATE = {
+    "OpenSSH": "-----BEGIN OPENSSH PRIVATE KEY-----",
+    "old PGP": "-----BEGIN PGP SECRET KEY BLOCK-----",
+    "PuTTY": "Private-Lines: 1",
+    "JWK": '{"kty": "OKP", "d": "kunstwort"}',
+    "login": '{"refresh_token": "kunstwort"}',
+}
+
+
+@pytest.mark.parametrize("kind", PRIVATE)
+def test_a_private_key_stays_here(start, kind):
+    """Also below the public half, and in each of the files."""
+    release = start.folder / "freigabe.json"
+    for path in (*(start.home / name for name in FILES), release):
+        start.with_files()
+        release.write_text(RELEASE)
+        path.write_text(path.read_text() + PRIVATE[kind] + "\n")
+        done = start.start(start.script, "anna@moss.local", str(release))
+        assert (done.returncode, "PRIVATER Schlüssel" in done.stderr) == (1, True), path
+    assert not start.calls("ssh")
     assert not start.left()
+
+
+def test_a_release_may_have_any_name_but_must_be_one(start, monkeypatch):
+    monkeypatch.chdir(start.folder)
+    for name, text in (("-x.json", RELEASE), ("a '$(touch oh).json", RELEASE), ("other.json", "{}\n")):
+        (start.folder / name).write_text(text)
+        done = start.start(start.script, "anna@moss.local", name)
+        assert (done.returncode, done.stderr == "") == ((0, True) if text == RELEASE else (1, False)), done.stderr
+    assert "nicht die richtige Datei" in done.stderr
+    assert not (start.folder / "oh").exists()
+
+
+@pytest.mark.parametrize(
+    ("line", "goes"),
+    [
+        ("Dokumente liegen im NAS", True),
+        ("x /dev/shm/moss-setup.ABCDEF; y", True),
+        ("/dev/shm/moss-setup.ABCDEF", False),  # noqa: S108 - which of the two is it?
+    ],
+)
+def test_a_pi_that_prints_lines_of_its_own_loses_nothing(start, line, goes):
+    start.with_files()
+    home = start.folder / "pi-home"
+    (home / "Dokumente").mkdir(parents=True)
+    (start.folder / "chatty").write_text(f"{line}\n")
+    ssh = start.bin / "ssh"
+    ssh.write_text(ssh.read_text().replace("for last; do", f"cd {home}\nfor last; do"))
+    done = start.start(start.script, "anna@moss.local")
+    assert os.listdir(home) == ["Dokumente"]
+    assert done.returncode == (0 if goes else 1)
+    if goes:
+        assert "google-client.json" in (start.folder / "there").read_text()
+        assert not start.left()
+    else:
+        assert "nicht mit genau einem Ordner geantwortet" in done.stderr
+        assert start.calls("ssh").count("moss-setup.") == 1  # only the call that made it: nothing copied or deleted
+        assert not [path for path in (start.folder / "shm").rglob("*") if path.is_file()]
 
 
 def test_after_an_abort_nothing_is_left_on_the_pi(start):

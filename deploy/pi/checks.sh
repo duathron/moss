@@ -4,7 +4,7 @@
 #
 #   ZUSTAND  fertig, offen, kaputt, frei (not set up, and moss does without) or unsichtbar (cannot be seen from here)
 #   WAS      the same for a human. If something is wrong it names the command that repairs it.
-#   WARTEN   ja: it is on its way, nothing has to be done
+#   WARTEN   ja: it is on its way, or it waits for another part: here nothing has to be done
 #   HAND     ja: that command replaces something or needs somebody to think, so `setup` only names it
 # shellcheck disable=SC2034  # for the commands
 REPO=/opt/moss/repo
@@ -15,6 +15,7 @@ ist() { ZUSTAND=$1 WAS=$2 HAND=${3:-} WARTEN=""; }
 zu() { # the area is shut: nothing in it can be seen
     ! offen || return 1
     ist unsichtbar "der Datenbereich ist zu"
+    WARTEN=ja
 }
 blick() { # blick DIENST WHAT: deploy/pi/look.py in the place of a service
     als "$1" -- "$PYTHON" -P -s "$HIER/look.py" "$2" </dev/null 2>/dev/null
@@ -26,7 +27,7 @@ pruefe_bereich() {
     if offen; then
         ist fertig "ist offen"
     elif [[ -e $TRESOR ]]; then
-        ist offen "ist ZU. Zuerst: sudo mossd unlock"
+        ist offen "ist ZU: sudo mossd unlock"
     else
         ist kaputt "gibt es noch nicht. Zuerst: sudo sh $REPO/deploy/pi/setup.sh" ja
     fi
@@ -51,6 +52,7 @@ halb() { # something was cut off: until that is finished the database may be the
     pruefe_abgebrochen
     [[ $ZUSTAND == kaputt ]] || return 1
     ist unsichtbar "erst, wenn das Abgebrochene fertig ist"
+    WARTEN=ja
 }
 pruefe_einrichtung() { # Has setup.sh of this version been here? It looks itself, so there is no second list.
     local geholt laeuft fehlt
@@ -90,13 +92,14 @@ pruefe_konto() { # NAME: the user name, as far as the bridge knows it
             ;;
         rest) # The takeover can have worked all the same. Doing it again can lock the account.
             ist kaputt "ein Versuch hat hier kein gültiges Konto hinterlassen, oder Signal hat es abgemeldet. Nicht wiederholen, es kann trotzdem umgezogen sein. Nachsehen: sudo mossd find id. Was es bedeutet: docs/signal.md, Schritt 3. Von vorn nur mit: sudo mossd reset account" ja ;;
-        *) ist unsichtbar "die Dateien der Signal-Brücke lassen sich gerade nicht lesen" ;;
+        *) ist unsichtbar "die Dateien der Signal-Brücke ließen sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd status. Bleibt es so, bitte nachfragen und das Konto nicht noch einmal übernehmen" ;;
     esac
 }
 pruefe_name() { # signal-cli has no command that shows the own name, so this is what stands in its file
     pruefe_konto
     if [[ $ZUSTAND != fertig ]]; then
         ist unsichtbar "erst mit dem Signal-Konto"
+        WARTEN=ja
     elif [[ -n $NAME ]]; then
         ist fertig "$NAME"
     else
@@ -110,6 +113,8 @@ zaehle() { # ELTERN, KALENDER (allowed), GELESEN (read, without a problem), ABGE
     gesehen=$(blick backup daten) && [[ $gesehen =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
     read -r ELTERN KALENDER GELESEN ABGEMELDET < <(sag "$gesehen")
 }
+# A look can fail for many reasons, and most of them do not lie in the database. So this must not lead to a backup.
+NICHT_GELESEN="die Datenbank ließ sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd status. Bleibt es so, bitte nachfragen"
 pruefe_eltern() {
     ! zu && ! halb || return 0
     if [[ ! -e $DB && -n $(compgen -G "$DB-*") ]]; then
@@ -117,7 +122,7 @@ pruefe_eltern() {
     elif [[ ! -e $DB && -n $(neueste) ]]; then
         ist kaputt "die Datenbank fehlt, aber es gibt eine Sicherung: sudo mossd restore, dann sudo mossd swap" ja
     elif ! zaehle; then
-        ist kaputt "die Datenbank lässt sich nicht lesen. Eine Sicherung zurückholen: sudo mossd restore" ja
+        ist unsichtbar "$NICHT_GELESEN"
     elif ((ELTERN >= 2)); then
         ist fertig "beide eingetragen"
     else
@@ -169,7 +174,9 @@ pruefe_anmeldung() {
     ! zu || return 0
     if [[ ! -s $GOOGLE/google-token.json ]]; then
         ist offen "fehlt: sudo mossd calendar login"
-    elif zaehle && ((ABGEMELDET > 0)); then
+    elif ! zaehle; then
+        ist unsichtbar "ist da. Ob Google sie noch annimmt: $NICHT_GELESEN"
+    elif ((ABGEMELDET > 0)); then
         ist kaputt "Google verlangt eine neue: sudo mossd calendar login, danach sudo mossd calendar read" ja
     else
         ist fertig "ist da"
@@ -178,7 +185,7 @@ pruefe_anmeldung() {
 pruefe_kalender() {
     ! zu && ! halb || return 0
     if ! zaehle; then
-        ist unsichtbar "die Datenbank lässt sich nicht lesen"
+        ist unsichtbar "$NICHT_GELESEN"
     elif ((KALENDER == 0)); then
         ist offen "noch keiner erlaubt: sudo mossd calendar show"
     elif ((GELESEN < KALENDER)); then

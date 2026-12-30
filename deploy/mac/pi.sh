@@ -36,7 +36,7 @@ aufraeumen() {
     rc=$?
     trap '' INT TERM HUP
     set +e
-    if [ -n "$ordner" ] && ! pi -o ConnectTimeout=10 "$ziel" "rm -rf $ordner" </dev/null 2>/dev/null; then
+    if [ -n "$ordner" ] && ! pi -o ConnectTimeout=10 "$ziel" "rm -rf -- '$ordner'" </dev/null >/dev/null 2>&1; then
         sag "Der Pi antwortet nicht mehr. Dort liegen noch Dateien von diesem Mac, nur für dich lesbar. Ein Neustart des Pi
 löscht sie, oder: ssh $ziel rm -r $ordner" >&2
     fi
@@ -55,7 +55,9 @@ nimm() { # nimm FILE NAME PATTERN MISSING: goes over under NAME if it is there a
         return
     fi
     [ -r "$1" ] || halt "Diese Datei lässt sich nicht lesen: $1"
-    ! grep -q 'PRIVATE KEY' "$1" || halt "In $1 steht ein PRIVATER Schlüssel. Er bleibt hier, kopiert ist nichts."
+    # OpenSSH, OpenSSL and PGP; PuTTY; a JWK; a login at Google
+    ! grep -qiE 'private[ _]key|secret key|private-lines|"d"[[:space:]]*:|(access|refresh)_token' "$1" ||
+        halt "In $1 steht ein PRIVATER Schlüssel oder eine Anmeldung. Das bleibt hier, kopiert ist nichts."
     grep -qE -e "$3" "$1" || halt "Das ist nicht die richtige Datei: $1. Kopiert ist nichts."
     ln -s "$1" "$hier/dateien/$2"
     sag "  dabei  $1"
@@ -70,9 +72,13 @@ nimm "$HOME/.ssh/moss-abholen.pub" fetch-key.pub '^ssh-ed25519 ' \
 if [ -z "${2:-}" ]; then
     sag "  fehlt  die Freigabe für Claude. Hast du eine, nenne die Datei hinter der Adresse"
 else
-    [ -f "$2" ] || halt "Diese Datei finde ich nicht: $2"
-    ! grep -q client_secret "$2" || halt "Das ist die Datei von Google, nicht die Freigabe: $2"
-    nimm "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")" claude-release.json '^[[:space:]]*\{' ""
+    case $2 in
+    /*) freigabe=$2 ;;
+    *) freigabe=$PWD/$2 ;; # so a name that begins with `-` is no option
+    esac
+    [ -f "$freigabe" ] || halt "Diese Datei finde ich nicht: $2"
+    ! grep -q client_secret "$freigabe" || halt "Das ist die Datei von Google, nicht die Freigabe: $2"
+    nimm "$freigabe" claude-release.json '"src_sha256"' ""
 fi
 
 ! nc -z -w 2 127.0.0.1 "$PORT" >/dev/null 2>&1 ||
@@ -85,13 +91,22 @@ sag "Ich verbinde mich mit dem Pi."
 pi -M -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L "127.0.0.1:$PORT:127.0.0.1:$PORT" "$ziel" ||
     halt "Die Verbindung klappt nicht. Warum, steht darüber. Ist der Pi an, und stimmt die Adresse?"
 offen=ja
-neu=$(pi "$ziel" 'umask 077 && mktemp -d /dev/shm/moss-setup.XXXXXX' </dev/null) || halt "Auf dem Pi ließ sich nichts ablegen."
-printf '%s\n' "$neu" | grep -qxE '/dev/shm/moss-setup\.[A-Za-z0-9]{6}' || halt "Der Pi hat etwas Unerwartetes geantwortet."
+antwort=$(pi "$ziel" 'umask 077 && mktemp -d /dev/shm/moss-setup.XXXXXX' </dev/null) ||
+    halt "Auf dem Pi ließ sich nichts ablegen."
+# The shell there may print lines of its own (.bashrc). Only the one line that is such a folder and nothing else counts:
+# its value goes into commands on the Pi, also into the one that removes it.
+neu=$(printf '%s\n' "$antwort" | grep -xE '/dev/shm/moss-setup\.[A-Za-z0-9]{6}') || neu=""
+case $neu in
+'' | *[!A-Za-z0-9/.-]*) # none, or more than one: a line end is such a sign too
+    halt "Der Pi hat nicht mit genau einem Ordner geantwortet, deshalb habe ich nichts kopiert und dort nichts gelöscht.
+Schreibt dort eine Datei wie .bashrc beim Anmelden etwas auf den Bildschirm? Dann nimm das heraus und starte noch einmal.
+Auf dem Pi kann in /dev/shm ein leerer Ordner moss-setup.… liegen bleiben. Ein Neustart löscht ihn." ;;
+esac
 ordner=$neu
-set -- "$hier"/dateien/*
-if [ -e "$1" ]; then
-    scp -q -o "ControlPath=$hier/weg" "$@" "$ziel:$ordner/" || halt "Das Kopieren hat nicht geklappt."
-fi
+for datei in "$hier"/dateien/*; do # not with scp: lines of that shell would break its protocol
+    [ ! -e "$datei" ] || pi "$ziel" "umask 077 && cat >'$ordner/${datei##*/}'" <"$datei" >/dev/null ||
+        halt "Das Kopieren hat nicht geklappt."
+done
 pi -t "$ziel" "sudo mossd setup $ordner" || # the guide has said why; without it there: docs/pi.md, step 3
     sag "Das ist nicht bis zum Ende gekommen. Steht darüber \"command not found\", fehlt auf dem Pi noch Schritt 3 in
 docs/pi.md. Sonst einfach noch einmal starten."

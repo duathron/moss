@@ -18,7 +18,7 @@ from test_settling import Home, at
 from thinking_store import answer, content, plan
 from thinking_world import question, step
 
-from moss import chat_facts, chat_plans, chat_talk, keep, memory, portions, receipt
+from moss import chat_facts, chat_plans, chat_talk, family, keep, memory, portions, receipt, thinking
 from moss.memory import Step
 from moss.privacy import Filtered
 
@@ -209,6 +209,56 @@ def test_no_guess_stands_against_what_a_parent_has_said(talk: Talk) -> None:
 def test_a_thing_for_a_parent_is_never_left_out(talk: Talk, text: str, is_short: bool) -> None:
     talk.claude.answers = [feast(schritte=[*feast()["schritte"], step(text, "2027-02-19")])]
     assert ("„passt“ plant es ein" in talk(FIRST)) is is_short
+
+
+EGG = "Kleine Osterüberraschung für Mika Muster besorgen, die sich gut heimlich mitnehmen lässt"
+
+
+@pytest.mark.parametrize(
+    ("texts", "is_short"),
+    [
+        ((EGG,), True),
+        (("Überraschung für die Kinder besorgen",), True),
+        (("Heimlich etwas besorgen",), False),
+        (("Überraschung besorgen",), False),
+        (("Überraschung für Kimberlyn besorgen",), False),
+        (("Überraschung für Mika und Kimberlyn besorgen",), False),
+        (("Für Mika heimlich etwas besorgen",), False),  # no word for a present
+        (("Überraschung für Mika und Papa besorgen",), False),
+        (("Überraschung für die Kinder und Papa besorgen",), False),
+        (("Überraschung für Mika besorgen, Jonas weiß nichts davon",), False),
+        (("Mit Mika ein Geschenk für Papa basteln",), False),
+        (("Geschenke besorgen: eins für Mika, eins für Mama",), False),
+        (("Überraschung besorgen", "Eins für Mika aussuchen"), False),
+        ((EGG, "Mama bekommt auch eins"), False),
+        ((EGG, "Überraschung für Mika zum Geburtstag von Papa"), False),
+    ],
+)
+def test_a_present_whose_text_says_it_is_for_a_child_hides_nothing(
+    talk: Talk, texts: tuple[str, ...], is_short: bool
+) -> None:
+    more = [step(one, "2027-02-19", geschenk_fuer="jemand anderes") for one in texts]
+    beds = [step("Unterkunft buchen", "2027-01-20"), step("Fahrkarten kaufen", "2027-01-25")]
+    talk.claude.answers = [feast(schritte=[*beds, *more], titel="Fahrt an die Ostsee", anlass="Ostseereise")]
+    names, _ = family.for_filter(talk.conn, M1)
+    head = ("Fahrt an die Ostsee", "Ostseereise")
+    assert thinking.may_be_for_a_parent(head, (*head, "Unterkunft buchen", *texts), names) is not is_short
+    said = talk(FIRST)
+    if "darum habe ich es nicht gespeichert" in said:  # the plan that both read has nothing of it any more
+        assert not is_short and all(one not in talk("alles", after=1) for one in texts if one != EGG)
+        return
+    assert ("„passt“ plant es ein" in said) is is_short
+    talk("passt", after=1)
+    assert bool(talk.running()) is is_short
+
+
+@pytest.mark.parametrize("claim", ["unklar", "beide"])
+def test_a_present_that_claude_doubts_never_gets_into_the_plan_for_both(talk: Talk, claim: str) -> None:
+    beds = [step("Unterkunft buchen", "2027-01-20"), step("Fahrkarten kaufen", "2027-01-25")]
+    egg = step(EGG, "2027-02-19", geschenk_fuer=claim)
+    talk.claude.answers = [feast(schritte=[*beds, egg], titel="Fahrt an die Ostsee", anlass="Ostseereise")]
+    assert "darum habe ich es nicht gespeichert" in talk(FIRST)
+    assert "Unterkunft" in (shown := talk("alles", after=1)) and "Osterüberraschung" not in shown
 
 
 @pytest.mark.parametrize("wrong", [{"schritt": True}, {"schritt": "1"}, {"annahme": "siehe www.example.com"}])

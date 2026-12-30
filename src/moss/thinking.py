@@ -562,6 +562,8 @@ _ALL_PARENTS: Final = r"euch|muettern?|vaetern?|(?<!liebe )(?<!andere )(?<!ander
 _NEVER_ALONE: Final = re.compile(rf"frau|herr|familie|{_WHOSE}")  # as the first word of a name
 _NO_FIRST_NAME: Final = frozenset("frau herr dr prof med von van de der den zu zum zur".split())
 _RECEIVERS: Final = re.compile(r"Fw{0,3}[PNU](?:A[Fw]{0,3}[PNU])*")  # "für Mika und noch für seinen Papa"
+_ONE_RECEIVER: Final = re.compile(r"[^FPU]*FN[^FPUNG]*")
+_FOR_A_CHILD: Final = re.compile(r"\bfuer (?:(?:das|die|unser|unsere|euer|eure|alle|beide) ){0,2}kind(?:er)?\b")
 _NUMBER: Final = (  # up to 100 in words, as `_fold` writes them
     r"(?:(?:(?:ein|zwei|drei|vier|fuenf|sechs|sieben|acht|neun)und)?(?:zwanz|dreiss|vierz|fuenfz|sechz|siebz|achtz"
     r"|neunz)ig|(?:drei|vier|fuenf|sech|sieb|acht|neun)zehn|eins|zwei|drei|vier|fuenf|sechs|sieben|acht|neun|zehn|elf"
@@ -737,6 +739,16 @@ class _Text:
         """One present, and behind its receiver no parent and no unknown word: "Jonas holt das Geschenk für Mika"."""
         return re.fullmatch(r"[^GU]*Gw{0,2}FN[^GPU]*", self.kinds) is not None and not self.receivers()
 
+    def is_clearly_for_somebody_else(self) -> bool:
+        """ "Geschenk für Mika", "Überraschung für die Kinder": one "für", behind it somebody else and nobody more, and
+        no parent anywhere."""
+        kinds, marks = self.kinds, list(self.kinds)
+        for child in _FOR_A_CHILD.finditer(self.folded):
+            first, last = (bisect_right(self.starts, at) - 1 for at in (child.start(), child.end() - 1))
+            marks[first : last + 1] = ["F", "N", *" " * (last - first - 1)]
+            kinds = "".join(marks).replace(" ", "")
+        return "G" in kinds and _ONE_RECEIVER.fullmatch(kinds) is not None
+
     def is_for_a_parent(self) -> bool:
         """A word for a present, a "für" and a parent, anywhere: the code does not work out who belongs to what."""
         return {"G", "F"} <= set(self.kinds) and bool(self.parents())
@@ -844,7 +856,7 @@ def gift_for(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     reader = Reader(names)
     text = reader.read(*texts, strict=True)
     if "G" in text.kinds:
-        shared = re.fullmatch(r"[^FPU]*FN[^FPUNG]*", text.kinds) and _whose_day(reader, [text]) is None
+        shared = _ONE_RECEIVER.fullmatch(text.kinds) and _whose_day(reader, [text]) is None
     else:
         shared = not (text.parents() and _SECRET.search(text.folded))
     return None if shared else _named(text, _NOT_CLEAR, reader.parents)
@@ -908,17 +920,27 @@ _FEAST_OF_A_CHILD: Final = re.compile(r"\bkindergeburtstag")
 def may_be_for_a_parent(head: Sequence[str], texts: Iterable[str], names: Sequence[Name]) -> bool:
     """Could something in a plan that both read be a present or a secret between the parents? In doubt yes. It is none
     if the plan is the feast of somebody else by its title and occasion (`head`) and no text beside the present names a
-    parent."""
+    parent. In any plan it is none if its own text says that somebody else gets it, and no other text goes on with it.
+    """
     reader = Reader(names)
     title = reader.read(*head)
     if _whose_day(reader, [title]) is not None:
         return True
     is_theirs = not title.parents() and ("N" in title.kinds or _FEAST_OF_A_CHILD.search(title.folded) is not None)
-    texts = [reader.read(one) for one in texts]
+    typed = list(texts)
+    texts = [reader.read(one) for one in typed]
     if any(text.is_for_one_parent() for text in texts):
         return True  # "Etwas Schönes für Papa besorgen" has no word for a present
-    found = [text for text in texts if is_about_a_present(text)]
-    return any(_SECRET.search(text.folded) or text.parents() or not is_theirs for text in found)
+    found = [(one, text) for one, text in zip(typed, texts, strict=True) if is_about_a_present(text)]
+    unsure = [one for one, text in found if _SECRET.search(text.folded) or text.parents() or not is_theirs]
+    if not all(_is_clearly_for_somebody_else(reader, one) for one in unsure):
+        return True
+    return bool(unsure) and any(_names_a_receiver(text) for text in texts)  # "Mama bekommt auch eins"
+
+
+def _is_clearly_for_somebody_else(reader: Reader, one: str) -> bool:
+    text = reader.read(one, strict=True)
+    return text.is_clearly_for_somebody_else() and _whose_day(reader, [text]) is None
 
 
 _TOO: Final = re.compile(r"\b(?:auch|ebenso|ebenfalls|eins|be?kommt|kriegt)\b|\beine[nrs]?(?= [!.?,])")

@@ -574,7 +574,11 @@ def guide() -> None:
     good += ("Schlüssel für Claude", "Datei von Google", "Sicherung")
     check("it sees what is done", {first[one] for one in good} == {"fertig"}, said)
     check("and what is not", (first["Eltern"], first["Anmeldung beim Kalender"]) == ("offen", "offen"), said)
-    check("a no changes nothing", first == last and show("moss-chat", "InvocationID") == began, said)
+    # moss has just been started, and the guide waits for its first sign of life. That comes without a yes.
+    came, now = first.pop("moss"), last.pop("moss")
+    check("the sign of life has come", came in ("offen", "fertig") and now == "fertig", said)
+    is_same = first == last and show("moss-chat", "InvocationID") == began
+    check("a no changes nothing", is_same, (said, began, show("moss-chat", "InvocationID")))
     settings = Path("/etc/apt/apt.conf.d/52moss")
     shipped = settings.read_text()
     settings.write_text("// old\n")
@@ -750,15 +754,15 @@ def seen_during(program: Path, private: str) -> tuple[subprocess.CompletedProces
     return done, found
 
 
+KEY_IN_RUN = (  # (line of `mossd`, the one of before)
+    ("| als backup -- \\\n", "| als backup -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n"),
+    ('GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1\n', "GNUPGHOME=$RUNTIME_DIRECTORY\n"),
+)
+
+
 def restore(private: str) -> None:
     source = (PI / "mossd").read_text()
-    for new, old in (
-        (
-            "| als backup -- \\\n",
-            "| als backup -p RuntimeDirectory=moss-alt -p RuntimeDirectoryMode=0700 -- \\\n",
-        ),
-        ('GNUPGHOME=$(mktemp -d "${TMPDIR:-/tmp}/XXXXXX") || exit 1\n', "GNUPGHOME=$RUNTIME_DIRECTORY\n"),
-    ):
+    for new, old in KEY_IN_RUN:
         assert source.count(new) == 1, new
         source = source.replace(new, old)
     before = Path("/opt/moss/mossd-alt")
@@ -796,7 +800,7 @@ def pasted_key() -> None:
     source = (PI / "mossd").read_text()
     assert source.count(THROWN_AWAY) == 1
     without = Path("/opt/moss/mossd-ohne")
-    without.write_text(source.replace(THROWN_AWAY, ""))
+    without.write_text(source.replace(THROWN_AWAY, "\n"))
     without.chmod(0o755)
     screen, history = at_shell(without, "Ctrl-C")
     check("null: without the throwing away it does", "kunstwort" in history, (screen, history))

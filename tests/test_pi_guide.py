@@ -10,9 +10,10 @@ import sqlite3
 import sys
 import time
 
+import pi_system
 import pytest
 from pi_bridge import GOOD_KEY
-from pi_terminal import KEY, PROMPT, Shell, states
+from pi_terminal import KEY, PROMPT, THROWN_AWAY, Shell, states
 from pi_world import PI, ROOT, Pi
 from signal_world import JONAS, MIKA, text
 from test_pi_mossd import key  # noqa: F401 - a fixture
@@ -307,6 +308,14 @@ def test_the_missing_step_of_the_system_is_done(pi):
     said = guide(pi, "ja", "nein", "nein")
     assert headings(said)[0] == "Einrichtung"
     assert states(said)[1]["Einrichtung"] == "fertig"
+
+
+def test_what_the_job_pi_replaces_stands_there_once():
+    """`pi_system.py` runs in CI only. A line it no longer finds turns up there late."""
+    quotes = [("deploy/pi/mossd", THROWN_AWAY), *(("deploy/pi/mossd", new) for new, _ in pi_system.KEY_IN_RUN)]
+    quotes += [(name, old) for name, old, _ in (*pi_system.QUICK, pi_system.LATER)]
+    for name, old in quotes:
+        assert (ROOT / name).read_text(encoding="utf-8").count(old) == 1, (name, old)
 
 
 def test_every_step_of_the_set_up_can_look():

@@ -58,9 +58,10 @@ def from_the_mac(pi, public: bytes) -> str:
 
 
 def guide(pi, *answers: str, folder: str = "") -> str:
-    """What the operator sees: questions, results and reasons in their order. The guide itself never fails."""
+    """What the operator sees: questions, results and reasons in their order. The guide itself never fails.
+    The last answer is a no to the small model, wherever the guide gets that far."""
     command = f"{pi.deploy}/mossd setup {folder} 2>&1"
-    done = pi._run(["/bin/bash", "-c", command], "".join(f"{one}\n" for one in answers))
+    done = pi._run(["/bin/bash", "-c", command], "".join(f"{one}\n" for one in (*answers, "nein")))
     assert "Keine Antwort" not in done.stdout, done.stdout
     assert done.returncode == 0, done.stdout
     return done.stdout
@@ -97,6 +98,7 @@ STEPS = {
     "Sicherung": "offen",
     "Google Drive": "freiwillig",
     "Abholen durch den Mac": "freiwillig",
+    "Sprachmodell": "freiwillig",
 }
 BEFORE = {"Datenbereich": "fertig", "Abgebrochenes": "fertig", "Einrichtung": "fertig"}
 
@@ -129,6 +131,10 @@ def all_done(pi) -> None:
         path = pi.folder / "var/lib" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
+    path = pi.folder / "opt/moss/modell/gemma-4-E2B-it.litertlm"
+    path.parent.mkdir()
+    path.touch()
+    (pi.folder / "model").write_text("bereit")
     (pi.data / "leben/moss").write_text(str(int(time.time())))
     (pi.folder / "runs").write_text(str((pi.folder / "opt/moss/aktuell").readlink()))
 
@@ -172,7 +178,8 @@ def test_and_a_step_that_fails_does_not_end_it(pi, key):  # noqa: F811
         *["ja"] * 4,  # start, backup, Drive, the Mac that fetches
     )
     said = guide(pi, *answers, folder=folder)
-    assert states(said)[1] == DONE | {"Abholen durch den Mac": "nicht zu sehen"}  # it has not fetched yet
+    left = {"Abholen durch den Mac": "nicht zu sehen", "Sprachmodell": "freiwillig"}  # it has not fetched yet
+    assert states(said)[1] == DONE | left
     assert headings(said) == [one for one in STEPS if one not in FAMILY]
     assert "Google hat nicht geantwortet" in part(said, "Anmeldung beim Kalender")
     assert "8765:127.0.0.1:8765" not in said  # the tunnel is open

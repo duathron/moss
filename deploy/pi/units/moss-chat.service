@@ -8,6 +8,8 @@ BindPaths=/var/lib/moss/daten
 BindPaths=/var/lib/moss/chat
 BindPaths=/var/lib/moss/leben
 BindPaths=/var/lib/moss/signal:/var/lib/moss/chat/.config/moss/signal
+# The socket of the small model. `-`: right after an update this folder is not there yet, and the chat must start.
+BindPaths=-/var/lib/moss/modell:/var/lib/moss/chat/.config/moss/modell
 InaccessiblePaths=/var/lib/moss-ausgang
 # Empty, never written: its time says since when moss runs on this device. Beside it lie the times that the backup and
 # the upload leave (src/moss/copies.py): outside the data area, so the chat needs no way to their folders.

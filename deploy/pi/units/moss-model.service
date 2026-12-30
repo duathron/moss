@@ -1,0 +1,27 @@
+# The small language model (deploy/pi/model.py, docs/pi.md, "The small model"). moss starts and lives without it: nothing
+# waits for it, and without its files (sudo mossd model) it does nothing, which is no failure.
+[Unit]
+Description=moss: small language model
+After=time-sync.target
+ConditionPathExists=/opt/moss/modell/gemma-4-E2B-it.litertlm
+
+[Service]
+Environment=HOME=/tmp
+# The folder of its socket, and nothing else of the family. The chat sees the same folder.
+BindPaths=/var/lib/moss/modell
+InaccessiblePaths=/var/lib/moss-ausgang
+PrivateNetwork=yes
+# About 0.8 GB, written by the package from the model file alone. On the card, outside the data area.
+CacheDirectory=moss-modell
+CacheDirectoryMode=0700
+MemoryMax=2300M
+# When memory gets tight on the device the kernel ends this one first, never the bridge or the chat.
+OOMScoreAdjust=1000
+CPUWeight=20
+ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s /opt/moss/aktuell/deploy/pi/model.py \
+    /var/lib/moss/modell/socket /opt/moss/modell/gemma-4-E2B-it.litertlm /var/cache/moss-modell /opt/moss/modell/paket
+Restart=always
+RestartSec=2min
+KillSignal=SIGINT
+# Loading cannot be interrupted, and takes some seconds.
+TimeoutStopSec=30

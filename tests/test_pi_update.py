@@ -311,6 +311,7 @@ def test_the_step_that_belongs_to_a_version_is_offered_at_the_end(pi, answers):
     assert (done.returncode, (pi.folder / "etc/moss/neu").exists()) == (int(answers == "fails"), answers == "ja")
     assert ("sudo mossd setup" in done.stdout + done.stderr) == (answers != "ja")
     assert ("neuer Schritt: sudo mossd setup" in pi.run("status").stdout) == (answers != "ja")
+    assert "Sprachmodell" not in done.stdout  # that one is voluntary: only the guide offers it
 
 
 def test_after_a_failed_update_the_guide_leads_back(broken):

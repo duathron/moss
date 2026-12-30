@@ -52,6 +52,7 @@ HILFE='sudo mossd COMMAND
   calendar allow N both|M  Kalender N erlauben, für beide oder nur für Eintrag M
   calendar forget N        Kalender N vergessen
   drive login              Sicherungen auch ins Google Drive des moss-Kontos legen
+  model [remove]           ein kleines Sprachmodell für diesen Pi laden, oder es wieder entfernen
   set backup-key FILE      öffentlichen Schlüssel für die Sicherung ablegen
   set fetch-key FILE       Schlüssel des Mac ablegen, der die Sicherungen holt
   backup                   jetzt sichern
@@ -323,6 +324,7 @@ status() {
     zeile "letzte Sicherung" sicherung
     zeile "am Mac angekommen" mac
     zeile "in Google Drive" drive
+    zeile Sprachmodell modell
     wert=$(vor_datei /etc/moss/monat)
     if [[ ! -f /etc/moss/monat ]] || (($(alter /etc/moss/monat) > 3456000)); then # 40 days
         wert+=". Einmal im Monat: sudo mossd monthly"

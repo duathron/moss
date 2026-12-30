@@ -607,6 +607,47 @@ def wall() -> None:
     wait(is_up, 40)
 
 
+ASKS = """import socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.connect(sys.argv[1])
+    connection.sendall(b'{"was": "gesundheit", "text": "Mika hat Fieber"}\\n')
+    print(connection.recv(99).decode())
+"""
+
+
+def small_model() -> None:
+    """The service of the small model, with a stand-in for its package: nothing is downloaded and no model is loaded."""
+
+    def runs() -> bool:
+        return bool(re.search("Sprachmodell: +läuft$", moss("status").stdout, re.MULTILINE))
+
+    unit, place, cache = "moss-model", Path("/opt/moss/modell"), Path("/var/cache/moss-modell")
+    is_calm = (show(unit, "ActiveState"), show(unit, "Result")) == ("inactive", "success")
+    check("without its files the model does nothing", is_calm and not cache.exists(), journal(unit))
+    (place / "paket").mkdir(parents=True)
+    shutil.copy(HERE / "tests/pi_litert.py", place / "paket/litert_lm.py")
+    (place / "gemma-4-E2B-it.litertlm").touch()
+    run("systemctl", "start", unit)
+    check("with them it runs, and `status` says so", wait(runs, 40), journal(unit))
+    socket_there = DATA / "chat/.config/moss/modell/socket"
+    python = "/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14"
+    said = inside("moss-chat", python, "-I", "-c", ASKS, str(socket_there))
+    check("the running chat has its answer", said == '{"ja": true}', said)
+    score = Path(f"/proc/{show(unit, 'MainPID')}/oom_score_adj").read_text().strip()
+    check("the kernel ends it first", score == "1000", score)
+    done = moss("check")
+    is_seen = "gut     model, der laufende Dienst" in done.stdout
+    check("the wall holds around it", done.returncode == 0 and is_seen, done.stdout + done.stderr)
+    for line, name in ((f"BindPaths={DATA}/daten", "der laufende Dienst"), ("PrivateNetwork=no", "läuft ohne Netz")):
+        with changed("moss-model.service", f"[Service]\n{line}\n"):
+            run("systemctl", "restart", unit)
+            wait(runs, 40)
+            red = moss("check")
+        check(f"null: {line} around the model is seen", f"FEHLER  model, {name}" in red.stdout, red.stdout)
+    moss_good("the model goes again", "model", "remove", typed="ja\n", says="Entfernt")
+    check("and leaves nothing", not place.exists() and not cache.exists() and show(unit, "MainPID") == "0")
+
+
 def socket_folder() -> None:
     """A chat that somebody has taken over puts a link to the folder of the calendar where the socket folder was.
     The chat itself runs on: started anew it would fail at its own link."""
@@ -1283,6 +1324,7 @@ def services() -> None:
     attempt(start)
     attempt(guide, is_possible=comes_up())
     attempt(wall)
+    attempt(small_model, is_possible=comes_up())
     for row in (socket_folder, who_am_i, crash, account_watch, safety_number):
         attempt(row, is_possible=comes_up())
     attempt(restore, private, is_possible=bool(private))

@@ -137,6 +137,28 @@ elif name == "systemctl" and args[:2] == ["start", "moss-upload.service"]:
         sys.exit(1)
     (world / "var/lib/moss-stand/upload").mkdir(parents=True, exist_ok=True)
     (world / "var/lib/moss-stand/upload/gut").touch()
+elif name == "systemctl" and args[0] == "is-active":
+    sys.exit(0 if is_there("runs") else 3)
+elif name == "curl":  # the folder `net` instead of it; `cut-net`: once the line breaks in the middle
+    source = world / "net" / args[-1].rsplit("/", 1)[-1]
+    target = pathlib.Path(args[args.index("--output") + 1])
+    there = target.stat().st_size if target.exists() and "--continue-at" in args else 0
+    rest = source.read_bytes()[there:]
+    if is_there("cut-net"):
+        os.rename(world / "cut-net", world / "cut-net-done")
+        rest = rest[: len(rest) // 2]
+    with open(target, "ab" if there else "wb") as file:
+        file.write(rest)
+    sys.exit(18 if is_there("cut-net-done") and there == 0 and len(rest) < source.stat().st_size else 0)
+elif name == "df" and is_there("free"):
+    print("Filesystem 1024-blocks Used Available Capacity Mounted on")
+    print("/dev/muster 1 1", (world / "free").read_text(), "1% /")
+elif name == "df":
+    sys.exit(subprocess.call(["/bin/df", *args]))
+elif name == "systemd-run" and args[-1] == "modell":  # the path of its socket would be too long here
+    if not is_there("model"):
+        sys.exit(1)
+    print((world / "model").read_text())
 elif name == "systemd-run":
     at = args.index("--")
     if is_there("google") and {"moss.calendar", "moss.drive"} & set(args):  # Google: a file instead of the network
@@ -196,7 +218,7 @@ if "-T" in sys.argv:
 """
 NAMES = (
     "id useradd mountpoint mount cryptsetup mkfs.ext4 fallocate install runuser timedatectl systemctl systemd-run"
-    " apt-get journalctl free mv sync stat flock dpkg dpkg-query fsck.ext4 logger"
+    " apt-get journalctl free mv sync stat flock dpkg dpkg-query fsck.ext4 logger curl df"
 ).split()
 
 
@@ -237,14 +259,14 @@ class Pi:
         text = text.replace(MAIN, f"{self.folder}/upstream").replace("\nGEDULD=300 ", "\nGEDULD=3 ")
         text = text.replace("/dev/mapper/", f"{self.folder}/dev/")
         text = text.replace("/usr/sbin/sshd", f"{self.folder}/bin/sshd")
-        moved = ("/dev/shm/", "/var/lib/", "/opt/moss", "/etc/", "/run/", "/boot/", "/sys/", "/proc/", "/usr/local/")  # noqa: S108
+        moved = "/dev/shm/ /var/lib/ /var/cache/ /opt/moss /etc/ /run/ /boot/ /sys/ /proc/ /usr/local/".split()  # noqa: S108
         for path in (*moved, "/home/linuxbrew"):
             text = text.replace(path, f"{self.folder}{path}")
         return text
 
     def set_up_done(self) -> None:
         """As `setup.sh` leaves it, with the data area open."""
-        for name in ("daten", "bruecke", "signal", "chat/.config/moss/signal", "kalender/.config/moss", "leben"):
+        for name in "daten bruecke signal chat/.config/moss/signal kalender/.config/moss leben modell".split():
             (self.data / name).mkdir(parents=True)
         self.outbox.mkdir()
         for path in (self.data, self.outbox):

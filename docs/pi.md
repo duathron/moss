@@ -269,6 +269,7 @@ private to one parent.
 | the database is broken, or you want an older day back | `mossd restore`, compare the numbers, `mossd swap`. Everything since that backup is missing |
 | a new version of moss, the one before it, the updates of the month | `mossd update`, `mossd rollback`, `mossd monthly`: next section |
 | read what a parent has reported as misunderstood | `mossd reports`: see below |
+| a small language model on the Pi itself, as a help | `mossd model`, to remove it `mossd model remove`: "The small model" below |
 | do the services still see only their own secrets | `mossd check` |
 | all commands | `mossd` alone |
 
@@ -370,6 +371,34 @@ was dasteht. Weißt du nicht weiter: `sudo mossd setup` sieht nach, was fehlt, u
 Before there is any data (the steps above are not done yet) a new version comes without these commands:
 `sudo git -C /opt/moss/repo pull`, then `sudo sh /opt/moss/repo/deploy/pi/setup.sh`.
 
+## The small model
+
+If you like, a small language model runs on the Pi beside moss, without the internet. It is there to look at a text before
+that goes to Claude (if it finds something about a person's health, the text stays here) and to read a sentence when
+Claude is not there. moss works without it as before, and no update asks you about it.
+
+```sh
+sudo mossd model
+```
+
+It says how much it loads and asks first: 2.5 GB, and about 3.4 GB on the card in the end. That can take an hour on a slow
+line; moss goes on meanwhile. If the line breaks or you close the window, type it again: it goes on where it stopped. At
+the end the chat starts anew, and the first start of the model takes some minutes. **Good:** `Fertig. Das Sprachmodell
+läuft.` From then on `sudo mossd status` says in the line `Sprachmodell` whether it works. The same command repairs it.
+
+| What | From where | Where it lies |
+|---|---|---|
+| the model Gemma 4 E2B by Google, `gemma-4-E2B-it.litertlm` | huggingface.co, `litert-community/gemma-4-E2B-it-litert-lm`, version `c6a1202a` | `/opt/moss/modell` |
+| the program that runs it, `litert-lm-api` 0.21.0 | files.pythonhosted.org | `/opt/moss/modell` |
+| what that makes of the model at its first start, 0.8 GB | made here | `/var/cache/moss-modell` |
+
+Both files are taken only with the checksums in `deploy/pi/commands/model.sh`. The service has no network, sees nothing
+of the family but the text it is asked about, and writes none of it down. It needs about 2 GB of memory. When memory gets
+tight, the system ends the model first and starts it again after two minutes.
+
+To remove all of it: `sudo mossd model remove`. After a `mossd rollback` to a version that does not know the model yet,
+nothing of it runs, but the files still lie there: `sudo rm -r /opt/moss/modell /var/cache/moss-modell`.
+
 ## The data area stays shut
 
 `mossd unlock` checks the file system first and repairs what is safe to repair. Otherwise it stops and names a code.
@@ -455,11 +484,12 @@ A card that breaks once often does it again. Think of an SSD.
 | `/var/lib/moss-ausgang` | the encrypted backups |
 | `/var/lib/moss-stand` | when a backup and an upload have worked last, nothing else |
 | `/opt/moss/aktuell` | the program; older versions lie beside it, `/opt/moss/vor-…` names the one before |
+| `/opt/moss/modell`, `/var/cache/moss-modell` | the small model, if you have loaded it; nothing of the family |
 | `/var/lib/moss/daten/moss.db.protokoll` | the voluntary protocol of the parents, if one of them has switched it on |
 | `/var/lib/moss/daten/moss.db.vor-…` | the database from before an update, for 7 days |
 | `/etc/moss/monat` | its date is the last `mossd monthly` that came to its end |
 | `/etc/moss/sicherung.asc` | the public key, not secret |
 | `journalctl -u 'moss-*'` | the log, without any text of the family |
 
-Not known yet on a real Pi: how much memory `signal-cli` needs in the long run, `mossd rollback` and `mossd monthly`,
+Not known yet on a real Pi: `mossd model` and its service (the model itself was measured by hand), how much memory `signal-cli` needs in the long run, `mossd rollback` and `mossd monthly`,
 a backup brought back from iCloud or from Google Drive, and the deleting there after 14 days.

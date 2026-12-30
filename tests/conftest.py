@@ -1,5 +1,6 @@
 """Suite-wide fixtures. The network guard (tests/netguard.py) is on for every test. A broken worker is a red run."""
 
+import signal
 import sys
 import threading
 import time
@@ -9,6 +10,11 @@ from typing import Any
 
 import netguard
 import pytest
+
+# A run in the background, and the one of the push hook, starts with SIGINT ignored or blocked. Every child of a test
+# inherits both, and then no Ctrl-C ever reaches it. Here and not where a child starts, so that no test can forget it.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.pthread_sigmask(signal.SIG_SETMASK, ())
 
 netguard.install()  # already now: code at module level of a test file runs before the first fixture
 

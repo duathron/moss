@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import termios
 import time
@@ -309,6 +310,25 @@ def test_the_missing_step_of_the_system_is_done(pi):
     said = guide(pi, "ja", "nein", "nein")
     assert headings(said)[0] == "Einrichtung"
     assert states(said)[1]["Einrichtung"] == "fertig"
+
+
+IN_THE_BACKGROUND = """import signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+if sys.argv[2:]:
+    sys.path.insert(0, sys.argv[2])
+    import conftest
+subprocess.run([sys.executable, "-c", sys.argv[1]], check=True)
+"""
+HEARS = "import signal; print(signal.getsignal(2) is not signal.SIG_IGN and not signal.pthread_sigmask(signal.SIG_BLOCK, ()))"
+
+
+@pytest.mark.parametrize(("path", "hears"), [((), "False"), ((str(ROOT / "tests"),), "True")])
+def test_ctrl_c_reaches_every_child_of_a_test_also_in_the_background(path, hears):
+    """`conftest.py` sees to it, for all test files. The first row is the null control: a child without it."""
+    command = [sys.executable, "-c", IN_THE_BACKGROUND, HEARS, *path]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert done.stdout.strip() == hears, done.stderr
 
 
 def test_what_the_job_pi_replaces_stands_there_once():

@@ -4,7 +4,6 @@ folder what the real ones would do on the Pi, and nothing reaches the network.""
 import os
 import signal
 import subprocess
-import sys
 import time
 
 import pytest
@@ -33,12 +32,6 @@ FILES = {
     ".ssh/moss-abholen.pub": "ssh-ed25519 AAAA muster\n",
 }
 RELEASE = '{"src_sha256": "muster"}\n'
-# A run in the background can start with SIGINT ignored or blocked. Its children inherit both, and then no trap of `sh`
-# ever runs.
-AT_A_TERMINAL = """import os, signal, sys
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-signal.pthread_sigmask(signal.SIG_SETMASK, ())
-os.execv(sys.argv[1], sys.argv[1:])"""
 
 
 class Start(Mac):
@@ -166,7 +159,7 @@ def test_after_an_abort_nothing_is_left_on_the_pi(start):
     (start.folder / "hangs").touch()
     env = {"HOME": str(start.home), "TMPDIR": str(start.folder / "tmp")}
     process = subprocess.Popen(  # noqa: S603 - argv list
-        [sys.executable, "-c", AT_A_TERMINAL, "/bin/sh", str(start.script), "anna@moss.local"],
+        ["/bin/sh", str(start.script), "anna@moss.local"],
         env=env,
         start_new_session=True,
     )

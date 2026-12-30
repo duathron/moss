@@ -340,7 +340,7 @@ def test_f25_the_same_number_for_an_entry_a_reminder_and_a_step(t: Talk) -> None
     steps = [s.id for s in content.steps if s.id is not None]
     assert t.say(f"Vergiss {fest}").startswith("Soll ich „Laternenfest“ mit allen Schritten vergessen?")
     t.say("nein")
-    assert t.say(f"Vergiss Erinnerung {fest}") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?" + YES_NO
+    assert t.say(f"Vergiss Erinnerung {fest}") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?"
     t.say("ja")
     assert memory.own_reminders(t.conn, M1) == () and memory.entry(t.conn, M1, fest) is not None
     t.conn.execute("UPDATE step SET id = 37 WHERE id = ?", (steps[0],))
@@ -357,7 +357,7 @@ def test_f25_copies_of_a_reminder_go_together(t: Talk) -> None:
     reminder(t, 1, "Mia abholen", due=NOW - DAY, done=True)
     reminder(t, 2, "Mia abholen")
     reminder(t, 3, "Milch kaufen")
-    assert t.say("Vergiss Mia abholen") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?" + YES_NO
+    assert t.say("Vergiss Mia abholen") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?"
     t.say("ja")
     assert [r.id for r in memory.own_reminders(t.conn, M1)] == [3]
 
@@ -561,7 +561,7 @@ def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, b
     names = ("Wolke", "Sonne", "Mia", "Lena")
     before = {name for name in names if is_readable(t, name)}
     question = t.say(command)
-    assert question.endswith(YES_NO), question
+    assert question.endswith("?"), question
     assert t.say("ja").startswith(FORGOTTEN)
     opened = {name for name in names if is_readable(t, name)} - before
     said = question.partition(" Danach kann wieder an Claude gehen: ")[2]
@@ -663,7 +663,7 @@ def test_f25_ordinary_words_that_go_with_a_name_are_not_listed(t: Talk) -> None:
 
 def test_f25_a_sentence_about_somebody_is_no_name(t: Talk) -> None:
     number = active(t.conn, Fact("circumstance", "Oma kann nicht am Mittwoch"))
-    assert t.say(f"Vergiss {number}") == "Soll ich „Oma kann nicht am Mittwoch“ vergessen?" + YES_NO
+    assert t.say(f"Vergiss {number}") == "Soll ich „Oma kann nicht am Mittwoch“ vergessen?"
 
 
 def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
@@ -748,7 +748,7 @@ def test_f25_a_reminder_is_found_as_it_stands_there(t: Talk) -> None:
     for number, text in enumerate(("das Paket für uns", "nicht zu spät zur Kita", "die Milch!"), 1):
         reminder(t, number, text)
         assert t.say(f"Was weißt du über {text}?").startswith(f"Erinnerung {number} „{text}“")
-        assert t.say(f"Vergiss {text}") == f"Soll ich deine Erinnerung „{text}“ vergessen?" + YES_NO
+        assert t.say(f"Vergiss {text}") == f"Soll ich deine Erinnerung „{text}“ vergessen?"
         t.say("nein")
 
 

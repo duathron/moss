@@ -343,7 +343,11 @@ def test_to_forget_a_person_names_what_still_speaks_of_them(say: Chat) -> None:
     note = keep.note_thought(say.conn, M1, "Rezept mitnehmen", "Herr Huber", NOW, is_always=False)
     reply = say(f"Vergiss {person}")
     stays = reply.partition("„Herr Huber“")[2]
-    assert all(str(n) in stays for n in (runs, done, note, asked, waits)) and str(other) not in stays and "Flohmarkt" not in reply
+    assert (
+        all(str(n) in stays for n in (runs, done, note, asked, waits))
+        and str(other) not in stays
+        and "Flohmarkt" not in reply
+    )
 
 
 def test_a_rejected_proposal_keeps_no_answers(say: Chat, claude: Fake) -> None:

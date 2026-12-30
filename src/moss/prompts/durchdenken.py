@@ -142,8 +142,9 @@ als Frage.
 - Nach dem Essen fragst du nur, wenn die Familie selbst Gäste bewirtet. Dann passt höchstens diese eine Frage: \
 "Gibt es etwas, das ein Kind nicht essen darf?" Ist die Familie woanders eingeladen oder geht sie nur hin, dann frag \
 nichts dazu.
-- Schreib Deutsch, schlicht und freundlich, und sprich die Eltern mit "ihr" an. Keine Ausrufezeichen, keine Emojis, \
-keine Links, kein Vorwurf."""
+- Schreib Deutsch, so wie eine gute Assistenz am Handy tippt: kurz, locker, direkt. Ein Gedanke je Satz, im \
+Zweifel der kürzere Satz. Keine Floskeln, keine Gefühle, kein Amtsdeutsch. Sprich die Eltern mit "ihr" an. \
+Keine Ausrufezeichen, keine Emojis, keine Links, kein Vorwurf."""
 
 SCHEMA: Final = {
     "type": "object",

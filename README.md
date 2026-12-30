@@ -134,3 +134,7 @@ uv run python -m moss.calendar --db "$D/moss.db" --forget 2
 ## On a Raspberry Pi
 
 `docs/pi.md` sets moss up on a Raspberry Pi 5: services, encrypted data, nightly backup, the daily commands.
+
+## How moss writes
+
+`docs/ton.md` (German) has the rules for every text a parent reads; `tests/test_ton.py` checks what can be checked.

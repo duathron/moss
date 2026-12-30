@@ -42,8 +42,9 @@ Frage. Frag danach: "Wisst ihr, wann bei euch die Anmeldung läuft?" Nie: "Die A
 
 Grenzen
 - Gesundheit bleibt draußen: nichts zu Arzt, Untersuchung, Impfung, Medikamenten, Krankheit oder Allergie.
-- Schreib Deutsch, schlicht und freundlich, und sprich die Eltern mit "ihr" an. Keine Ausrufezeichen, keine Emojis, \
-keine Links, kein Vorwurf."""
+- Schreib Deutsch, so wie eine gute Assistenz am Handy tippt: kurz, locker, direkt. Ein Gedanke je Satz, im \
+Zweifel der kürzere Satz. Keine Floskeln, keine Gefühle, kein Amtsdeutsch. Sprich die Eltern mit "ihr" an. \
+Keine Ausrufezeichen, keine Emojis, keine Links, kein Vorwurf."""
 
 SCHEMA: Final = {
     "type": "object",

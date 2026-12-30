@@ -840,7 +840,8 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
         is_open = confirm.ask(conn, member_id, "forget", now, entry_id=hit.id)
     if not is_open:
         raise RuntimeError("nothing to ask about")
-    text = f"{text}\n{cli_text.YES_NO_TEXT}"
+    if not text.endswith("?"):  # more stands behind the question
+        text = f"{text}\n{cli_text.YES_NO_TEXT}"
     if not is_opening:
         return _plain(text)
     is_name = isinstance(hit, Entry) and isinstance(hit.content, Fact)

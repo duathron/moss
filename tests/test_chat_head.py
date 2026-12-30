@@ -350,7 +350,7 @@ def test_the_commands_for_a_thought(w: World) -> None:
     say(w, "Fragen")
     say(w, f"streiche {n}")
     assert "Du heißt" not in say(w, "Paula")  # the last question was the one about the thought
-    assert say(w, f"streiche {n}").endswith("\nJa oder nein?") and texts(w) == ["Turnbeutel"]
+    assert say(w, f"streiche {n}").endswith(" vergessen?") and texts(w) == ["Turnbeutel"]
     assert say(w, "ja") == "Ist vergessen: „Turnbeutel“." and texts(w) == []
 
 

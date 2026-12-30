@@ -100,6 +100,7 @@ PRIVATE = {
     "PuTTY": "Private-Lines: 1",
     "JWK": '{"kty": "OKP", "d": "kunstwort"}',
     "login": '{"refresh_token": "kunstwort"}',
+    "short login": '{"access_token": "kunstwort"}',
 }
 
 
@@ -132,6 +133,7 @@ def test_a_release_may_have_any_name_but_must_be_one(start, monkeypatch):
     [
         ("Dokumente liegen im NAS", True),
         ("x /dev/shm/moss-setup.ABCDEF; y", True),
+        ("/dev/shm/moss-setup.ABCDEF'; touch oh; '", True),  # noqa: S108 - a second command in it
         ("/dev/shm/moss-setup.ABCDEF", False),  # noqa: S108 - which of the two is it?
     ],
 )

@@ -92,7 +92,7 @@ pruefe_konto() { # NAME: the user name, as far as the bridge knows it
             ;;
         rest) # The takeover can have worked all the same. Doing it again can lock the account.
             ist kaputt "ein Versuch hat hier kein gültiges Konto hinterlassen, oder Signal hat es abgemeldet. Nicht wiederholen, es kann trotzdem umgezogen sein. Nachsehen: sudo mossd find id. Was es bedeutet: docs/signal.md, Schritt 3. Von vorn nur mit: sudo mossd reset account" ja ;;
-        *) ist unsichtbar "die Dateien der Signal-Brücke ließen sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd status. Bleibt es so, bitte nachfragen und das Konto nicht noch einmal übernehmen" ;;
+        *) ist unsichtbar "die Dateien der Signal-Brücke ließen sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd setup. Bleibt es so, bitte nachfragen und das Konto nicht noch einmal übernehmen" ;;
     esac
 }
 pruefe_name() { # signal-cli has no command that shows the own name, so this is what stands in its file
@@ -114,7 +114,7 @@ zaehle() { # ELTERN, KALENDER (allowed), GELESEN (read, without a problem), ABGE
     read -r ELTERN KALENDER GELESEN ABGEMELDET < <(sag "$gesehen")
 }
 # A look can fail for many reasons, and most of them do not lie in the database. So this must not lead to a backup.
-NICHT_GELESEN="die Datenbank ließ sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd status. Bleibt es so, bitte nachfragen"
+NICHT_GELESEN="die Datenbank ließ sich gerade nicht lesen. In ein paar Minuten noch einmal: sudo mossd setup. Bleibt es so, bitte nachfragen"
 pruefe_eltern() {
     ! zu && ! halb || return 0
     if [[ ! -e $DB && -n $(compgen -G "$DB-*") ]]; then

@@ -16,7 +16,7 @@ import pi_system
 import pytest
 from pi_bridge import GOOD_KEY
 from pi_terminal import KEY, PROMPT, THROWN_AWAY, Shell, states
-from pi_world import PI, ROOT, Pi
+from pi_world import GIT, PI, ROOT, Pi
 from signal_world import JONAS, MIKA, text
 from test_pi_mossd import key  # noqa: F401 - a fixture
 
@@ -107,9 +107,7 @@ DONE = dict.fromkeys(BEFORE | STEPS, "fertig")
 
 def with_family(pi) -> None:
     """The account is here, and both parents are entered."""
-    account = pi.data / "bruecke/signal-cli/data/100000"
-    account.parent.mkdir()
-    account.write_text(json.dumps({"registered": True, "username": "moss_muster.42"}))
+    account_file(pi, json.dumps({"registered": True, "username": "moss_muster.42"}))
     with contextlib.closing(store.open_store(pi.data / "daten/moss.db")) as conn, conn:
         for who in (MIKA, JONAS):
             conn.execute("INSERT INTO member (channel, address, role) VALUES ('signal', ?, 'parent')", (who,))
@@ -206,8 +204,26 @@ def test_what_cannot_be_seen_leads_to_no_backup_and_is_not_nothing(pi):
     assert states(said)[0] == DONE | dict.fromkeys(hidden, "nicht zu sehen")
     assert "mossd restore" not in said.split("Das kann nur ein Mensch")[0]
     assert "mossd reset" not in said
+    assert said.count("noch einmal: sudo mossd setup") == 4  # `status` does not show these parts
     assert "Mehr ist nicht zu tun" not in said
     assert "Nicht alles war zu sehen: Signal-Konto, Eltern, Anmeldung beim Kalender, Kalender." in said
+
+
+@pytest.mark.parametrize(
+    ("title", "why"),
+    [("Einrichtung", "setup.sh nicht starten"), ("Eltern", "sudo mossd restore, dann sudo mossd swap")],
+)
+def test_what_needs_a_human_is_named_and_not_asked(pi, title, why):
+    all_done(pi)
+    if title == "Eltern":
+        (pi.data / "daten/moss.db").rename(pi.folder / "gone")  # the backup is still there
+    else:  # somebody has pulled in the clone
+        command = [*GIT, "-C", pi.folder / "opt/moss/repo", "commit", "-q", "--allow-empty", "-m", "x"]
+        subprocess.run(command, check=True, timeout=20)
+    said = guide(pi, *["nein"] * 4)
+    assert states(said)[0][title] == "kaputt"
+    assert why in part(said, title)
+    assert "(ja/nein)" not in part(said, title)
 
 
 def test_what_would_replace_something_is_named_line_by_line(pi):
@@ -234,6 +250,15 @@ def test_no_step_of_the_system_while_an_update_runs(pi):
     said = guide(pi, "ja", "nein", "nein", "nein")
     assert "In einem anderen Fenster läuft gerade ein Update" in part(said, "Einrichtung")
     assert settings.read_text() == "old\n"
+
+
+def test_a_step_of_the_system_that_is_done_by_now_is_not_done_again(pi):
+    (pi.folder / "etc/apt/apt.conf.d/52moss").write_text("old\n")
+    new = f"[ $1 = --look ] || touch {pi.folder}/ran"  # an update has come between the question and the lock
+    pi._program(pi.folder / "bin/flock", f"#!/bin/sh\necho '{new}' >{pi.deploy}/setup.sh\n")
+    said = guide(pi, "ja", "nein", "nein")
+    assert [one["Einrichtung"] for one in states(said)] == ["offen", "fertig"]
+    assert not (pi.folder / "ran").exists()
 
 
 def test_no_leaves_a_step_out_and_what_hangs_on_it_waits(pi):
@@ -263,16 +288,36 @@ def test_a_takeover_that_was_never_sent_is_offered_again(pi):
     assert not [call for call in pi.calls("systemd-run") if "jsonRpc" in call]
 
 
-def test_one_that_was_sent_is_not(pi):
-    said = guide(pi, "ja", ACCOUNT, "W" * 64, "nein")
+@pytest.mark.parametrize("state", ["kaputt", "offen"])
+def test_one_that_was_sent_is_not(pi, state):
+    if state == "offen":  # it ended without a trace, so nobody knows how
+        pi._program(pi.folder / "opt/moss/signal-cli", "#!/bin/sh\nexit 1\n")
+    said = guide(pi, "ja", ACCOUNT, "W" * 64, "nein", "nein")
     assert "Noch einmal versuchen?" not in part(said, "Signal-Konto")
-    assert states(said)[1]["Signal-Konto"] == "kaputt"
+    assert states(said)[1]["Signal-Konto"] == state
+
+
+def account_file(pi, text: str) -> None:
+    folder = pi.data / "bruecke/signal-cli/data"
+    folder.mkdir()
+    (folder / "100000").write_text(text)
+
+
+def test_nor_one_that_cannot_be_read(pi):
+    account_file(pi, '{"regis')
+    said = guide(pi, "nein", "nein")
+    assert states(said)[0]["Signal-Konto"] == "nicht zu sehen"
+    assert "Signal-Konto" not in headings(said)
+
+
+def test_an_account_id_is_no_user_name(pi):
+    account_file(pi, json.dumps({"registered": True, "username": None}))
+    said = guide(pi, "ja", "abcdef0123456789" * 2, "nein", "nein", "nein")  # one with a digit first is no name anyway
+    assert "So geht der Name nicht." in part(said, "Benutzername")
 
 
 def test_and_not_in_a_later_run(pi):
-    account = pi.data / "bruecke/signal-cli/data/100000"
-    account.parent.mkdir()
-    account.write_text(json.dumps({"registered": False, "username": None}))
+    account_file(pi, json.dumps({"registered": False, "username": None}))
     said = guide(pi, "nein")
     assert states(said)[0]["Signal-Konto"] == "kaputt"
     assert "(ja/nein)" not in part(said, "Signal-Konto")

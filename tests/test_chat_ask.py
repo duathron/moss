@@ -27,8 +27,8 @@ from moss.scheduler import TZ
 
 UNCLEAR = Reading("unklar", None, None)
 NO_CALENDAR = "Einen Kalender lese ich noch nicht."
-STATE = "Meinen Kalenderstand habe ich nur von Do 16.07.2026 bis So 16.07.2028."
-MORE = "Mehr steht nicht bei mir."
+STATE = "Den Kalender kenne ich nur von Do 16.07.2026 bis So 16.07.2028."
+MORE = "Mehr weiß ich dazu nicht."
 ZOO = date(2027, 1, 16)  # the Saturday
 
 type Row = tuple[str, str | None, str | None, str]
@@ -92,8 +92,8 @@ def family(empty: Family) -> Family:
 
 SATURDAY = (
     "Sa 16.01.: 10:00 „Turnen“ · 15:00 „Geburtstag bei Ben“{more}\n"
-    "6 „Geschenk besorgen“ („Geburtstag bei Ben“), offen, niemand hat es übernommen\n"
-    "7 „Kuchen backen“ („Geburtstag bei Ben“), offen, für „Jonas“"
+    "6 „Geschenk besorgen“ („Geburtstag bei Ben“), offen, noch frei\n"
+    "7 „Kuchen backen“ („Geburtstag bei Ben“), offen, für Jonas"
 )
 VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
 
@@ -116,18 +116,18 @@ VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
         ("Wann hat Miki Geburtstag?", "Geburtstag von „Mika“: Sa 01.05., wird 5"),
         (
             "Wer macht den Kuchen?",
-            "7 „Kuchen backen“ („Geburtstag bei Ben“), bis Sa 16.01., offen, für „Jonas“",
+            "7 „Kuchen backen“ („Geburtstag bei Ben“), bis Sa 16.01., offen, für Jonas",
         ),
         ("Wie lange reicht das Futter?", "„Katzenfutter“ reicht noch etwa 4 Tage, heute bestellen."),
         (
             "Wie viel Katzenfutter haben wir noch?",
             "„Katzenfutter“ reicht noch etwa 4 Tage, heute bestellen. "
-            "Rechnerisch sind noch etwa 7 da, gezählt am Mi 13.01.: 10.",
+            "Etwa 7 müssten noch da sein, gezählt am Mi 13.01.: 10.",
         ),
         (
             "Was ist mit Mika?",
             "Geburtstag von „Mika“: Sa 01.05., wird 5\n"
-            "1 „Mika“, Kind, auch „Miki“, geboren am 01.05.2022, Schuhgröße 26 (gemessen am 15.01.2027).\n"
+            "1 Mika ist euer Kind, auch „Miki“, geboren am 01.05.2022, Schuhgröße 26 (gemessen am 15.01.2027).\n"
             "„Zahnarzt Mika“: zuletzt Di 03.11., 08:30 Uhr",
         ),
         ("Was steht bei Mika an?", "Geburtstag von „Mika“: Sa 01.05., wird 5"),
@@ -267,7 +267,7 @@ def test_3_1_who_is_entered_but_away_is_not_there(family: Family) -> None:
 WHOLE_SATURDAY = f"{SATURDAY.format(more=VISIT)}\n{MORE}"
 BIRTHDAY = f"{SATURDAY.format(more='').replace('10:00 „Turnen“ · ', '')}\n{MORE}"
 TURNEN = f"Sa 16.01.: 10:00 „Turnen“\n{MORE}"
-CAKE = "7 „Kuchen backen“ („Geburtstag bei Ben“), bis Sa 16.01., offen, für „Jonas“"
+CAKE = "7 „Kuchen backen“ („Geburtstag bei Ben“), bis Sa 16.01., offen, für Jonas"
 
 
 def test_a_time_anywhere_in_the_question_is_taken_as_a_time(family: Family) -> None:
@@ -345,37 +345,37 @@ def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
     tent, oven, candles = empty.steps(number)
     memory.change_step(empty.conn, M1, oven, "drop", NOW)
     memory.change_step(empty.conn, M1, candles, "done", NOW)
-    late = f"{tent} „Zelt leihen“ („Sommerfest“), offen seit Mi 13.01., niemand hat es übernommen"
+    late = f"{tent} „Zelt leihen“ („Sommerfest“), offen seit Mi 13.01., noch frei"
     today = f"Fr 15.01.: {late}\n{candles} „Kerzen holen“ („Sommerfest“), erledigt am Fr 15.01."
     assert empty.say("Was ist heute?") == f"{today}\n{MORE}\n{NO_CALENDAR}"
     assert empty.say("Was ist noch offen?") == late
-    none = "Bei mir steht kein überfälliger Schritt."  # moss has guessed that day
-    still = "1 Schritt ist von früher noch offen, alle offenen zeigt: Was ist offen?"
+    none = "Bei mir ist nichts überfällig."  # moss has guessed that day
+    still = "1 Schritt ist noch von früher da, alle zeigt: Was ist offen?"
     assert empty.say("Was ist überfällig?") == f"{none}\n{still}"
     fixed = (step("Zelt abholen", due_on=before, due_fixed=True),)
     [pick_up] = empty.steps(active(empty.conn, plan("Zeltlager", target_on=ZOO + timedelta(days=9), steps=fixed)))
     assert empty.say("Was ist überfällig?") == (
-        f"{pick_up} „Zelt abholen“ („Zeltlager“), offen seit Mi 13.01., niemand hat es übernommen\n{still}"
+        f"{pick_up} „Zelt abholen“ („Zeltlager“), offen seit Mi 13.01., noch frei\n{still}"
     )
     memory.change_step(empty.conn, M1, pick_up, "drop", NOW)
     memory.change_step(empty.conn, M1, tent, "done", NOW)
-    assert empty.say("Was muss ich noch machen?") == "Bei mir steht kein offener Schritt."
-    assert empty.say("Was ist überfällig?") == "Bei mir steht kein überfälliger Schritt."
-    done = f"Sa 16.01.: Vorhaben {number} „Sommerfest“, alles erledigt"
+    assert empty.say("Was muss ich noch machen?") == "Bei mir ist gerade nichts offen."
+    assert empty.say("Was ist überfällig?") == "Bei mir ist nichts überfällig."
+    done = f"Sa 16.01.: Plan {number} „Sommerfest“, alles erledigt"
     assert empty.say("Was ist morgen?") == f"{done}\n{MORE}\n{NO_CALENDAR}"
 
 
 def test_a_proposal_is_on_its_day_and_says_that_it_is_one(empty: Family) -> None:
     number = add(empty.conn, plan("Laternenfest", target_on=ZOO), by=M2)
-    line = f"Vorhaben {number} „Laternenfest“"
+    line = f"Plan {number} „Laternenfest“"
     assert empty.say("Was ist morgen?") == (f"Sa 16.01.: {line}, noch nicht bestätigt\n{MORE}\n{NO_CALENDAR}")
 
 
 def test_an_open_step_is_found_by_who_does_it_and_a_finished_one_is_not(family: Family) -> None:
     [_, cake] = family.steps(5)
     line = f"{cake} „Kuchen backen“ („Geburtstag bei Ben“)"
-    assert family.say("Hat Jonas morgen was?") == f"Sa 16.01.: {line}, offen, für „Jonas“\n{MORE}"
-    assert family.say("Was ist überfällig?") == "Bei mir steht kein überfälliger Schritt."
+    assert family.say("Hat Jonas morgen was?") == f"Sa 16.01.: {line}, offen, für Jonas\n{MORE}"
+    assert family.say("Was ist überfällig?") == "Bei mir ist nichts überfällig."
     memory.change_step(family.conn, M2, cake, "done", NOW)
     assert family.say("Hat Jonas morgen was?") == "Am Sa 16.01. steht bei mir zu „Jonas“ nichts."
 
@@ -470,7 +470,7 @@ def test_3_4b_who_sees_no_calendar_reads_that_there_is_none(empty: Family) -> No
         ("Was haben wir am Dienstag?", f"Am Di 19.01. steht bei mir nichts.\n{NO_CALENDAR}"),
         ("Was ist am Wochenende?", f"Von Sa 16.01. bis So 17.01. steht bei mir nichts.\n{NO_CALENDAR}"),
         ("Wann ist die Impfung von Mia?", f"Zu „Impfung von Mia“ steht bei mir nichts.\n{NO_CALENDAR}"),
-        ("Wer macht den Salat?", "Zu „Salat“ steht bei mir kein offener Schritt."),
+        ("Wer macht den Salat?", "Zu „Salat“ ist bei mir nichts offen."),
     ],
 )
 def test_3_5_nothing_there_is_never_free(empty: Family, question: str, answer: str) -> None:
@@ -529,9 +529,9 @@ def test_3_9_a_question_in_a_talk_about_a_proposal_is_no_answer(family: Family, 
     number = add(family.conn, plan("Sommerfest", questions=("Wo feiert ihr?",)))
     assert "Wo feiert ihr?" in family.say(f"zeig {number}")
     said = family.say(question)
-    assert "Notiert" not in said and "nicht verstanden" not in said
+    assert "Ist notiert" not in said and "komme ich nicht mit" not in said
     assert chat_plans.in_talk(M1, NOW)
-    assert family.say("Zu Hause").startswith("Notiert für „Sommerfest“: „Zu Hause“.")
+    assert family.say("Zu Hause").startswith("Ist notiert für „Sommerfest“: „Zu Hause“.")
 
 
 def test_3_10_while_moss_asks_about_the_family_everything_is_as_before(

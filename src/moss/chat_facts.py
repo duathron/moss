@@ -1658,16 +1658,14 @@ _CHORES: Final = tuple(
 _NO_STOCK: Final = _set(  # it can run short, and nobody counts it
     "zeit geld budget platz akku batterie handy tank auto schlaf geduld kraft nerven urlaub schule film spiel"
 )
-_HOW_MUCH_LEFT_TEXT: Final = (
-    "Wie viel ist noch da? Schreib es bitte in einem Satz, zum Beispiel: {name}: 6 Stück, {per}"
-)
+_HOW_MUCH_LEFT_TEXT: Final = "Wie viel ist noch da? Schreib es in einem Satz, zum Beispiel: {name}: 6 Stück, {per}"
 _NO_STOCK_YET_TEXT: Final = (
-    "{name} habe ich noch nicht als Vorrat. Soll ich mitrechnen, schreib mir, wie viel da ist und wie viel ihr am Tag "
-    "braucht, zum Beispiel: {typed}: 6 Stück, 2 am Tag\n"
-    "Oder nur einmal daran denken: Erinnere mich morgen um 10 Uhr an {typed}"
+    "{name} steht noch nicht bei euren Vorräten. Soll ich mitrechnen, sag mir, wie viel da ist "
+    "und wie viel ihr am Tag braucht, zum Beispiel: {typed}: 6 Stück, 2 am Tag\nOder nur einmal "
+    "daran denken: Erinnere mich morgen um 10 Uhr an {typed}"
 )
 _STOCK_AGAIN_TEXT: Final = (
-    "Wie viel {typed} ist noch da, und wie viel braucht ihr am Tag? Schreib zum Beispiel: {typed}: 6 Stück, 2 am Tag"
+    "Wie viel {typed} ist noch da, und wie viel braucht ihr am Tag? Zum Beispiel: {typed}: 6 Stück, 2 am Tag"
 )
 
 
@@ -2260,22 +2258,24 @@ def describe_before(
         )
     if isinstance(was, Rhythm) and isinstance(new, Rhythm) and _cadence_text(was) != _cadence_text(new):
         return _cadence_text(was) + "."
+    if isinstance(was, Fact) and isinstance(new, Fact) and was == replace(new, name=was.name, nicknames=was.nicknames):
+        return f"{was.name}."  # all the rest stands above it already
     return describe(was, health=False, today=today, own=own)
 
 
 def _describe_person(person: Fact, own: bool | None) -> str:
     called, *others = person.nicknames or ("",)
     called = called.removesuffix(" " + person.name) if called.endswith(" " + person.name) else ""
-    if _group(_key(called)) != person.role:  # only a word of the family stands outside the quotation marks
+    if _group(_key(called)) != person.role:
         called, others = "", [*person.nicknames]
     if person.role != "parent":
-        role = cli_text.ROLE_TEXTS[person.role or "other"]
+        said = cli_text.CALLED_TEXT if called else cli_text.PERSON_TEXTS[person.role or "other"]
     elif own is None:
         raise ValueError("own is missing")
     else:
-        role = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
-    parts = [cli_text.quote(person.name), called or role]
-    return ", ".join([*parts, *_details(person, others)]) + "."
+        said = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
+    # a name stands without quotation marks: the reader of names lets nothing else through
+    return ", ".join([said.format(name=person.name, called=called), *_details(person, others)]) + "."
 
 
 def _details(fact: Fact, others: Sequence[str]) -> list[str]:

@@ -17,9 +17,9 @@ from moss.chat_plans import GAP, NOTHING_CHANGED, Command, Day, DayAsk, _No, _Ta
 from moss.cli_text import ENTRY_FAILED_TEXT, quote
 
 MAX_REASON: Final = 60
-HOW_TEXT: Final = "Das habe ich nicht verstanden. Schreib es so, jeden Schritt einzeln: {n} wartet auf …, bis …"
+HOW_TEXT: Final = "Das habe ich nicht verstanden. Schreib jeden Schritt einzeln, so: {n} wartet auf …, bis …"
 AFTER_TODAY_TEXT: Final = "Der Tag muss nach heute liegen."
-UNREAD_DAY_TEXT: Final = "Den Tag habe ich nicht verstanden, oder er ist schon vorbei."
+UNREAD_DAY_TEXT: Final = "Den Tag lese ich nicht, oder er ist schon vorbei."
 
 
 def claim(
@@ -72,7 +72,7 @@ def _wait(
     number = target.number
     reason = None if what is None else chat_plans._storable(" ".join(what.split()))
     if reason is not None and len(reason) > MAX_REASON:
-        raise _No(f"Bitte kürzer, höchstens {MAX_REASON} Zeichen. {NOTHING_CHANGED}")
+        raise _No(f"Das ist mir zu lang, höchstens {MAX_REASON} Zeichen gehen. {NOTHING_CHANGED}")
     read = None if words is None else chat_plans.read_day(words, now)
     if reason is not None and not target.entry.private:
         day = chat_plans._typed_day(read.day, now) if isinstance(read, Day) else GAP
@@ -109,20 +109,19 @@ def _refuse_secret(conn: sqlite3.Connection, member_id: int, target: _Target, re
     """Both parents read the reason beside the step. The rules are those for a note, see `chat_plans._refuse_gift`."""
     without = f"Ohne den Grund geht es: {_command(target.number, None, day)}"
     if chat_plans._for_me(reason)[1]:
-        raise _No(f"Den Grund könnt ihr beide lesen, darum habe ich nichts gespeichert. {without}")
+        raise _No(f"Den Grund könnt ihr beide lesen, darum ist nichts gespeichert. {without}")
     gift = chat_plans._gift_in(conn, member_id, target.entry, target.plan, [(reason, None)])
     if gift == "named":
         raise _No(
-            "Das klingt nach einem Geschenk, und den Grund könnt ihr beide lesen. "
-            f"Ich habe nichts gespeichert. {without}"
+            f"Das klingt nach einem Geschenk, und den Grund könnt ihr beide lesen. Gespeichert ist nichts. {without}"
         )
     last, again = chat_plans._state(member_id).before, _command(target.number, reason, day)
     is_said_again = 0 <= now - last.at <= chat_plans.TALK_SECONDS and again in last.named
     if gift == "unclear" and not is_said_again:
         chat_plans._note_named(member_id, now, [again])
         raise _No(
-            "Geht es um ein Geschenk für einen von euch? Den Grund könnt ihr beide lesen, darum habe ich noch nichts "
-            f"gespeichert. {_end_of(without)} Soll er trotzdem hinein, schreib: {again}"
+            "Ist das ein Geschenk für einen von euch? Den Grund könnt ihr beide lesen, darum ist noch "
+            f"nichts gespeichert. {_end_of(without)} Soll er trotzdem hinein, schreib: {again}"
         )
 
 
@@ -177,7 +176,7 @@ def _question(conn: sqlite3.Connection, member_id: int, item: Item, today: date)
         said.append("Frist heute.")
     elif item.fixed:
         said.append(_end_of(f"Frist {'war' if due < today else 'ist'} am {day}"))
-    said.append(f"Fertig: erledigt {item.number}. Weiter warten: {item.number} wartet bis {GAP}")
+    said.append(f"Fertig: erledigt {item.number}. Noch nicht: {item.number} wartet bis {GAP}")
     if (due - today).days <= 1:
         said.append("Sonst steht es ab morgen wieder bei den offenen.")
     elif not item.fixed:  # the day of a deadline stands there already

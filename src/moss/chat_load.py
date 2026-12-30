@@ -18,21 +18,21 @@ from moss import agenda, briefing, chat_plans, cli_text, confirm, keep, memory
 from moss.agenda import Item
 from moss.brain import Engine
 from moss.briefing import Appointment
-from moss.cli_text import YES_NO_TEXT, quote
+from moss.cli_text import quote
 from moss.keep import Done
 from moss.memory import Gathered, Plan, PutOff
 from moss.scheduler import TZ
 
 WEEK: Final = timedelta(days=7)
 NOTHING_TEXT: Final = (
-    "Für heute und morgen habe ich keinen Schritt und keinen Termin. Erinnerungen kommen wie immer. "
+    "Heute und morgen steht bei mir kein Schritt und kein Termin. Erinnerungen kommen wie immer. "
     "Termine, die ich nicht kenne, sehe ich nicht."
 )
-STAYS_TEXT: Final = "Das geht nicht weg:"
+STAYS_TEXT: Final = "Das muss bleiben:"
 APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet:"
 CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
 REST_TEXT: Final = (
-    "Den Rest deiner Nachricht habe ich nicht ausgewertet. Soll ich an etwas denken, schreib es bitte einzeln."
+    "Den Rest deiner Nachricht habe ich ausgelassen. Soll ich an etwas denken, schreib es mir bitte einzeln."
 )
 # "Land unter hier", "Land unter bei uns heute": nothing else is said, so nothing was left unread
 _FILLERS: Final = frozenset(
@@ -108,7 +108,7 @@ def claim(
         if not confirm.gather(conn, member_id, Gathered("later", tuple(moves)), now):
             raise RuntimeError("nothing to ask about")
         which = "diesen Schritt" if len(moves) == 1 else f"diese {len(moves)}"
-        lines.append(f"Soll ich {which} verschieben? {YES_NO_TEXT}")
+        lines.append(f"Soll ich {which} verschieben?")
     return "\n".join(lines)
 
 

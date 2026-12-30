@@ -109,7 +109,9 @@ def test_a_question_whose_command_brings_everything_back(w: World, text: str, ti
 def test_something_regular_is_no_plan(w: World, text: str) -> None:
     before = dump(w.conn)
     reply = say(w, text)
-    assert reply.startswith("Das klingt nach etwas Regelmäßigem, und ein Vorhaben ist nur einmal. Es hat sich nichts ")
+    assert reply.startswith(
+        "Das klingt nach etwas Regelmäßigem, und ein Plan ist für einmal. Geändert habe ich nichts."
+    )
     assert dump(w.conn) == before
     assert ("schreib nur: Turnen" in reply) is ("Turnen" in text)  # part V9 reads this one
 
@@ -307,7 +309,7 @@ def test_something_regular_that_is_private_gets_no_command(
     number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
     before = dump(w.conn)
     assert say(w, command.format(number) + text) == (
-        "Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. Es hat sich nichts geändert. "
+        "Das klingt nach etwas Regelmäßigem, und das könnt ihr immer beide lesen. Geändert habe ich nichts. "
         "Nur für dich geht es nicht. Was geht, ist eine Erinnerung für einen Tag: Erinnere mich am Montag um 9 Uhr "
         "an …, nur für mich"
     )
@@ -347,11 +349,11 @@ def test_null_control_without_the_wish_it_can_be_shared(w: World) -> None:
 
 def test_a_step_far_too_long_is_said_with_its_length(w: World) -> None:
     long = "a" * (chat_plans._MAX_RAW_STEP + 1)
-    said = "Ein Schritt ist zu lang: 401 Zeichen, höchstens 200 gehen."
+    said = "Ein Schritt ist zu lang, 401 Zeichen, höchstens 200 gehen."
     assert say(w, f"plane Fest am 14.3.: {long}, Brot").startswith(said)
     say(w, "plane Zoo am 12.2.")
     number = memory.entries(w.conn, M1, "plan", "proposed")[-1].id
     assert say(w, f"dazu {number}: {long}").startswith(said)
     days = "Ort " + "1.2. " * 99  # the days are cut out, but the length is asked before that
     for text in (f"plane Fest am 14.3.: {days}", f"dazu {number}: {days}"):
-        assert say(w, text).startswith("Ein Schritt ist zu lang: 498 Zeichen")
+        assert say(w, text).startswith("Ein Schritt ist zu lang, 498 Zeichen")

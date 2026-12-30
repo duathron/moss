@@ -57,7 +57,7 @@ def test_help_text_exact() -> None:
 
 
 def test_unknown_text_exact() -> None:
-    assert UNKNOWN_TEXT == "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+    assert UNKNOWN_TEXT == "Da komme ich nicht mit. Magst du es anders sagen?"
 
 
 def test_texts_have_no_tabs_and_say_computer_program() -> None:

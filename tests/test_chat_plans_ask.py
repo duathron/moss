@@ -61,9 +61,9 @@ def other_sees(say: Chat) -> str:
 def test_the_question_comes_before_anything_leaves(say: Chat, claude: Fake) -> None:
     reply, plan, word = asked(say)
     assert reply == (
-        "Bevor ich nachdenke: Ist das ein normales Wort oder ein Name?\n"
+        "Vorher noch: Ist das ein normales Wort oder ein Name?\n"
         f"„Theaterkrempel“ (normales Wort: ja {word}, Name: nein {word})\n"
-        "Danach denke ich von allein weiter.\n"
+        "Danach mache ich allein weiter.\n"
         f"Bis dahin ist es Vorschlag {plan}. Ansehen: zeig {plan}"
     )
     assert claude.sent == [] and say.waits == []
@@ -80,7 +80,7 @@ def test_after_the_yes_the_plan_goes_on_with_the_word(say: Chat, claude: Fake) -
     assert "Vorgeschlagen" not in claude.text  # Claude does not hear of the plan of the code
     [new] = open_plans(say.conn)
     assert new != plan
-    assert say(f"ja {new}").startswith("Eingeplant: „Theaterkrempel“")
+    assert say(f"ja {new}").startswith("Gut, „Theaterkrempel“ ist eingeplant")
 
 
 def test_after_the_no_the_plan_goes_on_with_the_placeholder(say: Chat, claude: Fake) -> None:
@@ -176,7 +176,7 @@ def test_a_corrected_order_takes_the_place_of_the_waiting_one(
     if restart:
         chat_plans._states.clear()
     reply, plan, same = asked(say, again)
-    assert same == word and reply.startswith("Bevor ich nachdenke") and f"Vorschlag {plan}." in reply
+    assert same == word and reply.startswith("Vorher noch") and f"Vorschlag {plan}." in reply
     assert claude.sent == [] and content(say.conn, plan, M1).target_on.day == (21 if "21." in again else 20)
     claude.answers.append(answer(fragen=[]))
     say(f"ja {word}")
@@ -271,12 +271,12 @@ def test_several_words_are_one_message_and_all_are_waited_for(say: Chat, claude:
 )
 def test_no_question(say: Chat, claude: Fake, text: str) -> None:
     claude.answers.append(answer(fragen=[]))
-    assert "Bevor ich nachdenke" not in say(text)
+    assert "Vorher noch" not in say(text)
     assert len(claude.sent) == 1
 
 
 def test_no_question_about_health(say: Chat, claude: Fake) -> None:
-    assert "Bevor ich nachdenke" not in say("plane Theaterkrempel mit Fiebersaft am 20.2.")
+    assert "Vorher noch" not in say("plane Theaterkrempel mit Fiebersaft am 20.2.")
     assert claude.sent == [] and words(say.conn) == {}
 
 
@@ -285,7 +285,7 @@ def test_no_second_question_about_a_word(say: Chat, claude: Fake, decision: str)
     _, _, word = asked(say)
     claude.answers += [answer(fragen=[]), answer(fragen=[])]
     say(f"{decision} {word}")
-    assert "Bevor ich nachdenke" not in say("plane Theaterkrempel am 21.2.")
+    assert "Vorher noch" not in say("plane Theaterkrempel am 21.2.")
     assert ("Theaterkrempel am 21.2." in claude.text) is (decision == "ja")
 
 
@@ -293,7 +293,7 @@ def test_a_question_that_is_closed_is_not_shown_again(say: Chat, claude: Fake) -
     _, _, word = asked(say)
     memory.mark_asked_again(say.conn, M1, word, NOW - 8 * DAY)
     claude.answers.append(answer(fragen=[]))
-    assert "Bevor ich nachdenke" not in say("plane Theaterkrempel am 21.2.") and "Theaterkrempel" not in claude.text
+    assert "Vorher noch" not in say("plane Theaterkrempel am 21.2.") and "Theaterkrempel" not in claude.text
 
 
 def test_a_private_plan_and_its_question_are_seen_by_the_writer_only(say: Chat, claude: Fake) -> None:
@@ -301,12 +301,12 @@ def test_a_private_plan_and_its_question_are_seen_by_the_writer_only(say: Chat, 
     assert stored(say.conn, plan, M1).private and stored(say.conn, word, M1).private
     assert memory.entry(say.conn, M2, plan) is None and memory.entry(say.conn, M2, word) is None
     before = dump(say.conn)
-    assert say(f"ja {word}", me=M2) == "Unter dieser Nummer ist kein Vorschlag offen."
+    assert say(f"ja {word}", me=M2) == "Unter der Nummer ist kein Vorschlag offen."
     assert dump(say.conn) == before
     claude.answers += [answer(fragen=[]), answer(fragen=[])]
     say(f"ja {word}")
     assert "Theaterkrempel" in claude.text and "Vorgeschlagen" not in claude.text
-    assert "Bevor ich nachdenke" in say("plane Theaterkrempel am 21.2.", me=M2)  # the yes counts for the writer only
+    assert "Vorher noch" in say("plane Theaterkrempel am 21.2.", me=M2)  # the yes counts for the writer only
 
 
 @pytest.mark.parametrize(
@@ -326,7 +326,7 @@ def test_the_other_parent_learns_nothing_before_claude_has_judged(
     say(text)
     [word] = words(say.conn).values()
     assert "Theaterkrempel" not in other_sees(say)
-    assert say(f"{decision} {word}", me=M2) == "Unter dieser Nummer ist kein Vorschlag offen."
+    assert say(f"{decision} {word}", me=M2) == "Unter der Nummer ist kein Vorschlag offen."
     claude.answers.append(answer(titel="Theaterkrempel", fragen=[], **(PRESENT if present else {})))
     reply = say(f"{decision} {word}")
     seen = other_sees(say)
@@ -495,7 +495,7 @@ def test_a_question_of_the_other_part_in_between_loses_nothing(
 def test_no_question_after_a_private_yes_that_does_not_count_for_both(say: Chat, claude: Fake) -> None:
     active(say.conn, Word("Theaterkrempel"), by=M1, private=True)
     claude.answers.append(answer(fragen=[]))
-    assert "Bevor ich nachdenke" not in say(DATED) and "Theaterkrempel" not in claude.text
+    assert "Vorher noch" not in say(DATED) and "Theaterkrempel" not in claude.text
 
 
 def test_without_a_day_the_order_waits_too(say: Chat, claude: Fake) -> None:

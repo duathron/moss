@@ -72,8 +72,8 @@ Fragen
 andere erst kurz vor ihrem Schritt.
 - schritt sagt, für welchen Schritt ihr die Antwort braucht: 1 ist der erste in schritte. Gehört sie zu keinem, steht \
 dort null.
-- annahme sagt, womit du planst, wenn niemand antwortet: ein paar Wörter, die hinter "Ich plane mit:" passen, zum \
-Beispiel "zu Hause" oder "etwa acht Kindern". Gibt es nichts Vernünftiges, steht dort null.
+- annahme sagt, womit du planst, wenn niemand antwortet: ein paar Wörter, die hinter "Ich plane erst mal so:" \
+passen, zum Beispiel "zu Hause" oder "etwa acht Kinder". Gibt es nichts Vernünftiges, steht dort null.
 - Eine Frage fragt eine Sache und ist ohne den Rest verständlich, höchstens 180 Zeichen.
 - Frag nichts, was in den Texten steht, auch keinen Tag und keine Uhrzeit. Frag nichts, was sich aus zwei Texten \
 ausrechnen lässt, zum Beispiel ob zwei Termine sich überschneiden: Rechne es aus und nutz das Ergebnis im Schritt oder \

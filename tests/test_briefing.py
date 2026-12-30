@@ -367,7 +367,7 @@ def test_what_belongs_to_a_running_plan_is_not_called_unprepared(world: World) -
     kinds = [("Flohmarkt", "03-04", "running"), ("Straßenfest", "03-04", "unjudged"), ("Ausflug", "04-01", "running")]
     rest = tuple(leftover(*one) for one in kinds)
     text = weekly(world, M1, "02-21", rest=rest)
-    assert "Bald, gehört wohl zu einem Vorhaben, das schon läuft: „Flohmarkt“, Do 04.03.\n" in f"{text}\n"
+    assert "Bald, gehört wohl zu einem Plan, der schon läuft: „Flohmarkt“, Do 04.03.\n" in f"{text}\n"
     assert "Bald, und ich habe nichts vorbereitet: „Straßenfest“, Do 04.03.\n" in text and "Ausflug" not in text
     assert briefing.later_text(world.conn, M1, rest, d("02-21")) == ""
     many = tuple(leftover(f"T{n}", "03-04", "running") for n in range(6))
@@ -527,7 +527,7 @@ def test_x5_the_longest_proposal_is_whole(world: World) -> None:
     n = propose(world, idea("T" * 100, steps=steps, questions=questions), by=None)
     text = chat_plans.plan_text(world.conn, M1, n, int(at("02-21 18:00").timestamp()))
     assert text is not None and all(s.text in text for s in steps) and all(q in text for q in questions)
-    assert text.splitlines()[-1].startswith(f"Einplanen: ja {n}. Nicht einplanen: nein {n}.")
+    assert text.splitlines()[-1].startswith(f"Einplanen: ja {n}. Weglassen: nein {n}.")
 
 
 def test_a_proposal_that_is_no_plan_says_all_that_a_yes_would_store(world: World) -> None:
@@ -540,8 +540,8 @@ def test_a_proposal_that_is_no_plan_says_all_that_a_yes_would_store(world: World
     assert lines[place + 1] == (
         f"{n} „Papiertonne, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.“"
     )
-    assert lines[place + 2].startswith(f"{change} „Lena, Kind, geboren am 01.05.2022, Schuhgröße 27 (")
-    assert " Bisher: „Lena, Kind, geboren am 01.05.2022, Schuhgröße 26 (" in lines[place + 2]
+    assert lines[place + 2].startswith(f"{change} „Lena ist euer Kind, geboren am 01.05.2022, Schuhgröße 27 (")
+    assert " Bisher: „Lena ist euer Kind, geboren am 01.05.2022, Schuhgröße 26 (" in lines[place + 2]
 
 
 def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> None:

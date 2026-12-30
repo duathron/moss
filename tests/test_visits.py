@@ -206,7 +206,7 @@ def test_a_time_of_day_is_not_lost_without_a_word(family: Family, say: Say, sent
     family.briefing(MORNING)
     for typed in ("12.3. um 9 Uhr", "ja, 12.3. um 9 Uhr", "Ja, Folgetermin ist am 12.3. um 9 Uhr"):
         first, second = say(typed).splitlines()[-2:]
-        assert first == READY and second.startswith("Eine Uhrzeit merke ich mir dabei nicht.")
+        assert first == READY and second.startswith("Die Uhrzeit merke ich mir dabei nicht.")
     assert sent == []
 
 
@@ -226,7 +226,7 @@ def test_the_answers_lead_to_the_plan(family: Family, say: Say, sent: list[str])
     say("ja")
     offered = say(say("12.3.").removeprefix("Dann schreib: "))
     assert "Vorschlag 1, für euch beide: „Folgetermin Kinderarzt Mika“, Fr 12.03.\n" in offered
-    assert "Eingeplant" in say("ja 1")
+    assert "ist eingeplant" in say("ja 1")
     assert sent == []
 
 
@@ -304,7 +304,7 @@ def test_a_later_question_of_moss_ends_this_one(family: Family, say: Say, later:
     assert say("nein", claude_on=False) != "Gut."
 
 
-@pytest.mark.parametrize("reply", ["Merken: ja 14. Nicht merken: nein 14.", "Antworte ja oder nein."])
+@pytest.mark.parametrize("reply", ["Merken: ja 14. Nicht merken: nein 14.", "Ja oder nein?"])
 def test_every_form_of_a_question_ends_it(reply: str) -> None:
     chat_plans.ask_about_visits(M1, 1, date(2027, 2, 23))
     chat_plans.end_visits_after(M1, "Notiert: „Kommt Oma?“.")
@@ -503,7 +503,7 @@ def test_the_sentence_says_whose_it_is_and_comes_back_as_it_is(
     assert sentence == f"{first}Folgetermin {title} am 10.03." if is_plain else f"{first}Folgetermin am 10.03."
     readers = "nur für dich" if private else "für euch beide"
     name = f"Folgetermin {title}" if is_plain else "Folgetermin"
-    assert f"Vorschlag 1, {readers}: „{name}“, Mi 10.03.\n2 „{name}“, bis Mi 10.03.\n" in say(sentence)
+    assert f"Vorschlag 1, {readers}: „{name}“, Mi 10.03.\n2 {name}, bis Mi 10.03.\n" in say(sentence)
     assert sent == []
 
 

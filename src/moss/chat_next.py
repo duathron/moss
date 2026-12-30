@@ -32,8 +32,8 @@ HOW_TEXT: Final = "Das habe ich nicht verstanden. Soll ich es mir nur für dich 
 HOW_TEXT += "Beispiel: Beim nächsten Schwimmen: Badekappe einpacken"
 WHICH_TEXT: Final = "Worauf soll ich achten? Schreib ein Wort, das im Kalender steht, zum Beispiel: "
 WHICH_TEXT += "Beim nächsten Schwimmen: Badekappe einpacken"
-TOO_LONG_TEXT: Final = "Bitte kürzer: höchstens {word} Zeichen vor dem Doppelpunkt und {text} dahinter."
-SIGN_TEXT: Final = "Hier ist ein Zeichen, das ich nicht speichern kann. Schreib es bitte ohne."
+TOO_LONG_TEXT: Final = "Das ist mir zu lang, höchstens {word} Zeichen vor dem Doppelpunkt und {text} dahinter."
+SIGN_TEXT: Final = "Ein Zeichen darin kann ich nicht speichern. Schreib es bitte ohne."
 
 
 class _Date(NamedTuple):
@@ -127,7 +127,7 @@ def _note(conn: sqlite3.Connection, member_id: int, form: chat_forms.Form, now: 
         filter(
             None,
             (
-                f"Gemerkt, nur für dich: {number} {quote(thought.text)}.",
+                f"Ist notiert, nur für dich: {number} {quote(thought.text)}.",
                 f"{says.removesuffix('.')}.",
                 unread,
                 f"Teilen: gemeinsam {number}. Weg damit: Vergiss {number}.",

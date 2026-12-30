@@ -93,7 +93,7 @@ def test_moss_says_so_when_it_keeps_a_reminder_private(home: Any) -> None:  # no
         text = f"{before}Erinnere mich morgen um 9 Uhr an {thing}"
         t = Talk(home(), Reading("erinnerung", "morgen um 9 Uhr", "Gutschein kaufen"))
         asked, saved = t.say(text), t.say("ja")
-        assert "Richtig?" in asked and saved.startswith("Gespeichert"), (text, asked)
+        assert "Passt das so?" in asked and saved.startswith("Gut, ich erinnere"), (text, asked)
         assert (ONLY_YOU in asked, ONLY_YOU in saved) == (is_private, is_private), (text, asked, saved)
     t = Talk(home())  # the other parent will read this one
     assert "für dich" not in (t.say("Erinnere Jonas morgen um 9 Uhr an Gutschein kaufen, nur für mich") + t.say("ja"))
@@ -107,7 +107,7 @@ def test_only_the_offer_or_the_reminder_that_is_meant_becomes_private(home: Any)
     for thing in ("Brot holen", "Gutschein kaufen"):
         t.say(f"Erinnere mich morgen um 9 Uhr an {thing}")
         t.say("ja")
-    assert t.say("das ist privat") == "Gut, die Erinnerung „Gutschein kaufen“ ist nur für dich."
+    assert t.say("das ist privat") == "Gut, „Gutschein kaufen“ siehst nur du."
     assert private(h) == ["Gutschein kaufen"] and t.runs == []
     # one about something else, and one long after the no
     for later, thing in ((0, "Brot holen"), (11, "Gutschein kaufen")):
@@ -115,7 +115,7 @@ def test_only_the_offer_or_the_reminder_that_is_meant_becomes_private(home: Any)
         t.say(ME.format(p=", nur für mich"))
         t.say("nein")
         h.now += timedelta(minutes=later)
-        assert "Richtig?" in (said := t.say(f"Erinnere mich morgen um 10 Uhr an {thing}")) and ONLY_YOU not in said
+        assert "Passt das so?" in (said := t.say(f"Erinnere mich morgen um 10 Uhr an {thing}")) and ONLY_YOU not in said
     # with nothing it could mean: no list goes to Claude, as it does with another message
     for before, text, runs in (
         ((), "das ist privat", []),

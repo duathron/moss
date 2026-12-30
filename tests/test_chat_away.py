@@ -15,7 +15,7 @@ from moss import confirm, keep, memory
 
 ASK = "Ich bin Dienstag bis Donnerstag weg"
 READS = "„Jonas“ liest ab Di 19.01. im Morgenbriefing, dass du weg bist."
-END = "Soll ich es so machen? Antworte ja oder nein."
+END = "Soll ich es so machen?"
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def w(live: Live) -> World:
 def away(w: World, text: str = ASK, *, member: int = M1, when: datetime = NOW_DT) -> int:
     """Said and answered with yes: the number of the journey."""
     assert END in say(w, text, member=member, when=when)
-    assert say(w, "ja", member=member, when=when).startswith("Notiert.")
+    assert say(w, "ja", member=member, when=when).startswith("Ist notiert.")
     return max(one.number for one in keep.absences(w.conn, member, date.min, date.max))
 
 
@@ -61,7 +61,7 @@ def test_the_example_of_the_plan(w: World) -> None:
         one(w, text, day, due_fixed=True, **who)
     assert say(w, ASK) == (
         "Du bist weg von Di 19.01. bis Do 21.01. In den Tagen liegt bei dir:\n"
-        f"Kann warten, ich setze es auf Fr 22.01.: {waits} „Kisten sortieren“ („Fest“)\n"
+        f"Kann warten, ich lege es auf Fr 22.01.: {waits} „Kisten sortieren“ („Fest“)\n"
         f"Biete ich „Jonas“ an, es hat eine Frist: {fixed} „Anmeldung abgeben“ („Fest“), Mi 20.01.\n"
         f"Biete ich „Jonas“ an, nach deiner Reise ist es zu spät: {late} „Kuchen backen“ („Fest“), Do 21.01.\n"
         f"Bleibt bei dir, nur du siehst es: {private} „Buch bestellen“ („Fest“), Mi 20.01.\n"
@@ -72,7 +72,7 @@ def test_the_example_of_the_plan(w: World) -> None:
     said = say(w, "ja")
     [journey] = keep.absences(w.conn, M1, d("01-19"), d("01-21"))
     assert said == (
-        f"Notiert. {fixed} und {late} sind „Jonas“ angeboten. Gibt es etwas, das nur du weißt? "
+        f"Ist notiert. {fixed} und {late} sind „Jonas“ angeboten. Gibt es etwas, das nur du weißt? "
         f"Schreib: Notiz {journey.number}: …, „Jonas“ liest es am Di 19.01. im Morgenbriefing."
     )
     assert (stored(w, waits).due_on, stored(w, waits).due_fixed) == (d("01-22"), False)
@@ -114,12 +114,12 @@ def test_2_11_one_parent_alone(w: World) -> None:
     free, both = one(w, "Zelt leihen", "01-20"), one(w, "Kuchen", "01-20", due_fixed=True, owner="both")
     assert say(w, ASK) == (
         "Du bist weg von Di 19.01. bis Do 21.01. In den Tagen liegt bei dir:\n"
-        f"Kann warten, ich setze es auf Fr 22.01.: {waits} „Kisten“ („Fest“); {free} „Zelt leihen“ („Fest“)\n"
+        f"Kann warten, ich lege es auf Fr 22.01.: {waits} „Kisten“ („Fest“); {free} „Zelt leihen“ („Fest“)\n"
         f"Bleibt bei dir: {fixed} „Anmeldung“ („Fest“), Mi 20.01.; {both} „Kuchen“ („Fest“), Mi 20.01.\n{END}"
     )
     said = say(w, "ja")
     [journey] = keep.absences(w.conn, M1, d("01-19"), d("01-19"))
-    assert said == f"Notiert. Ändert sich etwas, schreib: Vergiss {journey.number}."
+    assert said == f"Ist notiert. Ändert sich was, schreib: Vergiss {journey.number}."
     assert keep.offers(w.conn, M1, d("01-15")) == {}
 
 
@@ -216,8 +216,8 @@ def test_2_7_everything_else_is_not_ours(w: World, monkeypatch: pytest.MonkeyPat
             "Meinst du heute oder in einer Woche? "
             "Schreib: Ich bin am 15.01. weg oder Ich bin vom 15.01. bis 22.01. weg",
         ),
-        ("Ich bin vom 14.1. bis 17.1. weg", "Diese Tage kann ich nicht nehmen"),
-        ("Ich bin vom 20.1. bis 21.3. weg", "Diese Tage kann ich nicht nehmen"),  # 61 days
+        ("Ich bin vom 14.1. bis 17.1. weg", "Diese Tage gehen nicht"),
+        ("Ich bin vom 20.1. bis 21.3. weg", "Diese Tage gehen nicht"),  # 61 days
     ],
 )
 def test_2_7_days_that_need_another_word(w: World, text: str, said: str) -> None:
@@ -235,7 +235,7 @@ def test_a_second_journey_on_the_same_days_needs_the_first_one_gone(w: World) ->
     number = away(w)
     assert say(w, "Ich bin am 21.1. weg") == (
         "Du bist bei mir schon weg von Di 19.01. bis Do 21.01. "
-        f"Wenn sich das geändert hat, schreib zuerst: Vergiss {number}."
+        f"Hat sich das geändert, schreib zuerst: Vergiss {number}."
     )
 
 
@@ -264,7 +264,7 @@ def test_2_8_a_private_step_reaches_the_other_parent_nowhere(live: Live) -> None
 def test_a_private_step_that_nobody_has_is_the_own_one(w: World) -> None:
     number = one(w, "Kette kaufen", "01-20", private=True)
     one(w, "Tüten kaufen", "01-20")  # null control: anybody can do it
-    assert f"liegt bei dir:\nKann warten, ich setze es auf Fr 22.01.: {number} „Kette kaufen“ („Fest“)\nGehört" in say(
+    assert f"liegt bei dir:\nKann warten, ich lege es auf Fr 22.01.: {number} „Kette kaufen“ („Fest“)\nGehört" in say(
         w, ASK
     )
     say(w, "ja")
@@ -300,7 +300,7 @@ def test_2_9_after_the_other_parent_has_taken_it(live: Live) -> None:
     w = live.w
     number = one(w, "Anmeldung abgeben", "01-19", due_fixed=True, **MINE)
     away(w)
-    assert say(w, f"ich {number}", member=M2).startswith("Du machst: „Anmeldung abgeben“")
+    assert say(w, f"ich {number}", member=M2).startswith("Gut, du machst „Anmeldung abgeben“")
     assert keep.offers(w.conn, M1, d("01-15")) == {}
     live.go("01-19 07:00", "01-19 18:00")
     assert live.to(M2, "Heute noch offen") and not live.to(M1, "Heute noch offen")
@@ -316,7 +316,7 @@ def test_2_10_when_an_offer_ends(w: World, command: str) -> None:
     assert list(keep.offers(w.conn, M2, d("01-21"))) == [number]
     if command:
         said = say(w, command.format(step=number, journey=journey))
-        if "ja oder nein" in said:
+        if said.endswith("?"):
             say(w, "ja")
     assert keep.offers(w.conn, M2, d("01-21" if command else "01-22")) == {}
 
@@ -329,7 +329,7 @@ def test_2_12_all_of_it_once_and_then_one_short_line_that_sends_nothing(live: Li
     steps = [one(w, text, "01-21", due_fixed=True, **MINE) for text in ("Anmeldung", "Rückgabe")]
     number = away(w)
     told = say(w, f"Notiz {number}: Schlüssel liegt\nbei Omi")
-    assert told == "Gemerkt: „Schlüssel liegt bei Omi“. „Jonas“ liest es am Di 19.01. im Morgenbriefing."
+    assert told == "Ist notiert: „Schlüssel liegt bei Omi“. „Jonas“ liest es am Di 19.01. im Morgenbriefing."
     live.go("01-18 07:00")
     assert mornings(live, M2) == []
     live.go("01-19 07:00")
@@ -386,7 +386,7 @@ def test_2_12_too_late_for_any_briefing(live: Live) -> None:
     assert f"liest es zu spät, sag es bitte selbst: {number} „Anmeldung“" in said and "Biete ich" not in said
     assert "Dazu ist 1 Schritt überfällig, den habe ich nicht angefasst.\n" in said
     assert "Das nächste Morgenbriefing kommt dafür zu spät, sag es „Jonas“ bitte selbst." in said
-    assert say(live.w, "ja").startswith("Notiert. Ändert sich etwas, schreib: Vergiss ")
+    assert say(live.w, "ja").startswith("Ist notiert. Ändert sich was, schreib: Vergiss ")
 
 
 def test_2_12_a_new_note_is_told_the_next_morning(live: Live) -> None:
@@ -394,7 +394,7 @@ def test_2_12_a_new_note_is_told_the_next_morning(live: Live) -> None:
     live.go("01-19 07:00")
     mornings(live, M2)
     said = say(live.w, f"Notiz {number}: Oma kommt", when=at("01-19 12:00"))
-    assert said == "Gemerkt: „Oma kommt“. „Jonas“ liest es im nächsten Morgenbriefing."
+    assert said == "Ist notiert: „Oma kommt“. „Jonas“ liest es im nächsten Morgenbriefing."
     live.go("01-20 07:00")
     assert mornings(live, M2) == ["Guten Morgen. „Anna“ ist bis Do 21.01. weg. Dazu die Notiz: „Oma kommt“."]
 
@@ -403,7 +403,7 @@ def test_the_note_is_for_the_traveller_to_write_and_for_both_to_read(w: World) -
     number = away(w)
     assert say(w, f"Notiz {number}: Hallo", member=M2) == "Die Notiz schreibt, wer verreist."
     assert say(w, f"Notiz {number}") == f"Schreib die Notiz hinter den Doppelpunkt: Notiz {number}: …"
-    assert say(w, f"Notiz {number}: {'x' * 501}").startswith("Die Notiz ist zu lang: 501 Zeichen, höchstens 500 gehen.")
+    assert say(w, f"Notiz {number}: {'x' * 501}").startswith("Die Notiz ist zu lang, 501 Zeichen, höchstens 500 gehen.")
     say(w, f"Notiz {number}: {'x' * 500}")
     say(w, f"Notiz {number}: Oma kommt")
     assert say(w, f"zeig {number}", member=M2) == (
@@ -471,7 +471,7 @@ def test_2_15_nothing_is_offered_to_who_is_away_since_the_question(w: World) -> 
     assert f"Biete ich „Jonas“ an, es hat eine Frist: {number} " in say(w, ASK)
     away(w, "Ich bin am 20.1. weg", member=M2)
     said = say(w, "ja")
-    assert "angeboten" not in said and f"Nicht angefasst, weil es sich inzwischen geändert hat: {number}." in said
+    assert "angeboten" not in said and f"Das hat sich inzwischen geändert, ich lasse es so: {number}." in said
 
 
 # ---- a closing day for which the traveller is entered ----------------------------------------------------------------

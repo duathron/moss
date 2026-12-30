@@ -91,14 +91,14 @@ def test_saved_a_yes_typed_while_claude_was_asked_shows_what_it_stored(w: World)
     """The approved residual: both messages wait in the queue, so the parent has not read the offer when `ja` counts."""
     say(w, OPEN, PARCEL)
     reply = say(w, "ja", delay=1)
-    assert reply == "Gespeichert: „das Paket“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+    assert reply == "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“."
     assert [row[1] for row in w.reminders()] == ["das Paket"]
 
 
 @pytest.mark.parametrize("text", ["{} und {when}"])
 def test_saved_the_text_is_put_in_once(w: World, text: str) -> None:
     say(w, f"Erinnere mich morgen um 15 Uhr an {text}")
-    assert say(w, "ja", delay=1).startswith(f"Gespeichert: „{text}“. Ich")
+    assert say(w, "ja", delay=1).endswith(f": „{text}“.")
 
 
 # ---- F13: every intent has one owner --------------------------------------------------------------------------------
@@ -197,12 +197,12 @@ def test_f36_ok_goes_to_the_plans_first_and_settles_a_reminder_only_if_they_leav
     w: World, seams: Seams, word: str
 ) -> None:
     put_row(w.conn, 1, NOW - 10)
-    seams.answers[PLANS], seams.answers["chat_plans.in_talk"] = "Welche Nummer?", True
-    assert say(w, word) == "Welche Nummer?"
+    seams.answers[PLANS], seams.answers["chat_plans.in_talk"] = "Schreib bitte die Nummer dazu: ", True
+    assert say(w, word) == "Schreib bitte die Nummer dazu: "
     assert w.reader.execute("SELECT count(*) FROM receipt").fetchone() == (0,)
     seams.answers[PLANS] = seams.answers["chat_plans.in_talk"] = None
     receipt.begin(0)  # the reminder is the last text again
-    assert say(w, word, delay=1).startswith("Erledigt: ")
+    assert say(w, word, delay=1).startswith("Danke, ")
     assert w.reader.execute("SELECT count(*) FROM receipt").fetchone() == (1,)
 
 
@@ -210,7 +210,7 @@ def test_f36_ok_goes_to_the_plans_first_and_settles_a_reminder_only_if_they_leav
 def test_f36_done_settles_a_reminder_at_once(w: World, seams: Seams, word: str) -> None:
     put_row(w.conn, 1, NOW - 10)
     seams.answers[PLANS] = seams.answers[FACTS] = "Übernommen."
-    assert say(w, word).startswith("Erledigt: ")
+    assert say(w, word).startswith("Danke, ")
     assert seams.called() == []
 
 
@@ -326,7 +326,7 @@ def test_open_a_numbered_yes_to_a_word_does_not_hide_another_open_proposal(w: Wo
 
 def test_after_both_are_asked_and_at_most_one_adds(w: World, seams: Seams) -> None:
     number = seen(w.conn, add(w.conn, plan()))
-    assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
+    assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
     [plans, facts] = seams.calls
     assert (plans[0], facts[0]) == ("chat_plans.after", "chat_facts.after") and plans[1] == facts[1]
     conn, member, answered, now = plans[1]
@@ -337,7 +337,7 @@ def test_after_both_are_asked_and_at_most_one_adds(w: World, seams: Seams) -> No
     assert say(w, f"nein {add(w.conn, plan('Fasching'))}").endswith("“ plane ich nicht ein.\nZusatz V9.")
     seams.called()
     seams.answers["chat_plans.after"] = "Zusatz V8."
-    assert say(w, f"ja {seen(w.conn, add(w.conn, plan('Ausflug')))}") == "Eingeplant: „Ausflug“.\nZusatz V8."
+    assert say(w, f"ja {seen(w.conn, add(w.conn, plan('Ausflug')))}") == "Gut, „Ausflug“ ist eingeplant.\nZusatz V8."
     assert seams.called() == ["chat_plans.after"]
 
 
@@ -371,7 +371,7 @@ def test_after_an_error_of_the_second_file_does_not_hide_the_stored_yes(
     if plans_too:
         seams.answers["chat_plans.after"] = RuntimeError(INSIDE)
     with caplog.at_level(logging.DEBUG):
-        assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
+        assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
     assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (number,)).fetchone() == ("active",)
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
@@ -418,7 +418,7 @@ def test_after_an_error_never_hides_the_stored_yes_and_logs_only_its_type(
     seams.answers["chat_plans.after"] = RuntimeError(INSIDE)
     seams.answers["chat_facts.after"] = "Zusatz V9."
     with caplog.at_level(logging.DEBUG):
-        assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“.\nZusatz V9."
+        assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant.\nZusatz V9."
     assert w.reader.execute("SELECT status FROM entry WHERE id = ?", (number,)).fetchone() == ("active",)
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
@@ -512,7 +512,7 @@ def test_word_an_error_costs_only_the_question(
 ) -> None:
     seams.answers[name] = RuntimeError(INSIDE)
     with caplog.at_level(logging.DEBUG):
-        assert say(w, OPEN, PARCEL).endswith("Richtig? Antworte ja oder nein.")
+        assert say(w, OPEN, PARCEL).endswith("Passt das so?")
     assert len(w.pending()) == 1
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
@@ -624,7 +624,7 @@ def test_an_offer_stays_if_the_question_about_a_word_fails(w: World, seams: Seam
 
     seams.effects["chat_facts.ask_word"] = fails
     say(w, OPEN, PARCEL)
-    assert say(w, "ja", delay=1).startswith("Gespeichert: „das Paket“.")
+    assert say(w, "ja", delay=1).endswith(": „das Paket“.")
 
 
 # ---- the empty files ------------------------------------------------------------------------------------------------

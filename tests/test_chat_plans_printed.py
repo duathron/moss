@@ -243,7 +243,7 @@ def check(f: Family, command: str) -> None:
     if word in ("antwort", "denk", "vorbereiten"):  # only noted, or there is no access to Claude here
         [n] = named
         title = plans[n][1].title
-        said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
+        said = f"Ist notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
         noted = [line for line in dump(f.conn) if line not in whole]
         assert reply.startswith(said) and len(noted) == (word == "antwort"), why
         assert all(line.startswith(f'INSERT INTO "plan_note" VALUES(1,{n},{f.me},NULL,') for line in noted), why
@@ -261,7 +261,7 @@ def check(f: Family, command: str) -> None:
         if word == "notiz":
             old = plans[n][1].note
             assert found.content.note == (rest if old is None else f"{old}; {rest}") and after == before, why
-            assert reply.startswith(f"Gemerkt zu „{found.content.title}“: "), why
+            assert reply.startswith(f"Ist notiert zu „{found.content.title}“: "), why
             assert reply.endswith(" Das lest ihr beide.") is not found.private, why
         else:
             assert f" {n}, " in reply.partition(":")[0] and after == before, why
@@ -274,7 +274,7 @@ def check(f: Family, command: str) -> None:
             elif word == "streiche":
                 if one not in after:
                     continue  # gone from a proposal
-                assert reply.endswith("streichen? Antworte ja oder nein."), why
+                assert reply.endswith("streichen?"), why
             elif word == "verschiebe":
                 day, month = map(int, rest.rstrip(".").split(".")[:2])
                 due = date(2027, month, day)
@@ -286,7 +286,7 @@ def check(f: Family, command: str) -> None:
 
 def check_undo(f: Family, reply: str, before: Kept) -> None:
     """All of it in the printed order brings back what was there before."""
-    undo = reply.partition("Rückgängig")[2]
+    undo = reply.partition("Zurücknehmen")[2]
     if not undo:
         return
     for command in printed(undo):
@@ -309,6 +309,14 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert SECRET[f.me] not in reply
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
+    for number, (_, stored) in f.steps().items():  # behind its number a step of the list stands plain
+        bare = re.sub(rf"^{number} {re.escape(stored)}(?=, )", "", bare, flags=re.M)
+    bare = re.sub(
+        r", für (?:Jonas|Anna)$|^Gut, (?:Jonas|Anna)(?= übernimmt)|(?<= übernimmt )(?:Jonas|Anna)(?=\.)",
+        "",
+        bare,
+        flags=re.M,
+    )
     bare = re.sub(r"(?:geht an \w+\. )?\w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
     bare = re.sub(r"du oder \w+\?", "", bare)
     assert [t for t in stored_texts(f) if t in bare] == [], reply
@@ -375,8 +383,8 @@ def check_ok(f: Family, here: Any, reply: str) -> None:
     f.back(here)
     said = f.say("erledigt", delay=1)
     assert settled(f) == 0, reply
-    if not reply.endswith(("ja oder nein", "Antworte ja oder nein.", "Antworte 1, 2, beide oder keins.")):
-        assert said.startswith("Ist „") and said.endswith("erledigt? ja oder nein"), (reply, said)
+    if "?" not in re.sub("„[^“]*“", "", reply):
+        assert said.startswith("Ist „") and said.endswith("erledigt?"), (reply, said)
         f.say("ja", delay=2)
         assert settled(f) == 1, reply
 
@@ -496,7 +504,7 @@ def test_after_the_yes_to_a_step(w: World, me: int) -> None:
     start, asked = f.saved(), 0
     for number, answer in ((n, word) for n in f.steps() for word in ("erledigt", "streiche")):
         f.back(start)
-        if f.say(f"{answer} {number}").endswith("Antworte ja oder nein."):
+        if f.say(f"{answer} {number}").endswith("?"):
             asked += 1
             check_reply(f, f.saved(), "ja")
     assert asked > 0
@@ -512,7 +520,7 @@ def test_a_bare_note_goes_where_the_question_was(w: World, me: int) -> None:
             continue
         asked += 1
         here = f.saved()
-        assert f.say("notiz Mehr Eis", delay=1).startswith(f"Gemerkt zu „{title}“: „Mehr Eis“.")
+        assert f.say("notiz Mehr Eis", delay=1).startswith(f"Ist notiert zu „{title}“: „Mehr Eis“.")
         f.back(here)
         reply = f.say("notiz Mehr Eis", delay=3601)
         check_text(f, "", reply)
@@ -546,7 +554,7 @@ def test_the_question_after_the_yes(w: World, me: int) -> None:
         check_text(f, "", reply)
         first = min((s for s in content.steps if s.status == "open"), key=lambda s: s.due_on, default=None)
         is_soon = first is not None and first.due_on <= TODAY + chat_plans.WHO_AHEAD
-        named = re.search(r"Wer kümmert sich um „(.+)“, du oder (.+)\? Ohne Antwort", reply)
+        named = re.search(r"Wer kümmert sich um „(.+)“, du oder (.+)\? Sonst erinnere ich", reply)
         assert (named is None) is (entry.private or first is None or first.owner != "open" or not is_soon), reply
         if named is None or first is None:
             continue
@@ -584,7 +592,7 @@ def test_earlier_owners_in_a_proposal(w: World) -> None:
     _, b, c, d = (n for n, at in f.steps().items() if at[0] == "Fasching")
     lines = f.say(f"ich {b} {c} {d}").split("\n")
     assert lines[-3:] == [
-        f"Rückgängig: offen {max(f.steps()) - 2}",
+        f"Zurücknehmen: offen {max(f.steps()) - 2}",
         "Danach noch: beide und die neue Nummer von „Schminke kaufen“.",
         "Danach noch: der andere und die neue Nummer von „Musik suchen“.",
     ]
@@ -593,12 +601,12 @@ def test_earlier_owners_in_a_proposal(w: World) -> None:
 @pytest.mark.parametrize(
     ("reply", "found"),
     [
-        ("Rückgängig, einzeln schreiben:\nbeide 3\nder andere 4 5", ["beide 3", "der andere 4 5"]),
+        ("Zurücknehmen, einzeln schreiben:\nbeide 3\nder andere 4 5", ["beide 3", "der andere 4 5"]),
         ("Schreib: verschiebe 3 auf 15.01. oder verschiebe 3 auf 22.01.2028", ["verschiebe 3 auf 15.01.",
          "verschiebe 3 auf 22.01.2028"]),
-        ("Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …", ["ja 1", "nein 1",
+        ("Einplanen: ja 1. Weglassen: nein 1. Antworten: antwort 1: …", ["ja 1", "nein 1",
          "antwort 1: …"]),
-        ("streiche 3: „ich 4“\nAntworte ja oder nein. Schreib ich, beide oder offen", ["streiche 3"]),
+        ("streiche 3: „ich 4“\nJa oder nein? Schreib ich, beide oder offen", ["streiche 3"]),
     ],
 )  # fmt: skip
 def test_null_control_the_commands_are_found(reply: str, found: list[str]) -> None:

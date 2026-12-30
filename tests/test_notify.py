@@ -397,7 +397,9 @@ def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, wh
     for number in steps:
         assert f"{number} „Schritt" in printed
         [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), f"{word} {number}"), at(when))
-        assert reply.text == (f"{number} ist ein Schritt, kein Vorschlag. Ist er gemacht, schreib: erledigt {number}.")
+        assert reply.text == (
+            f"{number} ist ein Schritt, kein Vorschlag. Wenn er gemacht ist, schreib: erledigt {number}."
+        )
     assert live.w.conn.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == before
 
 
@@ -689,8 +691,8 @@ def test_g8_a_talk_that_cannot_be_ended_never_holds_a_reminder_back(live: Live) 
 
 def test_x8_a_reply_at_once_counts_nothing_and_ends_nothing(live: Live) -> None:
     say = notify.reply_now(live.send, Sender("cli", "local"))
-    say("Ich denke nach.")
-    assert [text for _, _, text in live.sent] == ["Ich denke nach."] and live.ended == []
+    say("Moment, ich denke kurz nach.")
+    assert [text for _, _, text in live.sent] == ["Moment, ich denke kurz nach."] and live.ended == []
     assert live.w.conn.execute("SELECT count(*) FROM notice").fetchone() == (0,)
 
 
@@ -708,8 +710,8 @@ def test_a_title_on_sunday_is_nothing_that_was_read(live: Live) -> None:
     assert memory.marks(live.w.conn, M1, "announced") == dict.fromkeys(numbers[:3], "2027-02-07")
     say = Inbound(Sender("cli", "local"), f"ja {numbers[0]}")
     for part in (
-        "Den hast du noch nicht ganz gesehen.",
-        "Eingeplant: „Idee 0“.",
+        "Den kennst du noch nicht ganz.",
+        "Gut, „Idee 0“ ist eingeplant.",
     ):  # null control: the second yes counts
         live.now += 60
         [reply] = chat.respond(live.w.conn, M1, say, datetime.fromtimestamp(live.now, scheduler.TZ))
@@ -793,7 +795,7 @@ def test_w7_five_words_and_then_the_rest(live: Live) -> None:
     memory.mark_asked_again(live.w.conn, M1, old, int(at("02-06 12:00").timestamp()))  # the chat has asked
     for sunday in (7, 14, 21):  # on Monday another question has its turn
         live.go(f"02-{sunday:02} 18:00", f"02-{sunday + 1:02} 06:45", f"02-{sunday + 6} 06:45")
-    said = [[text for who, _, text in live.sent if who == m and "Kenne ich noch nicht" in text] for m in (M1, M2)]
+    said = [[text for who, _, text in live.sent if who == m and "kenne ich noch nicht" in text] for m in (M1, M2)]
     assert [[w for w in (*words, "Ohrring", "Kerze") if f"„{w}“" in text] for text in said[0]] == [
         list(words[:5]),
         [words[5], "Ohrring"],
@@ -1130,7 +1132,7 @@ def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: L
         asked = [text for who, _, text in live.sent if who == member and text.startswith(FOLLOWUP)]
         assert [("Gäste einladen" in text, "Spiele planen" in text) for text in asked] == [(True, False), (False, True)]
         shown = says(live, member, "Was ist offen?", "02-05 23:00").splitlines()
-        free = [line for line in shown if " offen seit " in line and "niemand hat es übernommen" in line]
+        free = [line for line in shown if " offen seit " in line and "noch frei" in line]
         assert len([line for line in free if "Raum bezahlen" not in line]) == 2 + seen
     heard = [text for who, _, text in live.sent if who == M2]
     assert not any("Musik" in text or "Überraschung" in text or f" {secret} " in text for text in heard)
@@ -1257,7 +1259,7 @@ def test_14a_the_week_names_those_of_the_day_and_counts_the_older_ones(live: Liv
         assert counted(week) == n and "Gäste" not in week and "Deko" not in week and "Kostüme" not in week
         assert all(f"{word}“" in week for word in ("Raum bezahlen", "Spiele planen", "Kuchen backen"))
         assert ("Musik" in week, f"ich {old}" in week) == (False, False)
-        assert says(live, member, "Was ist offen?", "02-07 18:30").count("niemand hat es übernommen") == n + 3
+        assert says(live, member, "Was ist offen?", "02-07 18:30").count("noch frei") == n + 3
 
 
 @pytest.mark.parametrize(("evening", "guess"), [("02-07", "etwa Mi 10.02."), ("02-10", "etwa heute")])

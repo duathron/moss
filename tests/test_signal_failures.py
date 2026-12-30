@@ -30,8 +30,8 @@ from moss.store import InUse, StoreError, only_moss, open_store
 LOST = "Meine Antwort auf deine Nachricht von {} kam nicht durch. "
 AGAIN = LOST + "Schick sie bitte noch einmal."
 LOOK = LOST + (
-    "Was du wolltest, ist vielleicht schon gemacht. Schau erst nach, bevor du es noch einmal schickst: "
-    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Vielleicht ist es trotzdem schon gemacht. Schau bitte erst nach, bevor du es noch einmal schickst: "
+    "Pläne zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 
 
@@ -138,8 +138,8 @@ def test_20_waiting_keeps_the_open_question(chat: Chat, home: Path) -> None:
 # ---- one message that can never be sent --------------------------------------------------------------------------
 
 STUCK = (
-    "Eine Nachricht an dich von {} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
-    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Eine Nachricht an dich von {} kam vielleicht nicht an, andere schon. Schau bitte selbst nach: "
+    "Pläne zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 DUE = ("09:01", "09:03", "09:04", "09:20", "09:21", "10:05", "11:40", "13:30")
 
@@ -409,11 +409,11 @@ def test_23_a_plan_whose_text_did_not_get_out_is_not_read(chat: Chat, home: Path
     number = proposed(chat)
     fails(chat, "01-15 09:00", f"zeig {number}", home)
     chat.bridge.away = None
-    assert "noch nicht ganz gesehen" in then(chat, "01-15 09:01", f"ja {number}", AGAIN.format("09:00"))
+    assert "kennst du noch nicht ganz" in then(chat, "01-15 09:01", f"ja {number}", AGAIN.format("09:00"))
     assert status(chat, number) == "proposed"
     minutes(chat, "01-15 09:02", "01-15 12:00")
     assert len(chat.to(MIKA)) == 2  # it is told once
-    assert "Eingeplant" in chat.say("01-15 12:01", f"ja {number}")
+    assert "ist eingeplant" in chat.say("01-15 12:01", f"ja {number}")
 
 
 def test_23_a_plan_read_before_stays_read(chat: Chat, home: Path) -> None:
@@ -421,7 +421,7 @@ def test_23_a_plan_read_before_stays_read(chat: Chat, home: Path) -> None:
     chat.say("01-15 09:00", f"zeig {number}")
     fails(chat, "01-15 09:05", f"zeig {number}", home)
     chat.bridge.away = None
-    assert "Eingeplant" in then(chat, "01-15 09:06", f"ja {number}", AGAIN.format("09:05"))
+    assert "ist eingeplant" in then(chat, "01-15 09:06", f"ja {number}", AGAIN.format("09:05"))
 
 
 def test_23_a_new_day_whose_text_did_not_get_out_is_not_read(chat: Chat, home: Path) -> None:
@@ -457,12 +457,12 @@ def test_23_a_warning_that_did_not_get_out_is_not_answered(chat: Chat, home: Pat
     typed = f"antwort {proposed(chat)}: {GIFT}"
     fails(chat, "01-15 09:00", typed, home)
     chat.bridge.away = None
-    assert "Geht es um ein Geschenk" in then(chat, "01-15 09:01", typed, AGAIN.format("09:00"))
+    assert "Ist das ein Geschenk" in then(chat, "01-15 09:01", typed, AGAIN.format("09:00"))
 
 
 @pytest.mark.parametrize(
     ("word", "said", "crash"),
-    [("erledigt", "Erledigt: „Kerzen“", True), ("später", "schon verschoben. Ich erinnere dich am", False)],
+    [("erledigt", "Danke, „Kerzen“ ist erledigt", True), ("später", "schon verschoben, am", False)],
 )
 def test_23_a_receipt_sent_again_settles_no_other_reminder(
     chat: Chat, home: Path, monkeypatch: pytest.MonkeyPatch, word: str, said: str, crash: bool
@@ -636,7 +636,7 @@ def test_23_a_reply_with_a_receipt_sent_again_gets_the_same_receipt(chat: Chat, 
         chat.get("01-15 09:05", reply("erledigt", quote))
     chat.bridge.away = None
     chat.go("01-15 09:08")
-    assert chat.get("01-15 09:09", reply("erledigt", quote)) == ["Erledigt: „Laterne“. Danke."]
+    assert chat.get("01-15 09:09", reply("erledigt", quote)) == ["Danke, „Laterne“ ist erledigt."]
     assert chat.get("01-15 09:10", reply("erledigt", quote)) == [QUOTED_GONE_TEXT]
 
 
@@ -702,7 +702,7 @@ def test_after_an_unclear_nudge_moss_asks_which_one_is_meant(chat: Chat) -> None
     assert chat.to(MIKA)[2].startswith("Noch offen: Laterne")
     said = chat.say("01-15 09:32", "erledigt")
     assert "ob meine Erinnerung „Laterne“ schon bei dir war" in said and chat.rows(RECEIPTS) == []
-    assert "Erledigt: „Laterne“" in chat.say("01-15 09:33", "erledigt")
+    assert "Danke, „Laterne“ ist erledigt" in chat.say("01-15 09:33", "erledigt")
 
 
 @pytest.mark.parametrize("older", [True, False])
@@ -716,7 +716,7 @@ def test_an_unclear_reminder_ticks_off_no_older_one(chat: Chat, older: bool) -> 
     chat.bridge.unclear = None
     assert "ob meine Erinnerung „Kerzen“ schon bei dir war" in chat.say("01-15 09:11", "erledigt")
     chat.go("01-15 09:12")
-    assert "Erledigt: „Kerzen“" in chat.say("01-15 09:13", "erledigt")
+    assert "Danke, „Kerzen“ ist erledigt" in chat.say("01-15 09:13", "erledigt")
     minutes(chat, "01-15 09:14", "01-15 09:18")
     assert [about for about, _ in chat.rows(RECEIPTS)] == ["Kerzen"]
     assert sum("Erinnerung: Kerzen" in said for said in chat.to(MIKA)) == 1
@@ -821,7 +821,7 @@ def test_24_what_was_asked_or_shown_before_the_crash_was_not_read(chat: Chat, mo
     number = proposed(chat)
     crashes(chat, monkeypatch, "01-15 09:00", text(f"zeig {number}"))
     restart(chat, "01-15 09:01")
-    assert "noch nicht ganz gesehen" in then(chat, "01-15 09:02", f"ja {number}", LOOK.format("09:00"))
+    assert "kennst du noch nicht ganz" in then(chat, "01-15 09:02", f"ja {number}", LOOK.format("09:00"))
     crashes(chat, monkeypatch, "01-15 09:03", text(SENTENCE))
     restart(chat, "01-15 09:04")
     then(chat, "01-15 09:05", "ja", LOOK.format("09:03"))
@@ -879,7 +879,7 @@ def test_a_day_on_which_the_bridge_goes_and_comes_back(chat: Chat, home: Path) -
         if now == "09:28":  # the bridge goes away between a message and its answer
             fails(chat, "02-07 09:28", SENTENCE, home)
         elif now == "12:30":
-            assert "Richtig?" in chat.say("02-07 12:30", SENTENCE)
+            assert "Passt das so?" in chat.say("02-07 12:30", SENTENCE)
             assert SAVED in chat.say("02-07 12:30", "ja", sent="02-07 12:31")
         chat.clock = at(f"02-07 {now}") + timedelta(minutes=1)
     for who, name in ((MIKA, "Mika"), (JONAS, "Jonas")):
@@ -920,7 +920,7 @@ def test_a_reply_to_a_reminder_settles_that_one(chat: Chat, word: str, place: in
 def test_a_reply_to_something_else_counts_like_no_reply(chat: Chat, quote: Any) -> None:
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00")
-    assert "Erledigt: „Laterne“" in chat.get("01-15 09:01", reply("erledigt", quote))[0]
+    assert "Danke, „Laterne“ ist erledigt" in chat.get("01-15 09:01", reply("erledigt", quote))[0]
 
 
 def test_a_reply_never_settles_a_reminder_its_writer_cannot_have_seen(chat: Chat) -> None:

@@ -395,12 +395,15 @@ def test_an_answer_says_nothing_twice_and_asks_at_most_ten(conn: sqlite3.Connect
     )
     assert (made.dropped_steps, made.dropped_questions) == (0, 3)
     text = chat_plans.plan_text(conn, M1, made.number or 0, NOW) or ""
-    assert "\nAm wichtigsten:\na) „Frage 1?“\n" in text and "\nWenn ihr mögt:\nd) „Frage 4?“\n" in text
+    assert (
+        "\nDas hilft mir, muss aber nicht sein:\na) „Frage 1?“\n" in text
+        and "\nWenn ihr mögt:\nd) „Frage 4?“\n" in text
+    )
     fake.answers = [answer(tickets, fragen=[question("Ganz neu?")])]
     again = thinking.refine(conn, DOOR, made.number or 0, [("Frage 1?", "Ja")], (), asked_by=M1, now=NOW)
     text = chat_plans.plan_text(conn, M1, again.number or 0, NOW) or ""
     # the old ones stand in front now, so nobody can say which are the most important
-    assert "Ganz neu?" in text and "Am wichtigsten" not in text and "Wenn ihr mögt" not in text
+    assert "Ganz neu?" in text and "Wenn ihr mögt" not in text
 
 
 def test_a_present_shows_in_no_number_and_with_no_owner(conn: sqlite3.Connection, fake: Fake) -> None:
@@ -646,7 +649,7 @@ def test_back_takes_a_moved_step_of_a_proposal_back(conn: sqlite3.Connection, fa
     assert content(conn, now_at).steps[0].due_on == date(2027, 2, 9)
     reply = say("zurück")
     [now_at] = open_plans(conn)
-    assert reply.startswith("„Karten kaufen“ liegt wieder auf Mo 01.02.\nVorschlag ")
+    assert reply.startswith("„Karten kaufen“ ist wieder am Mo 01.02.\n")
     assert [(s.text, s.due_on, s.due_fixed) for s in content(conn, now_at).steps] == [
         (s.text, s.due_on, s.due_fixed) for s in first
     ]
@@ -655,7 +658,7 @@ def test_back_takes_a_moved_step_of_a_proposal_back(conn: sqlite3.Connection, fa
     say(f"zeig {now_at}")
     say(f"verschiebe {content(conn, now_at).steps[0].id} auf 9.2.")
     late = open_plans(conn)
-    assert "liegt wieder" not in say("zurück", delay=memory.UNDO_SECONDS + 1) and open_plans(conn) == late
+    assert "ist wieder am" not in say("zurück", delay=memory.UNDO_SECONDS + 1) and open_plans(conn) == late
 
 
 INVENTED = "An welchem Tag wollt ihr feiern? Vorgeschlagen ist Samstag, der 13. März, nach den Ferien."
@@ -695,7 +698,9 @@ def test_nobody_is_asked_for_a_day_that_moss_knows(conn: sqlite3.Connection, fak
         fake.answers = [invents("Wer hilft?", title=name) | {"schritte": plates}]
         say(f"antwort {number}: Es kommen neun Kinder", me=me)
         said = say("fertig", me=me)
-        assert "noch vor:" in said and "Wer hilft?" in said and "13. März" not in said and "wollt ihr" not in said, said
+        assert (
+            "Dazu käme noch:" in said and "Wer hilft?" in said and "13. März" not in said and "wollt ihr" not in said
+        ), said
         say(f"nein {open_plans(conn, me)[0]}", me=me)
         # Sunday
         fake.answers = [invents("Wo?", title=name)]

@@ -385,7 +385,7 @@ def test_11_only_placeholders_leave_and_the_word_is_asked(family: Family, ask: C
     [word] = memory.entries(family.conn, M1, "word", "proposed")
     assert "Brömmelix“ kenn" not in family.briefing("2027-01-17 18:00")[M1]
     family.briefing("2027-01-18 06:45")  # the one question of that morning is another one
-    assert f"Kenne ich noch nicht: {word.id} „Brömmelix“" in family.briefing("2027-01-23 06:45")[M1]
+    assert f"„Brömmelix“ kenne ich noch nicht. Normales Wort: ja {word.id}" in family.briefing("2027-01-23 06:45")[M1]
 
 
 def test_12_health_never_leaves_and_stands_in_the_week(family: Family, ask: Callable[[], str]) -> None:
@@ -514,7 +514,7 @@ def test_24_the_sentence_of_the_question_leads_to_a_plan(
     readers = "nur für dich" if private else "für euch beide"
     assert offered.startswith(f"{HEALTH_STAYS}\nVorschlag 1, {readers}: „Folgetermin Kinderarzt Mika“, Fr 12.03.\n")
     assert memory.entries(family.conn, M1, "plan", "active") == ()  # nothing without a yes
-    assert "Eingeplant" in say("ja 1")
+    assert "ist eingeplant" in say("ja 1")
     [kept] = memory.entries(family.conn, M1, "plan", "active")
     assert kept.health and kept.private is private
     assert len(memory.entries(family.conn, M2, "plan", "active")) == (0 if private else 1)
@@ -564,7 +564,7 @@ def test_24_a_week_of_the_family_over_the_real_start(tmp_path: Path) -> None:
     }
     offered = says("2027-02-28 12:00", "plane Folgetermin am 12.3.\n")
     assert "Vorschlag 1, für euch beide: „Folgetermin“, Fr 12.03." in offered
-    assert "Eingeplant" in says("2027-02-28 12:01", "ja 1\n")
+    assert "ist eingeplant" in says("2027-02-28 12:01", "ja 1\n")
     assert "Fällig: 2 „Folgetermin“" in says("2027-03-12 06:45")
 
 

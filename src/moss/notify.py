@@ -63,8 +63,8 @@ WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every la
 MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
 _NOTHING: Final = "-"  # `sending` while no message is going out; an announcement that was taken back
 STUCK_TEXT: Final = (
-    "Eine Nachricht an dich {when} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
-    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Eine Nachricht an dich {when} kam vielleicht nicht an, andere schon. Schau bitte selbst "
+    "nach: Pläne zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`

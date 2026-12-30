@@ -19,7 +19,7 @@ from moss.thinking import _MONTHS, Cause, Point
 log = logging.getLogger(__name__)
 
 KEPT: Final = timedelta(days=13)  # an offer that is older goes with the next outlook: on the second Sunday after it
-HEADING: Final = "Der weite Blick auf die nächsten anderthalb Jahre. Ihr müsst jetzt nichts tun:"
+HEADING: Final = "Ein weiter Blick, die nächsten anderthalb Jahre. Zu tun ist jetzt nichts:"
 CLOSING: Final = "Aufheben: behalte {number}. Dann spreche ich es {when} wieder an."
 
 

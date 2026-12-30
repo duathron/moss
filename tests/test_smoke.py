@@ -108,9 +108,9 @@ HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
 FIRST_CONTACT = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
     "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
+    "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 
 
@@ -374,9 +374,9 @@ def test_c20_smoke_ja_saves_through_the_real_entry(tmp_path: Path) -> None:
     r, rows = ask_and_answer(tmp_path, b"ja\n")
     out = r.stdout.decode()
     assert (r.returncode, r.stderr) == (0, b"")
-    assert "Erinnerung am " in out
-    assert "Richtig? Antworte ja oder nein." in out
-    assert "Gespeichert: „den Zahnarzt“. Ich erinnere dich am " in out
+    assert "Ich erinnere dich am " in out
+    assert "Passt das so?" in out
+    assert "Gut, ich erinnere dich am " in out
     assert rows == [("den Zahnarzt",)]
 
 
@@ -384,9 +384,9 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     r, rows = ask_and_answer(tmp_path, b"nein\n")
     out = r.stdout.decode()
     assert (r.returncode, r.stderr) == (0, b"")
-    assert "Richtig? Antworte ja oder nein." in out
-    assert "Verworfen. Es wurde nichts gespeichert." in out
-    assert "Gespeichert" not in out
+    assert "Passt das so?" in out
+    assert "Gut, dann nicht. Gespeichert ist nichts." in out
+    assert "Gut, ich erinnere" not in out
     assert rows == []
 
 
@@ -443,7 +443,7 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     start = ["--channel", "cli", "--db", str(p)]
     first = run_moss(start, b"Erinnere mich morgen um 15 Uhr an den Zahnarzt\nja\n", at=today)
     assert (first.returncode, first.stderr) == (0, b"")
-    assert "Gespeichert: „den Zahnarzt“. Ich erinnere dich am " in first.stdout.decode()
+    assert "Gut, ich erinnere dich am " in first.stdout.decode()
     demo = run_demo(str(p), 1)
     assert (demo.returncode, demo.stderr) == (0, b"")
     assert demo.stdout.decode().splitlines() == [
@@ -457,13 +457,10 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     assert (second.returncode, second.stderr) == (0, b"")
     before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
     assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
-    _, _, after = rest.partition(
-        f"Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …\n"
-        f"{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n"
-    )
+    _, _, after = rest.partition(f"Einplanen: ja 1. Weglassen: nein 1.\n{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n")
     assert after == (
-        "Schreib bitte die Nummer dazu: ja 1.\nEingeplant: „Laternenfest“.\nGut, „Papiertonne“ merke ich mir nicht.\n"
-        + "Unter dieser Nummer ist kein Vorschlag offen.\n"
+        "Schreib bitte die Nummer dazu: ja 1.\nGut, „Laternenfest“ ist eingeplant.\nGut, „Papiertonne“ lasse ich weg.\n"
+        + "Unter der Nummer ist kein Vorschlag offen.\n"
     )
     c = sqlite3.connect(p)
     assert c.execute("SELECT id, status FROM entry ORDER BY id").fetchall() == [
@@ -506,8 +503,8 @@ def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path:
     assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
     hello = says("Hallo", "Anna Muster", "ja", "Jonas Muster", "ja", "Mia 05.01.2022", "ja", "Kita Sonnenschein", "ja")
     assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus")
-    assert "schreib: Pause\nNeues gilt erst nach deinem Ja." in hello
-    assert hello.endswith("Habt ihr keine, schreib: keine.\n")
+    assert "schreib: Pause\nEin paar Fragen, dann kenne ich euch. Neues gilt erst nach deinem Ja." in hello
+    assert hello.endswith("Sonst schreib: keine.\n")
     rest = says("Filou", "ja", "Lange Reihe, Musterstadt", "ja", "ja", "mittwochs", "ja")
     assert "Das Wichtigste weiß ich jetzt." in rest
     assert claude_gets() == open_sentence.format("Lass TIER_1 bitte nicht aufs Sofa")
@@ -516,7 +513,7 @@ def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path:
         assert line in known
     asked = says("Vergiss Filou", "nein", "Vergiss Filou", "ja", "Was weißt du?")
     assert "Danach kann wieder an Claude gehen: „Filou“." in asked and "Nichts vergessen." in asked
-    assert "Vergessen. Der Eintrag ist gelöscht.\n" in asked and "Tiere:" not in asked
+    assert "Ist vergessen und gelöscht.\n" in asked and "Tiere:" not in asked
     assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
     assert says("Hilfe") == HELP_TEXT + "\n"
 
@@ -539,8 +536,8 @@ def test_the_demo_refuses_an_unknown_member_and_a_missing_store(tmp_path: Path) 
 # --- part 1c-3 (row P13): the real entry point honours a pause across two runs ---
 
 PAUSED_RE = re.compile(
-    r"Pause bis (\d\d):(\d\d) Uhr\. Bis dahin schicke ich dir keine Erinnerungen\. "
-    r"Mit Weiter geht es sofort weiter\.\n"
+    r"Gut, bis (\d\d):(\d\d) Uhr ist Ruhe, auch keine Erinnerungen\. "
+    r"Früher zurück geht mit: Weiter\n"
 )
 
 
@@ -584,7 +581,7 @@ def test_p13_weiter_in_a_later_run_releases_the_reminder(tmp_path: Path) -> None
     add_reminder_cli(p, iso(-60))
     r = run_moss(["--channel", "cli", "--db", p], b"Weiter\n")
     assert (r.returncode, r.stderr) == (0, b"")
-    assert r.stdout == b"Pause beendet. Wartende Erinnerungen schicke ich dir gleich.\n"
+    assert r.stdout == b"Da bin ich wieder. Was gewartet hat, kommt gleich.\n"
     r = run_moss(["--channel", "cli", "--db", p], b"")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"Erinnerung: Zahnarzt Muster\n", b"")
 
@@ -607,7 +604,7 @@ def test_b35a_erledigt_settles_the_reminder_sent_at_start(tmp_path: Path) -> Non
     p = enrolled(tmp_path)
     add_reminder_cli(p, iso(-60))
     r = run_moss(["--channel", "cli", "--db", p], b"erledigt\n")
-    reply = f"{FIRST_CONTACT}Erledigt: „{MUSTER}“.\nStimmt das nicht? Schreib: zurück\n"
+    reply = f"{FIRST_CONTACT}Danke, „{MUSTER}“ ist erledigt.\nDoch nicht? Schreib: zurück\n"
     assert (r.returncode, r.stdout, r.stderr) == (0, SENT_NOW + reply.encode(), b"")
     assert [(a, b) for a, b, _ in rows(p, "SELECT reminder_id, kind, at FROM receipt")] == [(1, "done")]
 
@@ -618,8 +615,8 @@ def test_b35b_later_with_a_duration_adds_a_copy_that_is_not_due_yet(tmp_path: Pa
     r = run_moss(["--channel", "cli", "--db", p], "später 2 h\n".encode())
     assert (r.returncode, r.stderr) == (0, b"")
     out = r.stdout.decode()
-    assert out.startswith(SENT_NOW.decode() + FIRST_CONTACT + "Gut, ich erinnere dich am ")
-    assert out.endswith(f" noch einmal an „{MUSTER}“.\n")
+    assert out.startswith(SENT_NOW.decode() + FIRST_CONTACT + "Gut, ich melde mich am ")
+    assert out.endswith(f" noch einmal: „{MUSTER}“.\n")
     due = rows(p, "SELECT due_at FROM reminder WHERE id = 2")[0][0]
     assert isinstance(due, int)
     assert NOON_TS + 7200 <= due <= NOON_TS + 7200 + 60  # minute start plus two hours
@@ -641,7 +638,7 @@ def nudged_at(tmp_path: Path, clock: str) -> tuple[bytes, list[tuple[object, ...
 
 
 def test_b35c_the_nudge_comes_once_outside_the_quiet_hours(tmp_path: Path) -> None:
-    text = f"Noch offen: {MUSTER}\nAntworte erledigt oder später.\n".encode()
+    text = f"Noch offen: {MUSTER}\nSchreib erledigt oder später.\n".encode()
     assert nudged_at(tmp_path, "2027-02-03 06:01") == (text, [(1,)], b"")  # never a second one
 
 

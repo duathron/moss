@@ -37,7 +37,7 @@ from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_load import called, day_at_home, latest_day, numbers, open_steps, overdue
 from moss.chat_plans import Command, Day, DayAsk
-from moss.cli_text import ENTRY_FAILED_TEXT, YES_NO_TEXT, quote
+from moss.cli_text import ENTRY_FAILED_TEXT, quote
 from moss.keep import Absence, Done
 from moss.memory import Gathered, Give, Journey, PutOff
 from moss.scheduler import TZ
@@ -47,14 +47,12 @@ MAX_NOTE: Final = 500
 GAP: Final = chat_plans.GAP
 
 NOT_POSSIBLE_TEXT: Final = (
-    f"Diese Tage kann ich nicht nehmen: Sie dürfen nicht vorbei sein, und es gehen höchstens {MOST_DAYS} am Stück."
+    f"Diese Tage gehen nicht: Sie dürfen nicht vorbei sein, und mehr als {MOST_DAYS} am Stück kann ich nicht."
 )
 WHICH_DAYS_TEXT: Final = "Schreib die Tage dazu: Ich bin Samstag bis Sonntag weg"
 NOT_THE_WRITER_TEXT: Final = "Die Notiz schreibt, wer verreist."
 TOO_LATE_TEXT: Final = "Das nächste Morgenbriefing kommt dafür zu spät, sag es {him} bitte selbst."
-NOTE_CHARACTER_TEXT: Final = (
-    "Darin ist ein Zeichen, das ich nicht speichern kann. Ich habe die Notiz nicht gespeichert."
-)
+NOTE_CHARACTER_TEXT: Final = "Ein Zeichen darin kann ich nicht speichern, die Notiz ist nicht gespeichert."
 
 # The whole message and nothing else: "Ich bin am Freitag nicht da, erinnere mich ..." is a reminder.
 _AWAY: Final = re.compile(r"(?:ich\s+)?bin\s+(.+?)\s+(?:weg|verreist|unterwegs|nicht da)\s*[.!]*", re.IGNORECASE)
@@ -220,7 +218,7 @@ def _ask_for(
         if one.member_id in who:
             them = "Du bist" if one.member_id == member_id else _subject(conn, member_id, (one.member_id,))
             known = f"{them} bei mir schon weg {_end_of(_span_words(one.first_on, one.last_on, today))}"
-            return f"{known} Wenn sich das geändert hat, schreib zuerst: Vergiss {one.number}."
+            return f"{known} Hat sich das geändert, schreib zuerst: Vergiss {one.number}."
     if not confirm.gather(conn, member_id, Gathered("away", Journey(first, last, who=who)), now):
         raise RuntimeError("nothing to ask about")
     lines = [f"{said} weg {_end_of(_span_words(first, last, today))}"]
@@ -230,7 +228,7 @@ def _ask_for(
         lines.append(_end_of(f"In die Zeit fällt: {named}"))
     other = next(one for one in who if one != member_id)
     lines.append(f"{_start(_he(conn, member_id, other))} liest im Morgenbriefing, dass du das eingetragen hast.")
-    lines.append(f"Richtig? {YES_NO_TEXT}")
+    lines.append("Passt das so?")
     if is_week:
         lines.append(f"Genauer: {_exact(conn, member_id, who, subject, first, last, now)}")
     return "\n".join(lines)
@@ -425,11 +423,11 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
         if one.member_id == member_id:
             days = _span_words(one.first_on, one.last_on, today)
             known = f"Du bist bei mir schon weg {_end_of(days)}"
-            return f"{known} Wenn sich das geändert hat, schreib zuerst: Vergiss {one.number}."
+            return f"{known} Hat sich das geändert, schreib zuerst: Vergiss {one.number}."
     other = _other(conn, member_id)
     sorted_ = _sort(conn, member_id, other, first, last, now)
     named_parts = [
-        (f"Kann warten, ich setze es auf {chat_plans.day_words(day, today)}", found)
+        (f"Kann warten, ich lege es auf {chat_plans.day_words(day, today)}", found)
         for day, found in sorted(sorted_.waits.items())
     ]
     named_parts.append(("Bleibt bei dir", sorted_.alone))
@@ -461,7 +459,7 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
     journey = Journey(first, last, tuple(sorted_.moves), tuple(sorted_.offers))
     if not confirm.gather(conn, member_id, Gathered("away", journey), now):
         raise RuntimeError("nothing to ask about")
-    lines.append(f"Soll ich es so machen? {YES_NO_TEXT}")
+    lines.append("Soll ich es so machen?")
     return "\n".join(lines)
 
 
@@ -583,16 +581,16 @@ def _entered(conn: sqlite3.Connection, member_id: int, entered: Sequence[Absence
     said = "Ihr seid" if len(who) > 1 else _subject(conn, member_id, who)
     lines = [f"Notiert: {said} weg {_end_of(_span_words(entered[0].first_on, entered[0].last_on, today))}"]
     if len(entered) == 1:
-        return f"{lines[0]} Ändert sich etwas, schreib: Vergiss {entered[0].number}"
+        return f"{lines[0]} Ändert sich was, schreib: Vergiss {entered[0].number}"
     names = [
         f"Vergiss {one.number} ({'du' if one.member_id == member_id else _he(conn, member_id, one.member_id)})"
         for one in entered
     ]
-    return f"{lines[0]} Ändert sich etwas, schreib: {' und '.join(names)}"
+    return f"{lines[0]} Ändert sich was, schreib: {' und '.join(names)}"
 
 
 def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, journey: Absence | None, now: int) -> str:
-    said = ["Notiert."]
+    said = ["Ist notiert."]
     if done.offered:
         him = called(conn, member_id, done.offered[0][1], "dem")
         steps = numbers((step for step, _ in done.offered[:-1]))
@@ -601,7 +599,7 @@ def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, jo
     other = _other(conn, member_id)
     day = None if other is None or journey is None else _reads_on(journey.first_on, journey.last_on, now)
     if other is None or journey is None or day is None:
-        return " ".join([*said, f"Ändert sich etwas, schreib: Vergiss {number}."])
+        return " ".join([*said, f"Ändert sich was, schreib: Vergiss {number}."])
     he, when = called(conn, member_id, other), _in_briefing("am", day, journey.first_on, now)
     said.append(f"Gibt es etwas, das nur du weißt? Schreib: Notiz {number}: {GAP}, {he} liest es {when}.")
     return " ".join(said)
@@ -633,9 +631,7 @@ def _about_a_journey(conn: sqlite3.Connection, member_id: int, text: str, now: i
     if not note:
         return f"Schreib die Notiz hinter den Doppelpunkt: Notiz {number}: {GAP}"
     if len(note) > MAX_NOTE:
-        return (
-            f"Die Notiz ist zu lang: {len(note)} Zeichen, höchstens {MAX_NOTE} gehen. Ich habe sie nicht gespeichert."
-        )
+        return f"Die Notiz ist zu lang, {len(note)} Zeichen, höchstens {MAX_NOTE} gehen. Gespeichert ist sie nicht."
     try:
         is_kept = keep.set_absence_note(conn, member_id, number, note)
     except memory.EntryError:
@@ -643,7 +639,7 @@ def _about_a_journey(conn: sqlite3.Connection, member_id: int, text: str, now: i
     kept = _journey(conn, member_id, number)
     if not is_kept or kept is None or kept.note is None:
         return ENTRY_FAILED_TEXT
-    said, other = f"Gemerkt: {quote(kept.note)}.", _other(conn, member_id)
+    said, other = f"Ist notiert: {quote(kept.note)}.", _other(conn, member_id)
     if other is None:
         return said
     day = _reads_on(kept.first_on, kept.last_on, now)

@@ -842,7 +842,7 @@ def _new_text(
             return said, None, True
     about_a_word = dropped and answered.about == "word" and not is_ok
     if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
-        # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
+        # `ok` after "Passt das so?" means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
@@ -877,7 +877,7 @@ def _with_the_mark(conn: sqlite3.Connection, member_id: int, now: int, turn: _Tu
 
 
 def _only_you(question: str) -> str:
-    text, asks, rest = question.partition("\nRichtig?")
+    text, asks, rest = question.partition("\nPasst das so?")
     return f"{text}. {ONLY_YOU_TEXT}{asks}{rest}" if asks else f"{question}\n{ONLY_YOU_TEXT}"
 
 

@@ -48,7 +48,7 @@ MOST_MISSING: Final = 500  # characters, as the store takes them
 MOST_RULES: Final = 5
 MOST_WORDS: Final = 12  # a longer message is more than "zu viel, weil ..."
 
-FIRST_TEXT: Final = "Bis zu drei kurze Fragen zu mir, eine nach der anderen. {question}"
+FIRST_TEXT: Final = "Bis zu drei kurze Fragen, eine nach der anderen. {question}"
 AMOUNT_TEXT: Final = (
     "Gut. Ab dem nächsten Wochenbriefing {amount}. Fristen und deine Erinnerungen kommen weiter alle. "
     "Ändern: Vorschläge: {back}"
@@ -62,17 +62,17 @@ MISSING_TEXT: Final = (
     "Danke, das hebe ich für dich auf: {said}. Von selbst ändere ich daran nichts. Du findest es unter: Einspielen"
 )
 NOT_SENT_TEXT: Final = (
-    "Das habe ich nicht an Claude geschickt. Hat es dir gefehlt? Dann schreib davor: Gefehlt: … "
-    "Meinst du etwas anderes, schreib es mir bitte noch einmal."
+    "Das ging nicht an Claude. Hat es dir gefehlt? Dann schreib davor: Gefehlt: … Meinst du "
+    "etwas anderes, sag es mir bitte noch einmal."
 )
-ONE_BY_ONE_TEXT: Final = "Davon habe ich noch nichts übernommen. Schick es mir bitte einzeln: {parts}"
+ONE_BY_ONE_TEXT: Final = "Davon ist noch nichts übernommen. Schick es mir bitte einzeln: {parts}"
 MISSING_EMPTY_TEXT: Final = "Schreib es bitte gleich dahinter, zum Beispiel: Gefehlt: ein Hinweis auf die Ferien"
-MISSING_LONG_TEXT: Final = "Das ist mir zu lang. Schreib es bitte kürzer, bis 500 Zeichen, so: Gefehlt: …"
+MISSING_LONG_TEXT: Final = "Das ist mir zu lang. Schreib es bitte kürzer, bis 500 Zeichen: Gefehlt: …"
 NOTHING_MISSING_TEXT: Final = "Gut, dann fehlte nichts."
 AGAIN_TEXT: Final = (
-    "Gut, wir fangen noch einmal an. Das gilt nur für dich. Ab morgen kommt dein Briefing wieder zwei Wochen lang "
-    "jeden Tag, meist mit einer Frage. Was du dazu gesagt hast, wer sich worum kümmert, habe ich gelöscht. Alles "
-    "andere bleibt, bis du es änderst."
+    "Gut, wir fangen noch einmal an, nur für dich. Ab morgen kommt dein Briefing wieder zwei "
+    "Wochen lang jeden Tag, meist mit einer Frage. Was du dazu gesagt hast, wer sich worum "
+    "kümmert, habe ich gelöscht. Alles andere bleibt, bis du es änderst."
 )
 
 _NAMED: Final = {
@@ -214,7 +214,7 @@ def about_words(conn: sqlite3.Connection, member_id: int, today: date, now: int)
         return None
     n = words[0][0]
     named = ", ".join(f"{number} {word}" for number, word in words)
-    text = f"Kenne ich noch nicht: {named}. Ein normales Wort? Schreib zum Beispiel: ja {n}. Ein Name? Dann: nein {n}"
+    text = f"{named} kenne ich noch nicht. Normales Wort: ja {n}. Name: nein {n}"
 
     def sent(shown: tuple[int, ...]) -> None:
         for number, _ in words:
@@ -628,7 +628,7 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     """How moss has understood this parent. Who takes care of what and the rules are for both, all else is only theirs:
     nothing here tells what the other one has set."""
     today = datetime.fromtimestamp(now, TZ).date()
-    lines = ["So habe ich euch verstanden. Hinter jeder Zeile steht, wie du sie änderst."]
+    lines = ["So habe ich euch verstanden. Dahinter steht, wie du es änderst."]
     shared = [*_area_lines(conn, member_id, today), *_rule_lines(conn)]
     if shared:
         lines += ["", "Für euch beide:", *shared]
@@ -669,7 +669,7 @@ def _area_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[s
             unsaid.append(word)
     if unsaid:
         named = ", ".join(unsaid)
-        lines.append(f"Von dir weiß ich noch nicht, wer sich meist kümmert: {named}. Schreib: {unsaid[0]}: ich")
+        lines.append(f"Wer sich meist kümmert, weiß ich von dir noch nicht: {named}. Schreib: {unsaid[0]}: ich")
     return lines
 
 

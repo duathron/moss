@@ -44,7 +44,7 @@ def test_it_is_told_in_the_week_and_on_the_morning_and_then_rests(home: Home) ->
     home.first(familie=(None, SWIMS))
     said, n = home.say(CAP), number(home)
     assert said == (
-        f"Gemerkt, nur für dich: {n} „Badekappe ist zu klein“. Ich achte auf „Schwimmen“, das nächste Mal am "
+        f"Ist notiert, nur für dich: {n} „Badekappe ist zu klein“. Ich achte auf „Schwimmen“, das nächste Mal am "
         f"Mi 10.02. Teilen: gemeinsam {n}. Weg damit: Vergiss {n}."
     )
     week = home.week(WEEK)
@@ -154,8 +154,11 @@ def test_many_thoughts_and_many_appointments_are_quick(home: Home) -> None:
         ("Beim nächsten Schwimmen: erinnere mich morgen um 8 an die Badekappe", "Morgen"),
         ("Kopf leeren: beim nächsten Schwimmen Badekappe", "Das ist alles neu für mich:"),
         ("Beim nächsten Termin: Versichertenkarte", "Worauf soll ich achten?"),
-        (f"Beim nächsten Schwimmen: {'Badekappe ' * 25}", "Bitte kürzer: höchstens 60 Zeichen vor dem Doppelpunkt"),
-        ("Beim nächsten Schwimmen: Badekappe \ue000", "Hier ist ein Zeichen, das ich nicht speichern kann."),
+        (
+            f"Beim nächsten Schwimmen: {'Badekappe ' * 25}",
+            "Das ist mir zu lang, höchstens 60 Zeichen vor dem Doppelpunkt",
+        ),
+        ("Beim nächsten Schwimmen: Badekappe \ue000", "Ein Zeichen darin kann ich nicht speichern."),
     ],
     ids=["no word", "clock", "reminder", "list", "says little", "long", "sign"],
 )
@@ -204,7 +207,7 @@ def test_the_commands_for_such_a_thought(home: Home) -> None:
     home.at("2027-02-10 12:00")
     assert home.say("zeig Gedanken").endswith("beim nächsten „Schwimmen“, schon genannt")
     assert home.say(f"behalte {n} bis Oktober") == (
-        f"{n} wartet auf „Schwimmen“, nicht auf einen Monat. Es hat sich nichts geändert."
+        f"{n} wartet auf „Schwimmen“, nicht auf einen Monat. Geändert habe ich nichts."
     )
     assert home.say(f"behalte {n}") == "Gut, ich spreche es beim nächsten „Schwimmen“ wieder an."
     assert len(lines(home.briefing("2027-02-17 06:45")[M1])) == 1

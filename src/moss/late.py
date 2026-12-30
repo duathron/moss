@@ -25,8 +25,8 @@ LOST: Final = "Meine Antwort auf deine Nachricht {when} kam nicht durch."
 ALL_LOST: Final = "Meine Antworten auf {n} Nachrichten von dir kamen nicht durch, die erste {when}."
 AGAIN: Final = "Schick sie bitte noch einmal."
 LOOK_FIRST: Final = (
-    "Was du wolltest, ist vielleicht schon gemacht. Schau erst nach, bevor du es noch einmal schickst: "
-    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Vielleicht ist es trotzdem schon gemacht. Schau bitte erst nach, bevor du es noch einmal "
+    "schickst: Pläne zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 # lines of a dump that say nothing about the family: the audit, the sums of the pilot, the two times of `begin`, that
 # a message was refused as a present (what it does to notes counts), the day of the last question of a briefing, and the

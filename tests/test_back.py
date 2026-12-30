@@ -80,7 +80,7 @@ FEED, BIN, RANG, LATER = 101, 102, 1, 2
 WAYS: dict[str, tuple[Callable[[Talk, list[int]], None], str]] = {
     "done": (typed("erledigt {}"), "ist wieder offen."),
     "dropped": (typed("streiche {}", "ja"), "ist wieder offen."),
-    "moved": (typed("verschiebe {} auf 05.02.2027"), "liegt wieder auf"),
+    "moved": (typed("verschiebe {} auf 05.02.2027"), "ist wieder am"),
     "taken": (typed("ich {}"), "ist wieder"),
     "waits": (through(lambda c, s, now: keep.set_wait(c, M1, s, date(2027, 1, 20), "Oma", now)), "wartet nicht mehr."),
     "reminder done": (typed("erledigt"), "„Milch“ ist wieder offen."),
@@ -91,7 +91,7 @@ WAYS: dict[str, tuple[Callable[[Talk, list[int]], None], str]] = {
     ),
     "for the other": (
         through(lambda c, s, now: keep.remind_other(c, M1, "Schuhe", SOON, now)),
-        "Zurückgenommen, falls sie noch nicht draußen war.",
+        "Ist zurückgenommen, falls sie noch nicht draußen war.",
     ),
     "stock": (through(lambda c, s, now: keep.set_stock(c, M1, entry(c, "stock"), 1, now)), "gilt wieder"),
     "rhythm": (
@@ -204,7 +204,7 @@ def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t
     assert steps_of(t.conn, 1)[0].status == "done"
     for wrong in ("stimmt nicht", "doch nicht"):
         t.all("zurück", f"erledigt {first}")
-        assert t.say(wrong).startswith("Zurückgenommen.")
+        assert t.say(wrong).startswith("Ist zurückgenommen.")
         assert steps_of(t.conn, 1)[0].status == "open"
 
 
@@ -225,13 +225,13 @@ def test_what_its_writer_had_not_read_is_not_taken_back_and_does_not_count(t: Ta
     assert steps_of(t.conn, 1)[0].status == "done"
     receipt.note_text(M1, receipt.LastText("daily", NOW + t.now))  # out after "stimmt nicht" was written
     receipt._texts[M1] = [one for one in receipt._texts[M1] if one.kind != "info"]
-    assert crossed(t, "stimmt nicht", t.now).startswith("Zurückgenommen.")
+    assert crossed(t, "stimmt nicht", t.now).startswith("Ist zurückgenommen.")
 
 
 def test_zurueck_names_the_way_out_where_it_cannot_help(t: Talk) -> None:
     t.all(SENTENCE, "ja")
     said = t.say("zurück")
-    assert said == f"{cli_text.NOT_BACK_TEXT} Wenn es weg soll, schreib: Vergiss Erinnerung 1"
+    assert said == f"{cli_text.NOT_BACK_TEXT} Soll es weg, schreib: Vergiss Erinnerung 1"
     t.all(said.partition("schreib: ")[2], "ja")
     assert t.w.reminders() == []
 
@@ -435,7 +435,10 @@ def test_a_thing_of_the_choice_that_is_done_meanwhile_is_named(t: Talk) -> None:
     t.all(f"erledigt {first}", f"streiche {third}", "ja", member=M2)
     said = t.say("alle 3")
     assert f"{third} „Zelt leihen“ ist schon gestrichen." in said
-    assert f"{first} „Buffet planen“ ist schon erledigt." in said and f"Erledigt: {second} „Kuchen backen“." in said
+    assert (
+        f"{first} „Buffet planen“ ist schon erledigt." in said
+        and f"Danke, {second} „Kuchen backen“ ist erledigt." in said
+    )
 
 
 # ---- yes, no and `erledigt` --------------------------------------------------------------------------------------
@@ -460,7 +463,7 @@ def test_ok_after_something_moss_sent_by_itself_is_asked_about(t: Talk, what: st
     before = dump(t.conn)
     assert t.say("ok") == cli_text.UNSURE_ALARM_TEXT.format(text="den Zahnarzt")
     assert dump(t.conn) == before
-    assert t.say("ja").startswith("Gespeichert: ")
+    assert t.say("ja").startswith("Gut, ich erinnere dich am ")
 
 
 def test_a_reminder_takes_the_question_of_its_parent_away_and_no_other(t: Talk) -> None:
@@ -485,12 +488,12 @@ def test_a_late_ok_settles_nothing_else_but_what_came_since(t: Talk) -> None:
     for asked in (SENTENCE, f"streiche {first}", "vergiss Katzenfutter"):
         t.say(asked)
         t.wait(601)
-        assert t.say("ok").startswith("Das ist mehr als 10 Minuten her.")
+        assert t.say("ok").startswith("Das ist mehr als 10 Minuten her")
     assert not rows(t.conn, "receipt")
     t.say(SENTENCE)
     t.wait(601)
     put_row(t.conn, 2, NOW + t.now, text="Brot")
-    assert t.say("ok").startswith("Erledigt: „Brot“.")
+    assert t.say("ok").startswith("Danke, „Brot“ ist erledigt.")
 
 
 def test_who_passes_over_the_offer_to_keep_a_thought_reads_nothing_about_it(
@@ -502,7 +505,7 @@ def test_who_passes_over_the_offer_to_keep_a_thought_reads_nothing_about_it(
 
     monkeypatch.setattr(chat.chat_over, "offer", offer)
     t.say("Gartenzwerg", *UNREAD)
-    assert t.say(SENTENCE).startswith("Erinnerung am")
+    assert t.say(SENTENCE).startswith("Ich erinnere dich am")
     t.say("Kopf leeren: Quastenflosser")  # this list the parent wanted to have kept
     assert t.say(SENTENCE).startswith(cli_text.UNDONE_TEXTS["thoughts"])
 
@@ -513,7 +516,7 @@ def test_ok_forgets_nothing(t: Talk) -> None:
     assert confirm.ask(t.conn, M1, "forget", NOW + t.now, entry_id=first)
     assert t.say("ok") == cli_text.UNSURE_FORGET_TEXT
     assert memory.entry(t.conn, M1, first) is not None
-    assert t.say("ja").startswith("Vergessen.")
+    assert t.say("ja").startswith("Ist vergessen und gelöscht.")
 
 
 def test_done_is_no_answer_to_an_offer_and_lets_it_stand(t: Talk) -> None:
@@ -521,14 +524,14 @@ def test_done_is_no_answer_to_an_offer_and_lets_it_stand(t: Talk) -> None:
     t.say(SENTENCE)
     before = dump(t.conn)
     # the whole text: "Oma erledigt" would find nothing
-    assert t.say("erledigt").endswith(" Meinst du „Oma anrufen“, schreib: Oma anrufen erledigt")
+    assert t.say("erledigt").endswith(" Wenn du „Oma anrufen“ meinst, schreib: Oma anrufen erledigt")
     assert dump(t.conn) == before
-    assert t.say("ja").startswith("Gespeichert: ")
+    assert t.say("ja").startswith("Gut, ich erinnere dich am ")
 
 
 def test_a_time_alone_answers_when_and_only_right_after_it(t: Talk) -> None:
     t.say("Erinnere mich an den Zahnarzt")
-    assert t.say("morgen um 15 Uhr").startswith("Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“")
+    assert t.say("morgen um 15 Uhr").startswith("Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“")
     t.say("nein")
     assert t.say("morgen um 15 Uhr", *UNREAD) == cli_text.UNKNOWN_TEXT
 
@@ -558,7 +561,7 @@ def test_the_other_parent_reads_whose_reminder_it_is_and_can_answer_it(t: Talk) 
     scheduler.tick(t.conn, NOW + t.now, "cli", None, sent.append)
     [msg] = sent
     assert (msg.recipient.id, msg.text) == ("other", "Erinnerung vom anderen Elternteil: Schuhe")
-    assert t.say("erledigt", member=M2) == "Erledigt: „Schuhe“.\nStimmt das nicht? Schreib: zurück"
+    assert t.say("erledigt", member=M2) == "Danke, „Schuhe“ ist erledigt.\nDoch nicht? Schreib: zurück"
 
 
 # ---- the other parent --------------------------------------------------------------------------------------------

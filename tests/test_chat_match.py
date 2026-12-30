@@ -24,8 +24,8 @@ from moss.scheduler import TZ
 ANNA, JONAS = M1, M2
 WHO = {ANNA: Sender("cli", "local"), JONAS: Sender("cli", "other")}
 EVENING = datetime(2027, 2, 2, 20, 15, tzinfo=TZ)  # a Tuesday
-BACK = "Stimmt das nicht? Schreib: zurück"
-UNKNOWN = "nicht verstanden"
+BACK = "Doch nicht? Schreib: zurück"
+UNKNOWN = "Da komme ich nicht mit."
 SENT, PAY, GLOVES, CAR = 1, 2, 3, 4  # reminders
 
 
@@ -179,7 +179,7 @@ def check(make: Callable[[], Home], who: int, *rows: Said) -> None:
 
 FORMS: dict[str, tuple[Said, Said]] = {
     "done, step": (
-        ("Kuchen ist gebacken", ["Kuchen: done"], "Erledigt: "),
+        ("Kuchen ist gebacken", ["Kuchen: done"], "Danke, "),
         ("Kuchen ist fertig", [], "Was meinst du?"),
     ),
     "done, step of the plan with the same word": (
@@ -191,20 +191,20 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("alles überwiesen", [], "Meinst du"),
     ),
     "done, reminder that has gone out": (
-        ("Schuhe gekauft", ["Schuhe: done"], "Erledigt: „Schuhe für Mika kaufen“."),
-        ("Schuhe umgetauscht", [], "Antworte 1, 2, beide oder keins."),
+        ("Schuhe gekauft", ["Schuhe: done"], "Danke, „Schuhe für Mika kaufen“ ist erledigt."),
+        ("Schuhe umgetauscht", [], "Was davon: 1, 2, beide oder keins?"),
     ),
     "done, rhythm": (
         ("Müll ist draußen", ["did: 02-03"], "Mi 03.02."),
-        ("Müll war gestern draußen", [], "für Mi 03.02. erledigt? ja oder nein"),
+        ("Müll war gestern draußen", [], "für Mi 03.02. erledigt?"),
     ),
     "done, stock": (
         ("Futter ist bestellt", ["stock: 1-02-02"], "Ist es da, schreib: Futter ist da"),
         ("Futter ist erledigt", [], "1 ist bestellt\n2 ist wieder da"),
     ),
     "got, step": (
-        ("Kostüm hab ich", ["Kostüm: done"], "Erledigt: "),
-        ("Turnhalle hab ich", [], "erledigt? ja oder nein"),
+        ("Kostüm hab ich", ["Kostüm: done"], "Danke, "),
+        ("Turnhalle hab ich", [], "erledigt?"),
     ),
     "got, reminder": (
         ("Handschuhe für Ben sind gekauft", ["Handschuhe: done"], "entfällt"),
@@ -219,19 +219,19 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("hab den Kuchen für Samstag bestellt", [], "Meinst du"),
     ),
     "ordered, step to buy": (
-        ("Kostüm ist bestellt", ["Kostüm: 02-04"], "Am Do 04.02. frage ich nach."),
+        ("Kostüm ist bestellt", ["Kostüm: 02-04"], "am Do 04.02. frage ich nach."),
         ("Turnhalle ist bestellt", [], "bleibt offen"),
     ),
     "ordered, with the day it comes": (
-        ("Kostüm ist bestellt, kommt Freitag", ["Kostüm: 02-05"], "Am Fr 05.02. frage ich nach."),
+        ("Kostüm ist bestellt, kommt Freitag", ["Kostüm: 02-05"], "am Fr 05.02. frage ich nach."),
         ("Kostüm ist bestellt, Größe war falsch", [], "bestellt? Dann frage ich erst am Do 04.02. nach."),
     ),
     "ordered, reminder to buy": (
-        ("Schuhe sind bestellt", ["Schuhe: done"], "am Di 09.02. um 17:00 Uhr fragen, ob es da ist? ja oder nein"),
+        ("Schuhe sind bestellt", ["Schuhe: done"], "am Di 09.02. um 17:00 Uhr fragen, ob es da ist?"),
         ("Schuhe werden bestellt", [], "Ist es gemacht, schreib"),
     ),
     "there, step to buy": (
-        ("Kostüm ist angekommen", ["Kostüm: done"], "Erledigt: "),
+        ("Kostüm ist angekommen", ["Kostüm: done"], "Danke, "),
         ("Kostüm kommt morgen", [], "bleibt offen bis Mi 03.02."),
     ),
     "there, stock": (
@@ -239,19 +239,19 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("Futter ist am Freitag da", [], "ist bestellt"),
     ),
     "there, reminder": (
-        ("Schuhe sind da", ["Schuhe: done"], "Erledigt: "),
+        ("Schuhe sind da", ["Schuhe: done"], "Danke, "),
         ("Oma ist da", [], UNKNOWN),
     ),
     "used up, stock": (
-        ("Katzenfutter ist alle", ["stock: 3-02-02"], "Schon bestellt? ja oder nein"),
+        ("Katzenfutter ist alle", ["stock: 3-02-02"], "Schon bestellt?"),
         ("Katzenfutter ist fast alle", [], "Ist es bestellt, schreib"),
     ),
     "used up, no stock": (
-        ("Milch ist alle", [], "„Milch“ steht nicht bei meinen Vorräten. Soll ich dich morgen um 17:00 Uhr"),
+        ("Milch ist alle", [], "„Milch“ steht nicht bei euren Vorräten. Soll ich dich morgen um 17:00 Uhr"),
         ("wir sind alle müde", [], UNKNOWN),
     ),
     "asked, waits for the answer": (
-        ("Turnhalle ist angefragt, warte auf Antwort", ["Turnhalle: 02-09"], "Am Di 09.02. frage ich nach."),
+        ("Turnhalle ist angefragt, warte auf Antwort", ["Turnhalle: 02-09"], "am Di 09.02. frage ich nach."),
         ("warte auf Antwort", [], UNKNOWN),
     ),
     "later, step": (
@@ -263,27 +263,27 @@ FORMS: dict[str, tuple[Said, Said]] = {
         ("Schuhe kaufe ich Samstag", [], "bleibt offen."),
     ),
     "take, a free step": (
-        ("ich mach die Kuchen fürs Buffet", ["Kuchen: -> Anna"], "steht jetzt bei dir."),
-        ("ich mach das Kostüm", [], "steht schon bei dir."),
+        ("ich mach die Kuchen fürs Buffet", ["Kuchen: -> Anna"], "machst du."),
+        ("ich mach das Kostüm", [], "machst schon du."),
     ),
     "give": (
-        ("Jonas macht die Einladungen", ["Einladungen: -> Jonas", "Einladungen: told assigned"], "geht an Jonas."),
+        ("Jonas macht die Einladungen", ["Einladungen: -> Jonas", "Einladungen: told assigned"], "übernimmt Jonas."),
         ("Jonas macht die Steuer", [], UNKNOWN),
     ),
     "give, with a verb that is a participle too": (
-        ("Einladungen verteilt Jonas", ["Einladungen: -> Jonas", "Einladungen: told assigned"], "geht an Jonas."),
-        ("Einladungen hat Jonas verteilt", ["Einladungen: done"], "Erledigt: "),
+        ("Einladungen verteilt Jonas", ["Einladungen: -> Jonas", "Einladungen: told assigned"], "übernimmt Jonas."),
+        ("Einladungen hat Jonas verteilt", ["Einladungen: done"], "Danke, "),
     ),
     "the other has done his own": (
         (
             "Jonas hat die Halle angefragt",
             ["Turnhalle: done", "Turnhalle: told done"],
-            "gemeldet von dir für Jonas. Jonas liest es im nächsten Briefing.",
+            "von dir für Jonas. Jonas liest es im nächsten Briefing.",
         ),
-        ("Jonas hat wegen der Halle abgesagt", [], "ja oder nein"),
+        ("Jonas hat wegen der Halle abgesagt", [], "?"),
     ),
     "dropped, step": (
-        ("Einladungen brauchen wir nicht mehr", [], "streichen? ja oder nein"),
+        ("Einladungen brauchen wir nicht mehr", [], "streichen?"),
         ("Einladungen brauchen wir noch", [], "bleibt offen bis Sa 20.02."),
     ),
     "dropped, rhythm": (
@@ -317,17 +317,17 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
         ("Kostüm ist morgen fertig", [], "bleibt offen bis Mi 03.02."),
         ("Einladungen hab ich bis Freitag", [], "bleibt offen"),
         ("Einladungen hab ich bis heute", [], "bleibt offen"),
-        ("Kostüm ist heute fertig geworden", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist heute fertig geworden", ["Kostüm: done"], "ist erledigt"),
     ),
     "announced without its own verb": (
-        ("morgen sind Einladungen und Kostüm fertig", [], "erledigt? ja oder nein"),
+        ("morgen sind Einladungen und Kostüm fertig", [], "erledigt?"),
         ("Einladungen verteile ich gleich", [], "bleibt offen"),
-        ("Einladungen und Kostüm sind fertig", ["Einladungen: done", "Kostüm: done"], "Erledigt"),
+        ("Einladungen und Kostüm sind fertig", ["Einladungen: done", "Kostüm: done"], "ist erledigt"),
     ),
     "tomorrow's bin": (
         ("morgen früh müll raus", [], "bleibt offen"),
         ("Müll bring ich nachher raus", [], ""),
-        ("müll ist raus", ["did: 02-03"], "Erledigt"),
+        ("müll ist raus", ["did: 02-03"], "ist erledigt"),
     ),
     "intent": (
         ("ich bestelle Katzenfutter", [], "Ist es bestellt, schreib: Katzenfutter ist bestellt"),
@@ -337,67 +337,67 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
     "somebody wanted to": (
         ("Kostüm wollte ich besorgen", [], "Ist es gemacht"),
         ("Kostüm soll besorgt werden", [], "Ist es gemacht"),
-        ("Kostüm ist besorgt", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist besorgt", ["Kostüm: done"], "ist erledigt"),
     ),
     "question": (
         ("ist der müll draußen", [], "Noch offen: „Papiertonne rausstellen“, bis Mi 03.02."),
         ("hat jonas die turnhalle angefragt", [], "Noch offen: "),
-        ("der müll ist draußen", ["did: 02-03"], "Erledigt"),
+        ("der müll ist draußen", ["did: 02-03"], "ist erledigt"),
     ),
     "question by its mark": (
         ("Kostüm besorgt?", [], "bei dir, bis Mi 03.02."),
         ("Futter bestellt?", [], "Katzenfutter"),
-        ("Kostüm besorgt!", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm besorgt!", ["Kostüm: done"], "ist erledigt"),
     ),
     "denied": (
         ("Kostüm ist noch nicht fertig", [], "bleibt offen"),
         ("Kostüm hab ich vergessen", [], "„Kostüm für Mika besorgen“ bleibt offen"),
-        ("Kostüm ist jetzt fertig", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist jetzt fertig", ["Kostüm: done"], "ist erledigt"),
     ),
     "denied behind the report": (
-        ("Kostüm ist fertig. Stimmt gar nicht", [], "erledigt? ja oder nein"),
+        ("Kostüm ist fertig. Stimmt gar nicht", [], "erledigt?"),
         ("Schuhe gekauft, aber zu klein", [], "Meinst du"),
-        ("Kostüm ist fertig. Danke", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist fertig. Danke", ["Kostüm: done"], "ist erledigt"),
     ),
     "a part of it": (
         ("Kostüm ist halb fertig", [], "bleibt offen"),
         ("ein paar Einladungen sind verteilt", [], "bleibt offen"),
-        ("alle Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
+        ("alle Einladungen sind verteilt", ["Einladungen: done"], "ist erledigt"),
     ),
     "a wish": (
         ("Kostüm sollte fertig sein", [], "bleibt offen"),
         ("wenn das Kostüm da ist, nähen wir", [], "bleibt offen"),
-        ("das Kostüm ist da, danke", ["Kostüm: done"], "Erledigt"),
+        ("das Kostüm ist da, danke", ["Kostüm: done"], "ist erledigt"),
     ),
     "a wish about two": (
         ("wenn Schuhe und Kostüm da sind, feiern wir", [], "bleibt offen"),
         ("hätte ich Schuhe und Kostüm besorgt", [], "bleibt offen"),
-        ("Schuhe und Kostüm sind da", ["Kostüm: done", "Schuhe: done"], "Erledigt"),
+        ("Schuhe und Kostüm sind da", ["Kostüm: done", "Schuhe: done"], "ist erledigt"),
     ),
     "hearsay": (
         ("ich glaub das Kostüm ist fertig", [], "Ist "),
-        ("Jonas sagt, das Kostüm ist fertig", [], "erledigt? ja oder nein"),
-        ("Jonas hat das Kostüm besorgt", ["Kostüm: done"], "Erledigt"),
+        ("Jonas sagt, das Kostüm ist fertig", [], "erledigt?"),
+        ("Jonas hat das Kostüm besorgt", ["Kostüm: done"], "ist erledigt"),
     ),
     "hearsay behind it": (
-        ("Kostüm ist fertig, glaub ich", [], "erledigt? ja oder nein"),
-        ("Kostüm ist fertig, sagt Jonas", [], "erledigt? ja oder nein"),
-        ("Kostüm ist fertig, bitte abhaken", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist fertig, glaub ich", [], "erledigt?"),
+        ("Kostüm ist fertig, sagt Jonas", [], "erledigt?"),
+        ("Kostüm ist fertig, bitte abhaken", ["Kostüm: done"], "ist erledigt"),
     ),
     "it is there, but is it done": (
         ("Mika hat neue Schuhe", [], ""),
         ("Einladungen sind da", [], "bleibt offen"),
-        ("Einladungen sind verteilt", ["Einladungen: done"], "Erledigt"),
+        ("Einladungen sind verteilt", ["Einladungen: done"], "ist erledigt"),
     ),
     "a story": (
         ("Kostüm ist fertig.\nDie Kita schreibt noch etwas.", [], ""),
         ("Kostüm ist fertig " + "und wir freuen uns sehr " * 5, [], ""),
-        ("Kostüm ist fertig", ["Kostüm: done"], "Erledigt"),
+        ("Kostüm ist fertig", ["Kostüm: done"], "ist erledigt"),
     ),
     "a reminder and other commands": (
-        ("Erinnere mich morgen um 8 Uhr an die gekauften Schuhe", [], "Richtig?"),
+        ("Erinnere mich morgen um 8 Uhr an die gekauften Schuhe", [], "Passt das so?"),
         ("merke dir: Schuhe sind gekauft", [], ""),
-        ("Schuhe sind gekauft", ["Schuhe: done"], "Erledigt"),
+        ("Schuhe sind gekauft", ["Schuhe: done"], "ist erledigt"),
     ),
 }
 
@@ -412,7 +412,7 @@ def test_what_is_no_report_changes_nothing(home: Any, name: str) -> None:
         # "merke dir" proposes an entry; nothing else may differ
         assert {k: v for k, v in h.things().items() if k in before} == before, text
         assert part in said, (text, said)
-        assert "Erledigt:" not in said
+        assert "ist erledigt" not in said
     check(home, ANNA, report)
 
 
@@ -428,7 +428,7 @@ def evening_at_school(h: Home) -> None:
     calendar(h.w, ("02-04", None, "19:30", "Elternabend"))
 
 
-ASKS = "erledigt? ja oder nein"
+ASKS = "erledigt?"
 ALONE = "noch einmal allein: „{}“"
 RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
     "who stands before hat has done it": (
@@ -437,10 +437,10 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("der Klempner hat angerufen", [], ASKS),
             ("die Kita hat Jonas abgesagt", [], ASKS),  # it can be both
             ("Trainer hat geschrieben", [], ASKS),
-            ("hab den Klempner angerufen", ["Klempner: done"], "Erledigt"),
-            ("Jonas hat den Klempner angerufen", ["Klempner: done"], "Erledigt"),
-            ("den Klempner hat Jonas angerufen", ["Klempner: done"], "Erledigt"),
-            ("Klempner ist angerufen", ["Klempner: done"], "Erledigt"),
+            ("hab den Klempner angerufen", ["Klempner: done"], "ist erledigt"),
+            ("Jonas hat den Klempner angerufen", ["Klempner: done"], "ist erledigt"),
+            ("den Klempner hat Jonas angerufen", ["Klempner: done"], "ist erledigt"),
+            ("Klempner ist angerufen", ["Klempner: done"], "ist erledigt"),
         ),
     ),
     "it is ready, and still has to be fetched": (
@@ -449,9 +449,9 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("Brille ist da", [], ASKS),
             ("Brille ist fertig", [], ASKS),
             ("Stiefel sind fertig", [], ASKS),
-            ("Brille ist abgeholt", ["Brille: done"], "Erledigt"),
-            ("Stiefel hab ich", ["Stiefel: done"], "Erledigt"),
-            ("Schuhe sind da", ["Schuhe: done"], "Erledigt"),  # they were to be bought
+            ("Brille ist abgeholt", ["Brille: done"], "ist erledigt"),
+            ("Stiefel hab ich", ["Stiefel: done"], "ist erledigt"),
+            ("Schuhe sind da", ["Schuhe: done"], "ist erledigt"),  # they were to be bought
         ),
     ),
     "somebody is going to": (
@@ -459,8 +459,8 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
         (
             ("Mika bestellt die Pizza", [], ASKS),
             ("Pizza bestellt Oma", [], ASKS),
-            ("Oma hat die Pizza bestellt", ["Pizza: done"], "Erledigt"),
-            ("Pizza bestellt", ["Pizza: done"], "Erledigt"),
+            ("Oma hat die Pizza bestellt", ["Pizza: done"], "ist erledigt"),
+            ("Pizza bestellt", ["Pizza: done"], "ist erledigt"),
             ("Pizza für Mika bestellt", [], "Meinst du"),
         ),
     ),
@@ -476,18 +476,18 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("wir backen das Brot fertig", [], "Ist es gemacht, schreib"),
             ("der Müll geht raus", [], ASKS),
             ("ich koch die Suppe fertig", [], ASKS),
-            ("ich hab den Müll raus", ["Papiertonne: done", "did: 02-03"], "Erledigt"),
-            ("Müll ist raus", ["Papiertonne: done", "did: 02-03"], "Erledigt"),
-            ("Suppe ist fertig", ["Suppe: done"], "Erledigt"),
-            ("Suppe kochen fertig", ["Suppe: done"], "Erledigt"),
-            ("wir haben Brot backen fertig", ["Brot: done"], "Erledigt"),
+            ("ich hab den Müll raus", ["Papiertonne: done", "did: 02-03"], "ist erledigt"),
+            ("Müll ist raus", ["Papiertonne: done", "did: 02-03"], "ist erledigt"),
+            ("Suppe ist fertig", ["Suppe: done"], "ist erledigt"),
+            ("Suppe kochen fertig", ["Suppe: done"], "ist erledigt"),
+            ("wir haben Brot backen fertig", ["Brot: done"], "ist erledigt"),
         ),
     ),
     "an appointment has the same name": (
         evening_at_school,
         (
             ("Elternabend ist erledigt", [], ASKS),
-            ("Elternabend-Zettel ist erledigt", ["Elternabend-Zettel: done"], "Erledigt"),
+            ("Elternabend-Zettel ist erledigt", ["Elternabend-Zettel: done"], "ist erledigt"),
         ),
     ),
     "one cup, and not the stock": (
@@ -496,7 +496,7 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("für mich keinen Kaffee mehr", [], "Ist es bestellt, schreib"),
             ("heute kein Kaffee mehr", [], "Ist es bestellt, schreib"),
             ("mein Kaffee ist leer", [], UNKNOWN),
-            ("heute ist der Kaffee leer", [], "aufgebraucht? ja oder nein"),
+            ("heute ist der Kaffee leer", [], "aufgebraucht?"),
             ("der Kaffee ist leer", ["stock: 3-02-02"], "ist aufgebraucht."),
         ),
     ),
@@ -507,7 +507,7 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("Kostüm besorgt, Leo hat Fieber", [], ALONE.format("Leo hat Fieber")),
             ("Kostüm ist besorgt und bin morgen weg", [], ALONE.format("bin morgen weg")),
             ("Kostüm ist besorgt und der Ausflugszettel ist rosa", [], ALONE.format("der Ausflugszettel ist rosa")),
-            ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“.\nStimmt"),
+            ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“ ist erledigt.\nDoch"),
         ),
     ),
     "the word itself, and not one that is nearly it": (
@@ -515,9 +515,9 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
         (
             ("Handwerker Küche fällt aus", [], UNKNOWN),  # no "Kuchen"
             ("Kuhcen ist bestellt", ["Kuchen: done"], "„Kuchen bestellen“"),
-            ("Wand ist gestrichen", ["Wand: done"], "Erledigt"),
-            ("Einladungen sind gestrichen", [], "streichen? ja oder nein"),
-            ("Einladungen brauchen wir keine", [], "streichen? ja oder nein"),
+            ("Wand ist gestrichen", ["Wand: done"], "ist erledigt"),
+            ("Einladungen sind gestrichen", [], "streichen?"),
+            ("Einladungen brauchen wir keine", [], "streichen?"),
         ),
     ),
 }
@@ -548,7 +548,7 @@ def test_after_the_question_a_no_leaves_the_reminder(home: Any) -> None:
         (
             ("erledigt", "ja, ist erledigt", "fertig", "hab ich", "ja hab ich", "ja schon", "ja ist es"),
             ["Brille: done"],
-            "Erledigt",
+            "ist erledigt",
         ),
         (("noch nicht", "nein, noch nicht", "hab ich noch nicht", "ist noch offen"), [], "Nichts geändert."),
         (("erledigt?", "ja noch nicht", "bald fertig"), [], ""),
@@ -562,13 +562,13 @@ def test_is_it_done_is_answered_in_its_own_words(
         alarms("Brille abholen")(h := home())
         assert ASKS in h.say("Brille ist da")
         said, news = h.changed_by(lambda h=h, text=text: h.say(text))
-        assert news == changed and said.startswith(part), (text, said)
+        assert news == changed and part in said, (text, said)
         assert (said == "Nichts geändert.") == (part == "Nichts geändert."), (text, said)
 
 
 def test_done_is_no_yes_to_another_question_or_after_a_newer_reminder(home: Any) -> None:
     h = home()
-    assert "streichen? ja oder nein" in h.say("Einladungen brauchen wir keine")
+    assert "streichen?" in h.say("Einladungen brauchen wir keine")
     assert h.changed_by(lambda: h.say("erledigt"))[1] == []
     assert h.changed_by(lambda: h.say("ja"))[1] == ["Einladungen: dropped"]  # it still waited
     alarms("Brille abholen", "Herd ausschalten")(h := home())
@@ -601,9 +601,7 @@ def test_a_step_of_the_other_is_taken_over_and_moved_in_one_receipt(home: Any) -
     number = h.step("Turnhalle anfragen")
     was = h.things()
     said, changed = h.changed_by(lambda: h.say("Turnhalle mach ich morgen"))
-    assert said.startswith(
-        f"{number} „Turnhalle anfragen“ steht jetzt bei dir und liegt auf Mi 03.02. Jonas liest es im nächsten"
-    )
+    assert said.startswith(f"{number} „Turnhalle anfragen“ machst jetzt du, bis Mi 03.02. Jonas liest es im nächsten")
     assert "Turnhalle: told assigned" in changed
     h.say("zurück")
     assert h.things() == was
@@ -627,7 +625,7 @@ def test_a_parent_says_that_it_is_wrong(home: Any) -> None:
         h = home()
         was = h.things()
         h.say("Kostüm ist besorgt")
-        assert h.say(text).startswith("Zurückgenommen.") and h.things() == was, text
+        assert h.say(text).startswith("Ist zurückgenommen.") and h.things() == was, text
         assert h.changed_by(lambda h=h, text=text: h.say(text))[1] == []  # there is nothing left to take back
     h = home()
     assert "bleibt offen" in h.say("Kostüm ist noch nicht besorgt")
@@ -656,10 +654,10 @@ def test_what_is_private_or_a_gift_goes_to_the_other_only_after_a_clear_yes(home
     ):
         alarms(text)(h := home())
         asked = h.say(wish)
-        assert ("Jonas liest dann diesen Text." in asked) == hint, asked
+        assert ("Jonas liest das dann." in asked) == hint, asked
         said, changed = h.changed_by(lambda h=h: h.say("ok"))
         assert (changed == []) == hint, said
-        assert not hint or ("dann schreib ja" in said and h.changed_by(lambda h=h: h.say("ja"))[1] != [])
+        assert not hint or ("schreib ja" in said and h.changed_by(lambda h=h: h.say("ja"))[1] != [])
     for text, change, hint in (  # he has made it himself, or she has said that it is private
         ("Gutschein kaufen", f"from_member = {JONAS}", False),
         ("Reifen wechseln", "private = 1", True),
@@ -668,7 +666,7 @@ def test_what_is_private_or_a_gift_goes_to_the_other_only_after_a_clear_yes(home
         alarms(text)(h := home())
         h.conn.execute(f"UPDATE reminder SET {change} WHERE id = 20")  # noqa: S608
         asked = h.say(f"{text.split()[0]} macht Jonas")
-        assert "Soll ich Jonas" in asked and ("liest dann diesen Text." in asked) == hint, asked
+        assert "Soll ich Jonas" in asked and ("liest das dann." in asked) == hint, asked
 
 
 def test_two_matters_are_kept_together_or_not_at_all(home: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -731,8 +729,8 @@ DONE = ["Schuhe: done"]
 TOMORROW = ["Schuhe: later", "Schuhe: new Anna 02-03 17:00"]
 BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str]]] = {
     # situation, sentence, what it changes, answer | nearly the same, what that changes
-    "reminder, done": (reminded, "hab ich schon", DONE, "Erledigt", "hab ich schon?", []),
-    "reminder, ok": (reminded, "👍", DONE, "Erledigt", "danke", []),
+    "reminder, done": (reminded, "hab ich schon", DONE, "erledigt", "hab ich schon?", []),
+    "reminder, ok": (reminded, "👍", DONE, "erledigt", "danke", []),
     "reminder, tomorrow": (reminded, "mach ich morgen", TOMORROW, "am Mi 03.02. um 17:00", "mach ich gleich", []),
     "reminder, not today": (reminded, "heute nicht mehr", TOMORROW, "am Mi 03.02.", "heute", []),
     "reminder, the other": (
@@ -762,7 +760,7 @@ BARE: dict[str, tuple[Callable[[Home], None], str, list[str], str, str, list[str
         "danke dir",
         [],
     ),
-    "nothing waits": (nobody, "erledigt", [], "Es wartet gerade nichts", "ok", []),
+    "nothing waits": (nobody, "erledigt", [], "Gerade wartet nichts", "ok", []),
     "a time was asked": (after("time"), "mach ich morgen", [], "", "danke", []),
 }
 
@@ -804,7 +802,7 @@ def test_a_step_of_a_proposal_is_no_step_yet(home: Any) -> None:
     )
     number = seen(h.conn, add(h.conn, trip, now=int(h.now.timestamp())))
     said, changed = h.changed_by(lambda: h.say("Tickets sind gebucht"))
-    assert (f"Schreib: ja {number}" in said, changed) == (True, [])
+    assert (f"Einplanen: ja {number}" in said, changed) == (True, [])
     memory.activate(h.conn, ANNA, number, int(h.now.timestamp()))
     assert h.changed_by(lambda: h.say("Tickets sind gebucht"))[1] == ["Tickets: done"]
 
@@ -818,17 +816,17 @@ def test_a_message_that_crossed_a_text_ticks_only_what_it_names(home: Any) -> No
     h = home()
     h.last("rhythm", h.bin)
     said, changed = h.changed_by(lambda: h.say("hab ich schon", knew=early))
-    assert ("Das kam vor meiner letzten Nachricht.\nWas meinst du?" in said, changed) == (True, [])
+    assert ("Das kam noch vor meiner letzten Nachricht.\nWas meinst du?" in said, changed) == (True, [])
     named = home()
     named.say("Erinnere mich morgen um 8 Uhr an Brot")
     said, changed = named.changed_by(lambda: named.say("Kostüm ist fertig", knew=early))
     assert (said.endswith("Meine Frage ist noch offen."), changed) == (True, ["Kostüm: done"])
-    assert "Gespeichert" in named.say("ja")
+    assert "Gut, ich erinnere" in named.say("ja")
     unclear = home()
     unclear.say("Erinnere mich morgen um 8 Uhr an Brot")
     said, changed = unclear.changed_by(lambda: unclear.say("Kuchen ist fertig", knew=early))
     assert ("Was meinst du?" in said, changed) == (False, [])  # one question at a time: the other one stays
-    assert "Gespeichert" in unclear.say("ja")
+    assert "Gut, ich erinnere" in unclear.say("ja")
     replied = home()
     replied.last("rhythm", replied.bin)
     replied.now += timedelta(seconds=5)
@@ -890,7 +888,7 @@ def test_the_other_reads_a_report_once_and_can_open_the_step_again(home: Any) ->
     assert part is not None and part.sent is not None
     [line] = part.lines
     assert line.text == (
-        f"Anna hat gemeldet: {number} „Turnhalle anfragen“ ist erledigt. Stimmt nicht? Schreib: {number} ist noch offen"
+        f"Anna sagt, {number} „Turnhalle anfragen“ ist erledigt. Stimmt nicht? Schreib: {number} ist noch offen"
     )
     assert chat_match.daily(h.conn, ANNA, today, now) is None
     part.sent((number,))
@@ -949,7 +947,7 @@ def test_what_claude_has_understood_is_only_asked(home: Any) -> None:
     said, changed = h.changed_by(
         lambda: chat_match.handle(h.conn, ANNA, "das mit dem Kostüm hätten wir", now, None, wish) or ""
     )
-    assert ("Kostüm für Mika besorgen“" in said and said.endswith("ja oder nein"), changed) == (True, [])
+    assert ("Kostüm für Mika besorgen“" in said and said.endswith("?"), changed) == (True, [])
     assert (
         chat_match.handle(h.conn, ANNA, "das mit der Steuer", now, None, Wish("erledigt", None, "der Steuer")) is None
     )
@@ -967,7 +965,7 @@ def test_finished_by_hand_and_done_before_its_day(home: Any) -> None:
     for text in ("Küche geputzt", "Bad ist fertig", "Bad noch nicht geputzt"):
         assert "Bad putzen" not in here.say(text), text
     asked, news = here.changed_by(lambda: here.say("Bad geputzt"))
-    assert asked == "„Bad putzen“ für Sa 06.02. erledigt? ja oder nein" and news == []
+    assert asked == "„Bad putzen“ für Sa 06.02. erledigt?" and news == []
     here.say("ja")
     assert keep.done_on(here.conn, ANNA)[bath] == day(2, 6)
 
@@ -991,7 +989,7 @@ def test_a_reminder_goes_to_the_other_at_the_time_that_was_asked(home: Any) -> N
         assert f"{when} Uhr. Dich erinnere ich nicht mehr." in said
         assert news == sorted([new, f"{new.split(':')[0]}: done"])
         back = h.say("zurück")
-        assert back.count("Zurückgenommen") == 1 and "ist wieder offen" in back
+        assert back.count("Ist zurückgenommen") == 1 and "ist wieder offen" in back
         assert "Die Erinnerung für Jonas entfällt, falls" in back
 
 
@@ -1003,7 +1001,7 @@ def test_what_is_done_is_not_asked_about_for_another_word(home: Any) -> None:
     assert said.endswith("noch einmal allein: „Handschuhe sind gekauft“")
     h.say("zurück")
     said, news = h.changed_by(lambda: h.say("Kostüm und Handschuhe sind gekauft"))
-    assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“? ja oder nein")
+    assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“?")
 
 
 def test_a_report_about_something_else_leaves_the_question_open(home: Any) -> None:
@@ -1039,13 +1037,13 @@ def test_a_date_that_the_workshop_has_free_is_not_the_day_for_the_call(home: Cal
         h = home()
         h.alarm(77, ANNA, "die werkstatt anrufen wegen der reifen", ts(day(2, 2), 18))
         said, changed = h.changed_by(lambda h=h, text=text: h.say(text))  # type: ignore[misc]
-        assert ("Ist „die werkstatt anrufen wegen der reifen“ erledigt? ja oder nein" in said) is is_a_date, said
+        assert ("Ist „die werkstatt anrufen wegen der reifen“ erledigt?" in said) is is_a_date, said
         if not is_a_date:
             assert "07.04." in said and "erinnere ich dich" not in said, said
             continue
         assert changed == [] and "verschieben" not in said
         way = said.split("wenn du schreibst: ")[1].splitlines()[0]
-        assert way.endswith("an Werkstatt") and "Richtig?" in h.say(way), said
+        assert way.endswith("an Werkstatt") and "Passt das so?" in h.say(way), said
         h = home()
         h.alarm(77, ANNA, "die werkstatt anrufen wegen der reifen", ts(day(2, 2), 18))
         h.say(text)

@@ -26,9 +26,9 @@ from moss.memory import Option
 from moss.scheduler import TZ
 from moss.visible import one_form
 
-WHICH_TEXT: Final = "Welche Nummer meinst du? Schreib zum Beispiel 1, alle oder keins."
-RANGE_TEXT: Final = "Zur Auswahl stehen {numbers}. Welche Nummer meinst du? Oder schreib keins."
-ONLY_ONE_TEXT: Final = "Es geht nur um diese eine Sache. Antworte ja oder nein."
+WHICH_TEXT: Final = "Welche Nummer meinst du? Zum Beispiel 1, alle oder keins."
+RANGE_TEXT: Final = "Zur Auswahl stehen {numbers}. Welche meinst du? Oder schreib keins."
+ONLY_ONE_TEXT: Final = "Es geht nur um diese eine Sache. Ja oder nein?"
 _WORD: Final = re.compile(r"[\w]+|[^\w\s.,!\ufe0f\u20e3]")  # without what makes an emoji of the "1"
 _BESIDE: Final = frozenset("der die das den dem nummer nr und nur bitte ist sind ja".split())
 _DONE: Final = frozenset({"erledigt", "fertig", "gemacht"})
@@ -170,20 +170,20 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.Chosen, today: dat
     other = name_of(conn, member_id, keep.other_parent(conn, member_id)) if option.action == "give" else ""
     if option.action == "give" and option.reminder_id is not None:
         if option.due_on is None or one.due_at is None:
-            return f"{name} geht an {other}, dich erinnere ich nicht mehr."
+            return f"{name} übernimmt {other}, dich erinnere ich nicht mehr."
         at = datetime.fromtimestamp(one.due_at, TZ)
         return f"{name} geht an {other}, {day} um {at:%H:%M} Uhr. Dich erinnere ich nicht mehr."
     stock = {1: "ist bestellt", 2: "ist wieder da", 3: "ist aufgebraucht"}.get(option.state or 0, "")
     return ended(
         {
-            "done": f"Erledigt: {name}",
+            "done": f"Danke, {name} ist erledigt",
             "drop": f"Gestrichen: {name}",
             "move": f"{name} liegt jetzt auf {day}",
-            "wait": f"{name} wartet. Am {day} frage ich nach",
-            "take": f"{name} steht jetzt bei dir",
-            "give": f"{name} geht an {other}",
-            "forget": f"Vergessen: {name}",
+            "wait": f"{name} wartet, am {day} frage ich nach",
+            "take": f"{name} machst jetzt du",
+            "give": f"{name} übernimmt {other}",
+            "forget": f"Ist vergessen: {name}",
             "stock": f"{name} {stock}",
-            "did": f"Erledigt: {name}, {day}",
+            "did": f"Danke, {name} ist erledigt, {day}",
         }[option.action]
     )

@@ -219,7 +219,7 @@ def _told_apart(titles: Mapping[int, str], most: int) -> dict[int, str]:
     short = {number: _short(title, most) for number, title in titles.items()}
     whole = {number: titles[number] if [*short.values()].count(one) > 1 else one for number, one in short.items()}
     return {
-        number: quote(one) + (f", Vorhaben {number}" if [*whole.values()].count(one) > 1 else "")
+        number: quote(one) + (f", Plan {number}" if [*whole.values()].count(one) > 1 else "")
         for number, one in whole.items()
     }
 
@@ -774,7 +774,7 @@ def later_text(conn: sqlite3.Connection, member_id: int, rest: Sequence[Leftover
 
 
 # Not which one: a plan has its own lines, and nobody has said that the two belong together.
-RUNNING_TEXT: Final = "Bald, gehört wohl zu einem Vorhaben, das schon läuft"
+RUNNING_TEXT: Final = "Bald, gehört wohl zu einem Plan, der schon läuft"
 
 
 def _rest_lines(
@@ -948,7 +948,7 @@ def weekly_text(
         if cut := next(
             (row.plan for block in fitted for row in block.rows if row.plan and "…" in row.text + row.title), None
         ):
-            answers += f"\nWas mit „…“ endet, zeigt das ganze Vorhaben, zum Beispiel: zeig {cut}"
+            answers += f"\nWas mit „…“ endet, zeigt den ganzen Plan, zum Beispiel: zeig {cut}"
         return "\n\n".join(part for part in (begin, unread, *map(str, fitted), *others, answers) if part)
 
     shorter = 0

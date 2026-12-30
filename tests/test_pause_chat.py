@@ -16,25 +16,25 @@ from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
 from moss.scheduler import Tick, tick
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Erinnerung am {WHEN}: „{TEXT}“\nRichtig? Antworte ja oder nein."
-SAVED = f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
-DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
+ASK = f"Ich erinnere dich am {WHEN}: „{TEXT}“\nPasst das so?"
+SAVED = f"Gut, ich erinnere dich am {WHEN}: „{TEXT}“."
+DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
 FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
     "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
+    "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
-RESUMED = "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
-NOT_PAUSED = "Es läuft gerade keine Pause."
+RESUMED = "Da bin ich wieder. Was gewartet hat, kommt gleich."
+NOT_PAUSED = "Gerade ist keine Pause."
 
 
 def paused(until: str) -> str:
-    return f"Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+    return f"Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher zurück geht mit: Weiter"
 
 
 def note(until: str) -> str:
-    return f"Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
+    return f"Du hast Pause bis {until} Uhr, die Erinnerung kommt erst dann."
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def test_p1b_not_a_command_runs_the_old_path(w: World, text: str) -> None:
 
 def test_p1b_a_sentence_with_pause_inside_is_proposed(w: World) -> None:
     assert say(w, "Erinnere mich morgen um 15 Uhr an die Pause") == (
-        f"Erinnerung am {WHEN}: „die Pause“\nRichtig? Antworte ja oder nein."
+        f"Ich erinnere dich am {WHEN}: „die Pause“\nPasst das so?"
     )
     assert w.state() == (None, 0)
 
@@ -169,7 +169,7 @@ def test_p7b_save_during_a_pause_notes_only_a_reminder_inside_it(
 ) -> None:
     say(w, "Pause")  # paused at NOW, ends NOW + 7200
     offer(w, NOW + due_offset, at=NOW + 10)
-    saved = f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um {when} Uhr."
+    saved = f"Gut, ich erinnere dich am Fr, 15.01.2027 um {when} Uhr: „{TEXT}“."
     assert say(w, "ja", delay=20) == (saved + "\n" + note("11:00") if noted else saved)
     assert w.reminders() == [(M1, TEXT, NOW + due_offset)]
 
@@ -189,9 +189,9 @@ def test_p7b_the_note_follows_another_members_pause_not(w: World) -> None:
 def test_p7b_the_note_time_is_the_end_of_the_pause_not_the_due_time(w: World) -> None:
     say(w, "Pause", delay=600)  # ends 11:10
     offer(w, NOW + 3600, at=NOW + 700)
-    assert say(
-        w, "ja", delay=710
-    ) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:10")
+    assert say(w, "ja", delay=710) == f"Gut, ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr: „{TEXT}“.\n" + note(
+        "11:10"
+    )
 
 
 # P8
@@ -200,10 +200,10 @@ def test_p7b_the_note_time_is_the_end_of_the_pause_not_the_due_time(w: World) ->
 def test_p8_a_paused_member_can_still_propose_and_save_and_the_new_row_is_held(w: World) -> None:
     say(w, "Pause")
     assert say(w, "Erinnere mich heute um 10 Uhr an den Zahnarzt", delay=1) == (
-        "Erinnerung am Fr, 15.01.2027 um 10:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+        "Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr: „den Zahnarzt“\nPasst das so?"
     )
     assert say(w, "ja", delay=2) == (
-        f"Gespeichert: „{TEXT}“. Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr.\n" + note("11:00")
+        f"Gut, ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr: „{TEXT}“.\n" + note("11:00")
     )
     assert w.reminders() == [(M1, TEXT, NOW + 3600)]
     sent: list[Outbound] = []

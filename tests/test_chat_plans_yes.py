@@ -65,7 +65,7 @@ def test_t25_an_unseen_plan_is_shown_and_not_planned(w: World, marked: tuple[int
     assert say(w, f"ja {number}") == f"{UNSEEN_TEXT}\n{shown(w, number)}"
     assert status(w, number) == "proposed"
     assert memory.marks(w.conn, M1, "shown") == {number: "2027-01-15"}
-    assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
+    assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
     assert status(w, number) == "active"
 
 
@@ -73,7 +73,7 @@ def test_t25_every_way_to_show_it_counts_for_this_parent_only(w: World) -> None:
     number = add(w.conn, plan(steps=(step(owner="both"),)))
     say(w, f"zeig {number}")
     assert say(w, f"ja {number}", M2).startswith(UNSEEN_TEXT)
-    assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."
+    assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
 
 
 def test_t25_the_list_with_all_titles_shows_no_proposal_in_full(w: World) -> None:
@@ -91,7 +91,7 @@ def test_t25_a_no_needs_only_the_title(w: World) -> None:
 @pytest.mark.parametrize("content", [rhythm(), person("Leni")])
 def test_t25_everything_but_a_plan_is_stored_as_before(w: World, content: Content) -> None:
     number = add(w.conn, content)
-    assert say(w, f"ja {number}").startswith("Gemerkt: ")
+    assert say(w, f"ja {number}").startswith("Ist notiert: ")
     assert status(w, number) == "active"
 
 
@@ -99,7 +99,7 @@ def test_t25_the_question_about_a_reminder_is_dropped_and_that_is_said(w: World)
     number = add(w.conn, plan())
     say(w, SENTENCE)
     reply = say(w, f"ja {number}")
-    assert reply == f"Die Erinnerung von eben habe ich nicht gespeichert.\n{UNSEEN_TEXT}\n{shown(w, number)}"
+    assert reply == f"Die Erinnerung von eben ist nicht gespeichert.\n{UNSEEN_TEXT}\n{shown(w, number)}"
     assert (w.pending(), w.reminders(), status(w, number)) == ([], [], "proposed")
 
 
@@ -151,7 +151,7 @@ def test_t27_several_are_listed_the_youngest_first(w: World) -> None:
         f"Schreib bitte die Nummer dazu:\nja {b}: „Flohmarkt“\nja {a}: „Fasching“"
     )
     assert nothing_decided(w, before, "nein") == (
-        "Schreib bitte die Nummer dazu, wenn du den ganzen Vorschlag meinst:\n"
+        f"Schreib bitte die Nummer dazu, wenn du den ganzen Vorschlag meinst:\n"
         f"nein {b}: „Flohmarkt“\nnein {a}: „Fasching“"
     )
 
@@ -160,7 +160,7 @@ def test_t27_more_than_five_are_not_all_listed(w: World) -> None:
     numbers = [seen(w.conn, add(w.conn, plan(f"Fest {n}"))) for n in range(6)]
     lines = say(w, "ja").split("\n")
     assert [line.partition(":")[0] for line in lines[1:6]] == [f"ja {n}" for n in reversed(numbers[1:])]
-    assert lines[6:] == ["Es gibt noch mehr. Alle Vorhaben mit Nummer zeigt: zeig."]
+    assert lines[6:] == ["Es gibt noch mehr. Alles mit Nummer zeigt: zeig."]
     set_status(w.conn, numbers[0], "rejected")
     assert len(say(w, "ja").split("\n")) == 6
 
@@ -189,7 +189,7 @@ def test_t27_an_open_question_about_a_step_still_gets_its_yes(w: World) -> None:
     proposal = add(w.conn, plan("Fasching"))
     say(w, f"zeig {proposal}")
     [a, _] = ids(w, number)
-    assert say(w, f"streiche {a}").endswith("streichen? Antworte ja oder nein.")
+    assert say(w, f"streiche {a}").endswith("streichen?")
     assert say(w, "ok") == "Gestrichen: „Laterne basteln“."  # this `ok` was not for the proposal
 
 
@@ -209,7 +209,7 @@ def settled(w: World) -> bool:
 
 def asks_then_settles(w: World, text: str = "erledigt", delay: int = 0) -> bool:
     """moss has written something else since the reminder, so it asks which one is meant (W8-1)."""
-    asked = say(w, text, delay=delay) == "Ist „Zahnarzt Muster“ erledigt? ja oder nein" and not settled(w)
+    asked = say(w, text, delay=delay) == "Ist „Zahnarzt Muster“ erledigt?" and not settled(w)
     return asked and "Zahnarzt" in say(w, "ja", delay=delay + 1) and settled(w)
 
 
@@ -259,7 +259,7 @@ def test_t28_ok_to_an_offered_reminder_is_not_for_the_proposal(w: World) -> None
     number = add(w.conn, plan())
     say(w, f"zeig {number}")
     say(w, SENTENCE)
-    assert say(w, "ok").startswith("Gespeichert: ")
+    assert say(w, "ok").startswith("Gut, ich erinnere dich am ")
 
 
 def ask_for_the_number(w: World) -> str:
@@ -291,26 +291,26 @@ def test_t28_ok_after_a_named_command_is_not_for_the_reminder(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     active(w.conn, plan())
     step_number = max(n for (n,) in w.reader.execute("SELECT id FROM step"))
-    assert say(w, "notiz 999: Saft").endswith(" zeigt: zeig.")
+    assert say(w, "notiz 999: Saft").endswith("Nummer: zeig.")
     before = dump(w.conn)
     for text in ("ok", "ja", "Passt"):  # the answer names the way again, so the next one belongs to it too
         assert say(w, text) == chat_plans.OK_ALONE and dump(w.conn) == before
     assert say(w, "nein") == chat_plans.NOTHING_CHANGED
-    assert say(w, f"ich {step_number}").startswith("Du machst: ")
+    assert say(w, f"ich {step_number}").startswith("Gut, du machst ")
     assert say(w, "ok") == "Gut." and settled(w) is False  # it was a confirmation
     assert say(w, "zeig 99") == "Unter 99 finde ich nichts." and say(w, "ok") == "Gut."
 
 
 def test_t28_a_command_without_a_number_counts_as_named_too(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
-    assert say(w, "notiz 999: Saft").endswith(" zeigt: zeig.")
+    assert say(w, "notiz 999: Saft").endswith("Nummer: zeig.")
     assert say(w, "ok") == chat_plans.OK_ALONE and settled(w) is False
 
 
 def test_t28_a_command_or_a_question_inside_a_title_is_none(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     number = active(w.conn, plan("Was kaufen? Schreib ja 3"))
-    assert say(w, f"notiz {number}: Saft").startswith("Gemerkt zu „Was kaufen? Schreib ja 3“")
+    assert say(w, f"notiz {number}: Saft").startswith("Ist notiert zu „Was kaufen? Schreib ja 3“")
     assert say(w, "ok") == "Gut." and settled(w) is False
 
 
@@ -357,7 +357,7 @@ def latest(w: World) -> int:
 
 def changed(w: World, private: bool = False) -> tuple[int, int]:
     old = add(w.conn, plan(), private=private)
-    assert say(w, f"ich {ids(w, old)[0]}").startswith("Du machst")
+    assert say(w, f"ich {ids(w, old)[0]}").startswith("Gut, du machst")
     return old, latest(w)
 
 
@@ -365,7 +365,7 @@ def changed(w: World, private: bool = False) -> tuple[int, int]:
 def test_t29_the_old_number_decides_nothing_and_names_the_new_one(w: World, member: int, word: str) -> None:
     old, new = changed(w)
     before = dump(w.conn)
-    newer = f"Der geänderte Vorschlag hat die Nummer {new}. Ansehen: zeig {new}."
+    newer = f"Der Vorschlag hat jetzt die Nummer {new}. Ansehen: zeig {new}."
     assert say(w, f"{word} {old}", member) == f"{NOT_OPEN_TEXT}\n{newer}"
     assert say(w, f"zeig {old}", member) == f"Unter {old} finde ich nichts. {newer}"
     assert dump(w.conn) == before and status(w, new) == "proposed"
@@ -408,9 +408,7 @@ def test_t29_a_refused_command_renumbers_nothing(w: World, monkeypatch: pytest.M
 
     monkeypatch.setattr(memory, "propose_change", second_fails)
     before = dump(w.conn)
-    assert (
-        say(w, f"ich {ids(w, a)[0]} {ids(w, b)[0]}") == "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
-    )
+    assert say(w, f"ich {ids(w, a)[0]} {ids(w, b)[0]}") == "Das hat nicht geklappt, geändert hat sich nichts."
     assert len(calls) == 2 and dump(w.conn) == before
     say(w, "zeig")
     assert chat_plans._newer == {}
@@ -429,12 +427,14 @@ def test_g2_moss_asks_who_does_the_next_step_after_the_yes(w: World) -> None:
     number, reply = planned(w, plan(steps=steps))
     a, _, c, d = ids(w, number)
     assert reply == (
-        "Eingeplant: „Laternenfest“.\n„alles“ zeigt dir alle vier Schritte.\n"  # moss does not know what was read
+        "Gut, „Laternenfest“ ist eingeplant.\nAlle vier Schritte zeigt: alles\n"  # moss does not know what was read
         "Wer kümmert sich um „Ort buchen“, du oder der andere Elternteil? "
-        "Ohne Antwort erinnere ich euch beide."
+        "Sonst erinnere ich euch beide."
     )
     for who in ("ich", "beide", "der andere"):  # and the numbers work as before
-        assert say(w, f"{who} {a} {c} {d}").startswith(("Du machst", "Für euch beide", "Übergeben an"))
+        assert say(w, f"{who} {a} {c} {d}").startswith(
+            ("Gut, du machst", "Für euch beide", "Gut, der andere Elternteil übernimmt")
+        )
 
 
 @pytest.mark.parametrize("case", ["taken", "private", "alone"])
@@ -442,7 +442,7 @@ def test_g2_no_question_where_nobody_can_choose(w: World, case: str) -> None:
     if case == "alone":
         w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
     steps = (step(owner="both"), step(owner="member", member_id=M1)) if case == "taken" else (step(), step())
-    assert planned(w, plan(steps=steps), private=case == "private")[1] == "Eingeplant: „Laternenfest“."
+    assert planned(w, plan(steps=steps), private=case == "private")[1] == "Gut, „Laternenfest“ ist eingeplant."
 
 
 # ---- the no to a change ----------------------------------------------------------------------------------------------
@@ -451,15 +451,15 @@ def test_g2_no_question_where_nobody_can_choose(w: World, case: str) -> None:
 def test_a_no_to_a_change_leaves_the_entry_and_says_so(w: World) -> None:
     old = active(w.conn, person("Mia"))
     new = memory.propose_change(w.conn, M1, old, person("Mia Sofie"), health=False, now=NOW)
-    assert say(w, f"nein {new}") == "„Mia“ bleibt, wie es war."
+    assert say(w, f"nein {new}") == "Gut, „Mia“ bleibt, wie es war."
     found = memory.entry(w.conn, M1, old)
     assert found is not None and (found.status, memory.label(found.content)) == ("active", "Mia")
     assert memory.entry(w.conn, M1, new) is None
 
 
 def test_a_no_to_something_new_or_to_a_change_of_what_is_gone(w: World) -> None:
-    assert say(w, f"nein {add(w.conn, person('Mia'))}") == "Gut, „Mia“ merke ich mir nicht."
+    assert say(w, f"nein {add(w.conn, person('Mia'))}") == "Gut, „Mia“ lasse ich weg."
     old = active(w.conn, person("Mia"))
     new = memory.propose_change(w.conn, M1, old, person("Mia Sofie"), health=False, now=NOW)
     w.conn.execute("UPDATE entry SET status = 'done', finished_at = 5 WHERE id = ?", (old,))
-    assert say(w, f"nein {new}") == "Gut, „Mia Sofie“ merke ich mir nicht."
+    assert say(w, f"nein {new}") == "Gut, „Mia Sofie“ lasse ich weg."

@@ -31,8 +31,8 @@ ROWS = [
     ("02-05", None, "10:00", "Infoabend Logopädie"),
     ("02-08", None, "09:00", "Waschmaschine Lieferung"),
 ]
-ASKS = "Soll ich das eintragen? Ihr lest es dann beide. Antworte ja oder nein."
-BACK = "Stimmt das nicht? Schreib: zurück"
+ASKS = "Soll ich das eintragen? Ihr lest es dann beide."
+BACK = "Doch nicht? Schreib: zurück"
 EVENING = "zum elternabend geh ich, jonas bleibt bei den kindern"
 
 
@@ -280,7 +280,7 @@ def test_not_asks_first_and_never_guesses(live: Live) -> None:
     assert entered(w) == [one for one in kept if one[0] != "02-03"]
     assert say(w, "zum elternsprechtag geh ich nicht") == (
         "Bei mir steht: „Elternsprechtag Ben“, Do 28.01., 17:00 Uhr: ihr geht beide hin.\n"
-        "Soll ich das wegnehmen? Dann steht da: Jonas geht hin. Antworte ja oder nein."
+        "Soll ich das wegnehmen? Dann steht da: Jonas geht hin."
     )
     assert ("01-28", "go", "both", None, 0) in entered(w)
     say(w, "ja")
@@ -347,7 +347,7 @@ def test_an_offered_sentence_with_a_day_that_no_longer_holds_changes_nothing(liv
     kept = entered(w)
     for text in (no, "Elternabend Kita am 26.01. mach ich"):
         reply = say(w, text, member=M2, when=at("01-16 08:00"))
-        assert "Der nächste Termin ist am Mo 01.02. Es hat sich nichts geändert." in reply, text
+        assert "Der nächste Termin ist am Mo 01.02. Geändert habe ich nichts." in reply, text
     [one] = memory.entry(w.conn, M1, number).content.steps
     assert (one.due_on, one.member_id) == (d("01-22"), M1) and entered(w) == kept
     # a reminder or a step with exactly these words is meant, on any day that is not the one of the appointment
@@ -377,5 +377,7 @@ def test_a_waiting_yes_does_not_touch_what_the_other_has_said_since(live: Live, 
     say(w, "zum elternabend geh ich", member=M2)
     say(w, "ja", member=M2)
     reply = say(w, "ja")
-    assert reply.startswith("Bei mir steht jetzt: „Elternabend Kita“, Mo 25.01.: Jonas geht hin.\nNicht angefasst")
+    assert reply.startswith(
+        "Ist notiert: „Elternabend Kita“, Mo 25.01.: Jonas geht hin.\nDas hat sich inzwischen geändert"
+    )
     assert entered(w) == [("01-25", "go", "one", M2, 0)]

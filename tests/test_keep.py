@@ -371,7 +371,7 @@ def test_06_forgetting_takes_everything_and_leaves_no_byte(t: Talk, make: Callab
     number = make(t.conn)
     assert in_file(t.w, "Quastenflosser")
     assert "vergessen?" in t.say(f"Vergiss {number}")
-    assert t.say("ja").startswith("Vergessen")
+    assert t.say("ja").startswith("Ist vergessen")
     assert not in_file(t.w, "Quastenflosser")
     counters = ('INTO "sqlite_sequence"', "UPDATE", 'INTO "asking"', 'INTO "app_meta"', "BEGIN", "COMMIT")
     left = [line for line in dump(t.conn) if not any(word in line for word in counters)]
@@ -398,7 +398,7 @@ def test_06b_an_offered_rule_goes_with_any_of_its_occasions(t: Talk, which: int)
         words.append(add(t.conn, Word(text), by=by))
         set_status(t.conn, words[-1], "rejected", by=by)
     assert [e.id for e in memory.goes_along(t.conn, M1, plans[which])] == [rule]
-    assert "Das lösche ich mit:" in t.say(f"Vergiss {plans[which]}")
+    assert "Das wird mit gelöscht:" in t.say(f"Vergiss {plans[which]}")
     t.say("ja")
     assert memory.entry(t.conn, M1, rule) is None and not in_file(t.w, "Quastenflosserbuch")
     offers = {one.entry: one for one in keep.rule_offers(t.conn, NOW)}
@@ -415,7 +415,7 @@ def test_06b_a_confirmed_rule_stays_and_the_question_says_so(t: Talk) -> None:
     t.say(f"ja {rule}")
     [offer] = keep.rule_offers(t.conn, NOW)
     assert offer.is_accepted and not offer.is_open and offer.entry == rule
-    assert f"Stehen bleiben: {rule} „{RULE}“." in t.say(f"Vergiss {plans[0]}")
+    assert f"Das bleibt: {rule} „{RULE}“." in t.say(f"Vergiss {plans[0]}")
     t.say("ja")
     assert rule in memory.rules(t.conn, M1)
     t.say(f"Vergiss {rule}")
@@ -471,7 +471,7 @@ def test_06c_what_stays_with_the_name_is_named_and_nothing_private_of_the_other(
     t.say("ja")
     for member, numbers in ((M1, {secret, shared, trip, kita}), (M2, {shared, trip, kita})):
         said = t.say("Vergiss Mika", member=member)
-        stays = said.partition("Stehen bleiben: ")[2]
+        stays = said.partition("Das bleibt: ")[2]
         assert all(f"{n} " in stays for n in numbers), said
         assert ("Geheimnis" in said) is (member == M1)
         assert "Mika springt selten jemand bei" in stays
@@ -613,7 +613,7 @@ def test_a_plan_called_like_one_of_the_new_groups_is_still_found(t: Talk) -> Non
 
 def test_a_day_that_was_left_alone_ends_the_sentence_with_one_full_stop(t: Talk) -> None:
     done = keep.Done("care", (), left=(d("05-07"),))
-    said = "Nicht angefasst, weil es sich inzwischen geändert hat: Fr 07.05."
+    said = "Das hat sich inzwischen geändert, ich lasse es so: Fr 07.05."
     assert more.answered(t.conn, M1, done, NOW) == said  # and not that anything was done
 
 
@@ -665,7 +665,7 @@ def test_10_what_changed_before_the_yes_is_left_alone_and_named(t: Talk) -> None
     first, second, _ = steps_of(t.conn, number)
     confirm.gather(t.conn, M1, Gathered("later", (put_off(first), put_off(second))), NOW)
     memory.change_step(t.conn, M2, first.id or 0, "done", NOW)
-    assert f"Nicht angefasst, weil es sich inzwischen geändert hat: {first.id}." in t.say("ja")
+    assert f"Das hat sich inzwischen geändert, ich lasse es so: {first.id}." in t.say("ja")
     assert [one.due_on for one in steps_of(t.conn, number)] == [first.due_on, d("02-08"), first.due_on]
 
 
@@ -1028,7 +1028,7 @@ def test_25_rather_not_is_no_answer_to_a_plan(t: Talk, monkeypatch: pytest.Monke
     assert t.say("Kopf leeren") == "Festhalten?"
     assert not chat_plans.in_talk(M1, NOW + t.now)
     said = t.say("lieber nicht")
-    assert "Davon ist nichts festgehalten." in said and "Notiert" not in said
+    assert "Davon ist nichts festgehalten." in said and "Ist notiert" not in said
 
 
 # ---- the rule a parent tells, the calendar, and what must not show -----------------------------------------------
@@ -1037,15 +1037,15 @@ def test_25_rather_not_is_no_answer_to_a_plan(t: Talk, monkeypatch: pytest.Monke
 def test_a_rule_is_asked_about_and_is_one_after_the_yes(t: Talk) -> None:
     said = chat_facts.tell_rule(t.conn, M1, "Zu Geburtstagen schenken wir ein Buch", NOW)
     assert said == (
-        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, "
-        "ihr könnt sie beide schon jetzt lesen. Richtig? Antworte ja oder nein."
+        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Daran halte ich mich beim Planen, und "
+        "ihr könnt sie beide schon jetzt lesen. Passt das so?"
     )
     [number] = memory.rules(t.conn, M2)
     t.say("ja")
     assert memory.rules(t.conn, M2) == {number} and rows(t.conn, "question") == []
     before = memory.entry(t.conn, M1, number)
     known = chat_facts.tell_rule(t.conn, M2, "Zu Geburtstagen schenken wir ein Buch", NOW + 9)
-    assert known == "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
+    assert known == "Das weiß ich schon, ab jetzt gilt es als eure Regel."
     assert memory.entry(t.conn, M1, number) == before
 
 
@@ -1117,5 +1117,5 @@ def test_word_and_fact_are_still_forgotten_as_before(t: Talk) -> None:
     number = active(t.conn, Word("Halma"), private=True)
     active(t.conn, Fact("animal", "Filou"))
     t.say("Vergiss Filou")
-    assert t.say("ja").startswith("Vergessen.")
+    assert t.say("ja").startswith("Ist vergessen und gelöscht.")
     assert memory.entry(t.conn, M1, number) is None

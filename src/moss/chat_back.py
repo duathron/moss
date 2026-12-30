@@ -59,7 +59,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                     "dem anderen", "den anderen"
                 )
                 lines[n] = f"Die Erinnerung für {other} entfällt, falls sie noch nicht draußen war."
-        lines.insert(0, "Zurückgenommen.")
+        lines.insert(0, "Ist zurückgenommen.")
         pilot.add(conn, now, "taken_back")
     return " ".join([*lines, *_still_off(conn, member_id, done)])
 
@@ -85,7 +85,7 @@ def thing(number: int | None, text: str | None) -> str:
 def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: date) -> str:
     was, name = one.was, thing(one.was.step_id, one.text)
     if one.outcome == "maybe":
-        return "Zurückgenommen, falls sie noch nicht draußen war."
+        return "Ist zurückgenommen, falls sie noch nicht draußen war."
     if one.outcome == "gone":
         return f"Die neue Erinnerung an {name} war schon draußen, ich lasse es so."
     if one.outcome == "changed":
@@ -94,7 +94,7 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: 
     reason = " Worauf, weiß ich nicht mehr." if one.lost_reason else ""
     if was.action == "move" and was.old_on is not None:
         waits = "" if was.old_until is None else f" und wartet bis {chat_plans.day_words(was.old_until, today)}"
-        return ended(f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}") + reason
+        return ended(f"{name} ist wieder am {chat_plans.day_words(was.old_on, today)}{waits}") + reason
     if was.action == "assign":
         return ended(f"{name} {_whose(conn, member_id, was)}")
     if was.action == "wait":

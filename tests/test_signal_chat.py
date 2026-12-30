@@ -30,7 +30,7 @@ from moss.store import open_store
 
 M, J = 1, 2
 SENTENCE = "Erinnere mich morgen um 15 Uhr an den Zahnarzt"
-SAVED = "Gespeichert: „den Zahnarzt“."
+SAVED = ": „den Zahnarzt“."
 
 
 class Chat:
@@ -121,8 +121,8 @@ def test_12_what_is_private_and_every_message_of_moss_goes_only_to_its_parent(ch
         assert all(any(word in m for m in got) for word in own)
         assert not any(word in m for m in got for word in other)
     assert all(len(to) == 1 for to, _ in chat.bridge.sent)
-    assert "noch nicht ganz gesehen" in chat.say("02-07 18:04", f"ja {ring}", JONAS)
-    assert "Eingeplant: „Ohrring“." in chat.say("02-07 18:05", f"ja {ring}", JONAS)
+    assert "kennst du noch nicht ganz" in chat.say("02-07 18:04", f"ja {ring}", JONAS)
+    assert "Gut, „Ohrring“ ist eingeplant." in chat.say("02-07 18:05", f"ja {ring}", JONAS)
     assert "Ohrring" not in chat.say("02-07 18:06", f"zeig {ring}", MIKA)
     assert "Ohrring" not in chat.say("02-07 18:07", f"ja {ring}", MIKA)
     assert "Armbanduhr" not in chat.say("02-07 18:08", f"zeig {watch}", JONAS)
@@ -213,7 +213,7 @@ def test_16_a_late_answer_names_the_time_of_the_server(chat: Chat, sent: str, ab
     got["envelope"]["timestamp"] = got["envelope"]["dataMessage"]["timestamp"] = phone
     [answer] = chat.get("01-15 09:00", got, f"01-15 {sent}")
     assert answer.startswith(above) and ("Zu deiner Nachricht" in answer) is bool(above)
-    assert "Erinnerung am Sa, 16.01.2027 um 15:00" in answer
+    assert "Ich erinnere dich am Sa, 16.01.2027 um 15:00" in answer
     assert SAVED in chat.say("01-15 09:01", "ja")
 
 
@@ -298,9 +298,9 @@ def test_18_a_receipt_from_the_second_of_the_newest_reminder_does_nothing(chat: 
     chat.go("01-15 09:00", "01-15 09:10")
     assert chat.say("01-15 09:11", word, sent="01-15 09:10") == BEFORE_ALARM_TEXT.format(text="„Kerzen“")
     assert chat.rows(RECEIPTS) == []
-    assert chat.say("01-15 09:12", "erledigt").startswith("Erledigt: „Kerzen“.")
-    assert chat.say("01-15 09:13", "erledigt") == "Ist „Laterne“ erledigt? ja oder nein"
-    assert chat.say("01-15 09:14", "ja").startswith("Erledigt: „Laterne“.")
+    assert chat.say("01-15 09:12", "erledigt").startswith("Danke, „Kerzen“ ist erledigt.")
+    assert chat.say("01-15 09:13", "erledigt") == "Ist „Laterne“ erledigt?"
+    assert chat.say("01-15 09:14", "ja").startswith("Danke, „Laterne“ ist erledigt.")
     assert chat.say("01-15 09:15", "erledigt") == NOTHING_OPEN_TEXT
 
 
@@ -315,7 +315,7 @@ def test_19_a_receipt_that_crosses_the_nudge_of_the_same_reminder_counts(chat: C
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00", "01-15 09:40")
     assert "Noch offen: Laterne" in chat.to(MIKA)[-1]
-    late = "Zu deiner Nachricht von 09:20:\nErledigt: „Laterne“."
+    late = "Zu deiner Nachricht von 09:20:\nDanke, „Laterne“ ist erledigt."
     assert chat.say("01-15 09:41", "erledigt", sent="01-15 09:20").startswith(late)
 
 
@@ -383,14 +383,14 @@ def test_the_real_start_a_reminder_from_the_sentence_to_the_receipt(home: Path, 
 
     first = chat("02-02 12:00", (STRANGER, SENTENCE, 1), (MIKA, SENTENCE, 1), (MIKA, "ja", 60))
     assert [to for to, _ in first] == [[MIKA]] * 3
-    assert first[0][1].startswith("Hallo!") and "Richtig? Antworte ja oder nein." in first[1][1]
+    assert first[0][1].startswith("Hallo!") and "Passt das so?" in first[1][1]
     assert SAVED in first[2][1]
     conn = sqlite3.connect(path)
     conn.execute("UPDATE app_meta SET value = '2027-02-03' WHERE key = 'daily-1'")  # the briefing of that day is out
     conn.commit()
     conn.close()
     second = chat("02-03 15:00", (MIKA, "erledigt", 60))
-    receipt = "Erledigt: „den Zahnarzt“.\nStimmt das nicht? Schreib: zurück"
+    receipt = "Danke, „den Zahnarzt“ ist erledigt.\nDoch nicht? Schreib: zurück"
     assert second == [([MIKA], "Erinnerung: den Zahnarzt"), ([MIKA], receipt)]
     conn = sqlite3.connect(path)
     assert conn.execute(RECEIPTS).fetchall() == [("den Zahnarzt", "done")]

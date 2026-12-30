@@ -154,7 +154,7 @@ _ASKS_OPENLY: Final = re.compile(  # "Wollt ihr", "am Wochenende", "wieder" and 
     r"^(?:(?:und|an|ab|auf|aus|bei|bis|fuer|in|mit|nach|seit|um|von|zu) )?"
     r"w(?:er|en|em|ann|as|arum|elche\w*|ie|ieviele?|o|ohin|omit|ofuer|oher)\b| oder "
 )
-ASK_ALL_OF_IT: Final = "Meinst du damit den ganzen Plan? Dann schreib: passt"
+ASK_ALL_OF_IT: Final = "Meinst du den ganzen Plan? Dann schreib: passt"
 
 
 def _yes_to_a_part(
@@ -254,7 +254,7 @@ def all_yes(
         changed = memory.entry(conn, member_id, last)
         if changed is not None and memory.is_open(changed, now):
             again = chat_plans._show_proposal(conn, member_id, last, now)
-            return AllYes(f"Der Vorschlag wurde inzwischen geändert. Eingeplant ist noch nichts.\n{again}")
+            return AllYes(f"Der Vorschlag hat sich inzwischen geändert, eingeplant ist noch nichts.\n{again}")
     if not plans:
         return None
     questions = shown.questions if shown is not None and last in plans else {}
@@ -268,7 +268,7 @@ def all_yes(
             return AllYes(_choose(plans, lambda number: _cmd("ja", number)))
         [last] = plans
     if not _was_said_last(conn, member_id, last, now, knew):
-        left = "\nDeine Antworten habe ich noch nicht notiert." if parts else ""
+        left = "\nDeine Antworten sind noch nicht notiert." if parts else ""
         return AllYes(f"Meinst du Vorschlag {last} {quote(plans[last].title)}? Dann schreib: {_cmd('ja', last)}{left}")
     if part is not None and not part[1]:
         return AllYes(ASK_ALL_OF_IT)
@@ -278,8 +278,8 @@ def all_yes(
     if chat_plans._OBJECTS.search(thinking._fold(free)):
         way = _cmd("streiche", text=chat_plans.GAP)
         return AllYes(
-            f"Noch nicht eingeplant. Was nicht hinein soll, nimmst du heraus mit: {way} und der Nummer des Schritts. "
-            f"Alles einplanen: {_cmd('ja', last)}"
+            f"Noch nicht eingeplant. Was nicht hinein soll, nimmst du heraus mit: {way} und der Nummer "
+            f"des Schritts. Alles einplanen: {_cmd('ja', last)}"
         )
     beside, at_once = [], False
     if parts and not {*chat_plans._words(rest)} <= chat_plans._NOTHING | chat_plans._POLITE:
@@ -415,7 +415,7 @@ def _two_things(conn: sqlite3.Connection, member_id: int, plan: Plan, text: str)
         is_used_up = chat_plans._IS_USED_UP.search(thinking._fold(line)) is not None
         if is_used_up or _is_for_others(conn, member_id, line.strip()):
             return (
-                f"Das sind zwei Sachen in einer Nachricht, gespeichert habe ich noch nichts. Schick mir bitte "
+                "Das sind zwei Sachen in einer Nachricht, notiert ist noch nichts. Schick mir bitte "
                 f"{quote(chat_plans._short(line.strip()))} und die Antworten zu {quote(plan.title)} getrennt."
             )
     return None
@@ -466,7 +466,7 @@ def answers(
     if (by_letter := _by_number(text, talk.letters)) is not None and not confirm.waiting(conn, member_id):
         state_.belongs = chat_plans.Belongs(now, number, by_letter)
         count = len(by_letter.splitlines())
-        return f"Meinst du mit 1 bis {count} die Fragen a) bis {talk.letters[count - 1]})? Antworte ja oder nein."
+        return f"Meinst du mit 1 bis {count} die Fragen a) bis {talk.letters[count - 1]})?"
     steps = {step.id for step in entry.content.steps if step.id is not None}
     without_family = _family_in(text, chat_plans._today(now))[1].strip() or text
     parts = chat_plans.split_answer(without_family, talk.letters, steps) or ()
@@ -513,16 +513,16 @@ def _ask_belongs(
     is_plan = is_plan or chat_plans._is_long(text)
     chat_plans._state(member_id).belongs = chat_plans.Belongs(now, number, text, is_plan)
     entry = memory.entry(conn, member_id, number)
-    read = "Dann lest ihr es beide. " if entry is not None and not entry.private else ""
-    lines = [f"Gehört das zu {quote(plan.title)}? {read}Antworte ja oder nein."]
+    read = " Dann lest ihr es beide." if entry is not None and not entry.private else ""
+    lines = [f"Gehört das zu {quote(plan.title)}?{read}"]
     if is_plan:
-        lines.append(f"Soll daraus ein eigener Plan werden, schreib: {_cmd('plane das')}")
+        lines.append(f"Ein eigener Plan daraus? Schreib: {_cmd('plane das')}")
     return "\n".join(lines)
 
 
 def _ask_which(member_id: int, plans: dict[int, Plan], now: int) -> str:
     asked = _choose(plans, lambda number: _cmd("antwort", number, text=chat_plans.GAP))
-    return chat_plans._said(member_id, now, f"{asked}\nNotiert habe ich noch nichts.")
+    return chat_plans._said(member_id, now, f"{asked}\nNotiert ist noch nichts.")
 
 
 def _taken(
@@ -591,9 +591,9 @@ def _with_answers(
                 chat_plans._state(member_id).thought = now_at
             texts = keep.answers(conn, member_id).get(now_at, ())
             is_for_both = not taken.entry.private and bool(texts) and not any(one.is_own for one in texts)
-            read = "Das lest ihr beide." if is_for_both else ""
-            about = "" if is_short else f" für {quote(taken.plan.title)}"
-            understood = f"Verstanden{about}: {_some(taken.kept)}. {read}".strip()
+            read = "Das lest ihr beide." if is_for_both and chat_plans.BOTH_READ not in shown_now else ""
+            begins = "Alles klar" if is_short else f"Ist notiert für {quote(taken.plan.title)}"
+            understood = f"{begins}: {_some(taken.kept)}. {read}".strip()
             lines = [taken.left_out, understood, shown_now]
     elif is_open and len(taken.kept) >= MANY_AT_ONCE:
         lines = [said, chat_plans._show_proposal(conn, member_id, taken.entry.id, now)]
@@ -623,12 +623,14 @@ def not_understood(conn: sqlite3.Connection, member_id: int, typed: str, now: in
     if not plans:
         return None
     lines = [
-        f"Offen ist noch Vorschlag {number} {quote(plan.title)}. Einplanen: {_cmd('ja', number)}. "
-        f"Fragen beantworten: {_cmd('antwort', number, text=chat_plans.GAP)}"
+        (
+            f"Offen ist noch Vorschlag {number} {quote(plan.title)}. Einplanen: {_cmd('ja', number)}. "
+            f"Antworten: {_cmd('antwort', number, text=chat_plans.GAP)}"
+        )
         for number, plan in [*plans.items()][-2:]
     ]
     if chat_plans._is_long(typed):
-        lines.append(f"Soll daraus ein eigener Plan werden, schreib: {_cmd('plane das')}")
+        lines.append(f"Ein eigener Plan daraus? Schreib: {_cmd('plane das')}")
     return "\n".join(["Das habe ich nicht verstanden.", *lines])
 
 
@@ -695,7 +697,7 @@ def belongs(
     if not said.yes:
         if asked.is_plan:
             talk.letter = asked.text
-            return f"Gut, dann nicht. Soll daraus ein eigener Plan werden, schreib: {_cmd('plane das')}"
+            return f"Gut, dann nicht. Ein eigener Plan daraus? Schreib: {_cmd('plane das')}"
         return "\n".join(filter(None, ("Gut, dann nicht.", chat_over.offer(conn, member_id, asked.text, now, "asked"))))
     number = chat_plans._current(asked.plan)
     try:
@@ -729,7 +731,7 @@ def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: in
 _CHANGES: Final = re.compile(
     r"\b(?:streich|loesch|absag|sag\w* .*\bab\b|verschieb|verleg)"
 )  # something that moss should have
-THINK_ALONG_TEXT: Final = "Soll ich dafür mitdenken? Antworte ja oder nein."
+THINK_ALONG_TEXT: Final = "Soll ich da mitdenken?"
 
 
 def _was_lately(day: date, text: str, today: date) -> bool:
@@ -783,7 +785,7 @@ def only_for_me(conn: sqlite3.Connection, member_id: int, typed: str, now: int) 
         return None
     aside = chat_plans._put_aside(conn, member_id, entry, [], now)  # the plan itself is there for both already
     chat_plans.drop_waiting(conn, member_id)
-    return f"Gut, zu {name} denke ich nicht neu nach. {aside}".strip()
+    return f"Gut, bei {name} bleibt alles, wie es ist. {aside}".strip()
 
 
 def go_on_waiting(

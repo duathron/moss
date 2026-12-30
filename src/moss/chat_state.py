@@ -23,8 +23,8 @@ PROTOCOL_TEXTS: Final = {
     True: "Ja, dein Protokoll ist an. Ausschalten und löschen: Protokoll aus",
     False: "Nein, dein Protokoll ist aus. Einschalten: Protokoll an",
 }
-PAUSED_TEXT: Final = "Ja, bis {until:%H:%M} Uhr ist Pause. Beenden: Weiter"
-NOT_PAUSED_TEXT: Final = "Nein, gerade ist keine Pause. Zwei Stunden Ruhe: Pause"
+PAUSED_TEXT: Final = "Ja, bis {until:%H:%M} Uhr. Beenden: Weiter"
+NOT_PAUSED_TEXT: Final = "Nein. Zwei Stunden Ruhe: Pause"
 MORNING_TEXT: Final = "{day} um {at:%H:%M} Uhr, wenn etwas ansteht. Andere Uhrzeit: Briefing um 8"
 WEEK_TEXT: Final = "{day} um {at:%H:%M} Uhr kommt eure Woche."
 CLAUDE_TEXTS: Final = {

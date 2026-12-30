@@ -38,17 +38,19 @@ _SHORT_TITLE: Final = 40
 
 HOW_TEXT: Final = "Schreib alles in eine Nachricht, vorne diese zwei Wörter und Kommas dazwischen: Kopf leeren: …"
 TOO_MANY_TEXT: Final = (
-    f"Das ist mir zu viel auf einmal, höchstens {MOST_POINTS} Punkte. "
-    "Schick erst die eine Hälfte, antworte mit ja, dann die andere."
+    f"Das ist mir zu viel auf einmal, höchstens {MOST_POINTS} Punkte gehen. Schick erst die eine "
+    "Hälfte, sag ja, dann die andere."
 )
 TOO_LONG_TEXT: Final = "Ein Punkt ist zu lang, höchstens {most} Zeichen: {text}"
-SIGN_TEXT: Final = "Hier ist ein Zeichen, das ich nicht speichern kann: {text} Schreib diesen Punkt bitte ohne."
-NOTHING_DUE_TEXT: Final = "Bis morgen ist davon nichts fällig, soweit ich es weiß."
-NO_REMINDER_TEXT: Final = "Ein Gedanke erinnert dich nicht, das macht zum Beispiel: Erinnere mich morgen um 8 an …"
-KEEP_THEM_TEXT: Final = "Soll ich das Neue festhalten? Antworte ja oder nein."
+SIGN_TEXT: Final = "Ein Zeichen darin kann ich nicht speichern: {text} Schreib diesen Punkt bitte ohne."
+NOTHING_DUE_TEXT: Final = "Bis morgen ist davon nichts fällig, soweit ich weiß."
+NO_REMINDER_TEXT: Final = (
+    "An einen Gedanken erinnere ich dich nicht. Dafür schreib zum Beispiel: Erinnere mich morgen um 8 an …"
+)
+KEEP_THEM_TEXT: Final = "Soll ich das Neue festhalten?"
 WHICH_MONTH_TEXT: Final = "Bis zu welchem Monat? Schreib zum Beispiel: behalte {n} bis Oktober"
 WHICH_DAY_TEXT: Final = "An welchem Tag? Schreib: plane {n} am …"
-BECOMES_TEXT: Final = "Mit dem Ja wird aus dem Gedanken {n} dieses Vorhaben."
+BECOMES_TEXT: Final = "Nach dem Ja wird aus dem Gedanken {n} dieser Plan."
 NOT_ALL_TEXT: Final = "{n} bleibt als Gedanke stehen, weil nicht alles davon im Vorschlag steht."
 STAYS_TEXT: Final = "{n} bleibt als Gedanke bei euch beiden stehen."
 NO_MONTH_TEXT: Final = "{n} wartet auf {word}, nicht auf einen Monat. {nothing}"
@@ -618,4 +620,4 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
         plan = f". Planen: plane {first} am Freitag" if is_open else ""
         return f"{FOR_BOTH_TEXT.format(names=names, n=first)}{plan}"
     where = f"Nur du siehst {'das' if len(done.numbers) == 1 else 'sie'}. {SUNDAY_TEXT}"
-    return f"Festgehalten: {names}. {where} Teilen: gemeinsam {first}. Planen: plane {first} am Freitag."
+    return f"Ist notiert: {names}. {where} Teilen: gemeinsam {first}. Planen: plane {first} am Freitag."

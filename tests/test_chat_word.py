@@ -23,7 +23,7 @@ from moss.memory import Fact, Word
 
 PLAY = "Können wir am Samstag Halma bei Struppi spielen?"
 BOTH = "Können wir am Samstag Halma bei Struppi und Schnurbel spielen?"
-ASKED = "Eine Frage noch: „{}“ kenne ich nicht. Ist das ein normales Wort? Antworte ja. Ist es ein Name, antworte nein."
+ASKED = "Eine Frage noch: „{}“ kenne ich nicht. Ist das ein normales Wort? Bei einem Namen sag nein."
 WHO = cli_text.WHO_IS_IT_TEXT.format(sentence="Unser Tier heißt Struppi")
 NAMED = "Gut, „Struppi“ behandle ich als Namen."
 
@@ -144,7 +144,7 @@ def test_f27_no_question_about_a_letter_or_a_word_moss_knows(t: Talk, word: str)
 def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
     text = "Kannst du mich morgen um 15 Uhr an das Paket erinnern? Struppi holt es."
     offered = t.say(text, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"))
-    assert offered.startswith("Erinnerung am ") and offered.endswith("Richtig? Antworte ja oder nein.")
+    assert offered.startswith("Ich erinnere dich am ") and offered.endswith("Passt das so?")
     assert t.w.pending() and words(t) == []
     t.say("nein")
     asked = t.say("Erinnere mich bald an Struppi", UNCLEAR)
@@ -156,7 +156,7 @@ def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
 def test_f27_not_while_a_talk_of_v8_is_running(t: Talk) -> None:
     number = add(t.conn, plan(questions=("Wer kommt?",)))
     assert chat_plans.ANSWER_FREELY in t.say(f"zeig {number}")
-    assert f"Fragen beantworten: antwort {number}: …" in t.say(PLAY, UNCLEAR)
+    assert f"Antworten: antwort {number}: …" in t.say(PLAY, UNCLEAR)
     assert words(t) == []
     chat_plans.end_talk(M1)
     chat_plans._talk_about(M1, NOW + t.now)
@@ -319,14 +319,14 @@ def test_f27_a_private_name_of_the_other_parent_adds_no_question(tmp_path: Path,
 def test_f27_done_goes_to_the_reminder_and_not_to_the_word(t: Talk, text: str) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
     assert "kenne ich nicht" in t.say(PLAY, UNCLEAR, NO_MATCH)
-    assert t.say(text).startswith("Erledigt")
+    assert t.say(text).startswith("Danke, ")
     assert [status for *_, status in words(t)] == ["proposed"]
 
 
 def test_f27_ok_belongs_to_the_last_thing_moss_asked(t: Talk) -> None:
     reminder(t, 1, "Milch", due=NOW - 60, done=True)  # it rang a minute ago
     t.say(PLAY, UNCLEAR, NO_MATCH)
-    assert not t.say("ok").startswith("Erledigt")
+    assert not t.say("ok").startswith("Danke, ")
 
 
 def test_f31_the_marker_holds_no_word_and_an_error_logs_none(
@@ -392,7 +392,7 @@ def test_f30_one_yes_of_two_parents_wins(t: Talk) -> None:
 def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
     memory.set_marker(t.conn, f"weekly-{M2}", "2027-01-10")
     before = dump(t.conn)
-    assert t.say(text) == "Danke. Ich habe dir noch kein Wochenbriefing geschickt, darum merke ich mir nichts."
+    assert t.say(text) == "Danke. Einen Wochenbrief gab es noch nicht, darum merke ich mir nichts."
     assert dump(t.conn) == before
 
 
@@ -408,15 +408,15 @@ def test_f32_the_help_fits_on_one_screen() -> None:
 
 # every command the help names, in its order, and how the reply begins
 COMMANDS = {
-    "plane Sommerfest am 5. Juli": "Ich kann gerade nicht nachdenken. So kann ich es mir schon merken:",
+    "plane Sommerfest am 5. Juli": "Nachdenken kann ich gerade nicht. So merke ich es mir schon mal:",
     "zeig 14": "Unter 14 finde ich nichts.",
-    "antwort 14: 8 Kinder": "Unter 14 finde ich kein offenes Vorhaben.",
+    "antwort 14: 8 Kinder": "Unter 14 finde ich keinen offenen Plan.",
     "erledigt 37": "Unter 37 finde ich keinen offenen Schritt.",
     "verschiebe 37 auf Freitag": "Unter 37 finde ich keinen offenen Schritt.",
     "ich 37": "Unter 37 finde ich keinen offenen Schritt.",
     "37 wartet": "Unter 37 finde ich keinen offenen Schritt.",
-    "vorbereiten 14: Einladung": "Unter 14 finde ich kein offenes Vorhaben.",
-    "Erinnere mich morgen um 15 Uhr an das Paket": "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
+    "vorbereiten 14: Einladung": "Unter 14 finde ich keinen offenen Plan.",
+    "Erinnere mich morgen um 15 Uhr an das Paket": "Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
@@ -426,14 +426,14 @@ COMMANDS = {
     "Fragen": Q["self"],
     "Protokoll an": "Dein Protokoll ist an.",
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
-    "Beim nächsten Schwimmen: Badekappe einpacken": "Gemerkt, nur für dich: ",
-    "Land unter": "Für heute und morgen habe ich keinen Schritt und keinen Termin.",
+    "Beim nächsten Schwimmen: Badekappe einpacken": "Ist notiert, nur für dich: ",
+    "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
     "Wie lange reicht das Futter?": "Zu „Futter“ steht bei mir nichts.",
     "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage:",
-    "Pause": "Pause bis 11:00 Uhr.",
-    "Weiter": "Pause beendet.",
+    "Pause": "Gut, bis 11:00 Uhr ist Ruhe",
+    "Weiter": "Da bin ich wieder.",
     "Einspielen": "So habe ich euch verstanden.",
 }
 
@@ -446,7 +446,7 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
         rest = rest.partition(command)[2]
         reply = t.say(command, *([Failed("net")] if command.startswith("plane") else []))
         assert reply.startswith(begins), (command, reply)
-        if "ja oder nein" in reply:  # else the next command would only end this question
+        if "?" in reply:  # else the next command would only end this question
             t.say("nein")
     assert "ja oder nein" in rest
 

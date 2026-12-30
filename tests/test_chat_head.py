@@ -24,7 +24,7 @@ from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.memory import Fact
 
-ASKS = "Soll ich das Neue festhalten? Antworte ja oder nein."
+ASKS = "Soll ich das Neue festhalten?"
 ALL_NEW = "Das ist alles neu für mich:"
 
 
@@ -71,7 +71,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     reply = say(w, "Kopf-leeren: Turnbeutel,, 1,5 Liter Milch;\n- [ ] Geschenk für Ben.\n , turnbeutel")
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
-        "Festgehalten: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
+        "Ist notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
         "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken. "
         "Teilen: gemeinsam 1. Planen: plane 1 am Freitag."
     )
@@ -80,7 +80,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
 
 def test_1_1_one_point_alone_without_a_colon(w: World) -> None:
     assert say(w, "Bitte kopf leeren Turnbeutel") == f"{ALL_NEW} „Turnbeutel“.\n{ASKS}"
-    assert say(w, "ja").startswith("Festgehalten: 1 „Turnbeutel“. Nur du siehst das. ")
+    assert say(w, "ja").startswith("Ist notiert: 1 „Turnbeutel“. Nur du siehst das. ")
 
 
 def test_1_1_without_a_point_moss_says_how(w: World) -> None:
@@ -305,7 +305,7 @@ def test_1_12_with_everything_known_moss_asks_nothing_and_never_says_done(w: Wor
     [
         (
             ", ".join(f"P{n}" for n in range(21)),
-            "Das ist mir zu viel auf einmal, höchstens 20 Punkte. Schick erst die eine Hälfte, antworte mit ja, dann "
+            "Das ist mir zu viel auf einmal, höchstens 20 Punkte gehen. Schick erst die eine Hälfte, sag ja, dann "
             "die andere.",
         ),
         ("Brot, Lauf 🏃\u200d♀️", chat_head.SIGN_TEXT.format(text="„Lauf 🏃♀️“")),
@@ -331,7 +331,7 @@ def test_1_13_in_the_middle_of_the_first_questions(w: World) -> None:
     assert say(w, "Kopf leeren: Turnbeutel").endswith(ASKS)
     assert [e.id for e in memory.entries(w.conn, M1, "fact", "proposed")] == before
     # the last question of moss was the one for the yes, so this is no answer to the one for a name
-    assert "das bist du" not in say(w, "Paula")
+    assert "Du heißt" not in say(w, "Paula")
     assert [e.id for e in memory.entries(w.conn, M1, "fact", "proposed")] == before and texts(w) == []
 
 
@@ -350,9 +350,9 @@ def test_the_commands_for_a_thought(w: World) -> None:
     assert say(w, f"gemeinsam {n} 99") == say(w, "gemeinsam 98 99").replace("98", str(n))  # not only a part of it
     say(w, "Fragen")
     say(w, f"streiche {n}")
-    assert "das bist du" not in say(w, "Paula")  # the last question was the one about the thought
-    assert say(w, f"streiche {n}").endswith("Antworte ja oder nein.") and texts(w) == ["Turnbeutel"]
-    assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
+    assert "Du heißt" not in say(w, "Paula")  # the last question was the one about the thought
+    assert say(w, f"streiche {n}").endswith("\nJa oder nein?") and texts(w) == ["Turnbeutel"]
+    assert say(w, "ja") == "Ist vergessen: „Turnbeutel“." and texts(w) == []
 
 
 def test_a_number_that_only_counts_something_is_no_thought(w: World) -> None:
@@ -546,10 +546,10 @@ def test_a_yes_does_not_forget_what_the_other_parent_has_kept_meanwhile(w: World
     say(w, f"Vergiss {n}")
     say(w, f"behalte {n}" if far else f"behalte {n} bis Mai", member=M2)
     reply = say(w, "ja")
-    assert reply.startswith("Nichts vergessen.\nNicht angefasst") and str(n) in reply
+    assert reply.startswith("Nichts vergessen.\nDas hat sich inzwischen geändert") and str(n) in reply
     assert texts(w) == texts(w, M2) == ["Turnbeutel"]
     say(w, f"Vergiss {n}")
-    assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
+    assert say(w, "ja") == "Ist vergessen: „Turnbeutel“." and texts(w) == []
 
 
 def test_1_11_health_is_noted_and_never_leaves(conn: sqlite3.Connection, claude: Fake) -> None:

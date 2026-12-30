@@ -46,13 +46,13 @@ def claim(
     title = quote(plan.title)
     if found["off"]:
         memory.set_marker(conn, f"quiet-{member_id}-{entry.id}", "1")
-        return f"Gut, nach {title} frage ich dich nicht mehr. Wieder an: Fragen zu {entry.id}"
+        return f"Gut, nach {title} frage ich dich nicht mehr. Doch wieder: Fragen zu {entry.id}"
     first = memory.entry(conn, member_id, _original(conn, entry.id))
     if first is not None and first.id != entry.id and first.id in memory.marks(conn, member_id, "quiet"):
         memory.clear_marker(conn, f"quiet-{member_id}-{first.id}")
         title = f"{entry.id} {title} und {first.id} {quote(memory.label(first.content))}"
     memory.clear_marker(conn, f"quiet-{member_id}-{entry.id}")
-    return f"Gut, offene Fragen zu {title} nenne ich dir wieder am Sonntag."
+    return f"Gut, die Fragen zu {title} nenne ich dir wieder am Sonntag."
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Part | None:
@@ -79,9 +79,13 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
         return None
     total = sum(count for _, count in found)
     first = found[0][0]
-    about = quote(memory.label(first.content)) if len(found) == 1 else f"{len(found)} Vorhaben"
     shown = ", ".join(f"zeig {entry.id}" for entry, _ in found[:MOST_PLANS])
-    text = f"{total} offene {'Frage' if total == 1 else 'Fragen'} zu {about}, ansehen: {shown}"
+    asked = f"{total} {'Frage' if total == 1 else 'Fragen'}"
+    if len(found) == 1:
+        assert isinstance(first.content, Plan)  # noqa: S101 - `plans` holds nothing else
+        text = f"Zu {chat_plans.in_a_list(memory.label(first.content), first.content)} habe ich noch {asked}: {shown}"
+    else:
+        text = f"Ich habe noch {asked} zu {len(found)} Plänen: {shown}"
     if len(found) > MOST_PLANS:
-        text += ". Alle Vorhaben zeigt: zeig"
+        text += ". Alle Pläne zeigt: zeig"
     return Part(None, (Line(text, first.id),))

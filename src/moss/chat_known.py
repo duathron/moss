@@ -36,14 +36,14 @@ type Hit = Entry | OwnReminder | Kept
 RULE_TEXT: Final = "Eure Regel: {text}."
 CHANGE_RULE_TEXT: Final = "Ändern: Vergiss {number}, dann Regel: … mit dem neuen Satz."
 HISTORY_TEXT: Final = (
-    "Verlauf: Ich weiß, wann Schritte erledigt, gestrichen oder verschoben wurden, dazu alte Zählungen und Fußmaße. "
-    "Wer es war, merke ich mir nicht. Vergiss … löscht ihn mit."
+    "Verlauf: Ich weiß, wann Schritte erledigt, gestrichen oder verschoben wurden, dazu alte "
+    "Zählungen und Fußmaße. Wer es war, merke ich mir nicht. Vergiss … löscht ihn mit."
 )
 # Always the same, whatever the journey has changed: the other parent may ask as well, and a step can be private.
 SEEN_DAYS: Final = 366  # so far back and ahead a title counts as read by both
 ABSENCE_GOES_TEXT: Final = "Notiz und Angebote gehen mit. Verschobene Tage bleiben, wie sie sind."
-GONE_TEXT: Final = "Vergessen: {name}."
-ANSWERS_TEXT: Final = "Antworten: Zu {n} Vorhaben habe ich {whose} Antworten aufgehoben. Ansehen: zeig {number}."
+GONE_TEXT: Final = "Ist vergessen: {name}."
+ANSWERS_TEXT: Final = "Zu {plans} habe ich {whose} Antworten aufgehoben. Ansehen: zeig {number}."
 WAITING_TEXT: Final = "Wartet auf andere: {n}."
 ANSWERS_STAY_TEXT: Final = "Antworten dazu bleiben bei {number}."
 OFFERS_END_TEXT: Final = "Nicht mehr angeboten: {numbers}."
@@ -545,7 +545,11 @@ def _beside_lines(conn: sqlite3.Connection, member_id: int, now: int) -> list[st
     today, lines = datetime.fromtimestamp(now, TZ).date(), []
     if shown:
         whose = "deine" if all(e.private or _are_own(answers[e.id]) for e in shown) else "eure"
-        lines.append(ANSWERS_TEXT.format(n=len(shown), whose=whose, number=shown[0].id))
+        lines.append(
+            ANSWERS_TEXT.format(
+                plans="1 Plan" if len(shown) == 1 else f"{len(shown)} Plänen", whose=whose, number=shown[0].id
+            )
+        )
     if waits := sum(one.until >= today for one in keep.waits(conn, member_id).values()):
         lines.append(WAITING_TEXT.format(n="1 Schritt" if waits == 1 else f"{waits} Schritte"))
     return lines

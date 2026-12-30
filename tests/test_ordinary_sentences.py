@@ -44,7 +44,7 @@ def people(t: Talk) -> dict[str, tuple[str, str | None]]:
     ],
 )
 def test_somebody_joins_after_a_yes(t: Talk, text: str, name: str, stored: tuple[str, str | None]) -> None:
-    assert "Richtig?" in t.say(text) and name not in people(t)
+    assert "Passt das so?" in t.say(text) and name not in people(t)
     t.say("ja")
     assert people(t)[name] == stored
 
@@ -59,7 +59,7 @@ def test_who_that_is_is_asked_once(t: Talk) -> None:
 
 def test_several_are_confirmed_one_after_the_other(t: Talk) -> None:
     t.say("Füge Ben und Lea als Kinder hinzu")
-    assert "„Lea“" in t.say("ja") and "Lea" not in people(t)
+    assert "Lea ist euer Kind." in t.say("ja") and "Lea" not in people(t)
     t.say("ja")
     assert {"Ben", "Lea"} <= {*people(t)}
 
@@ -125,10 +125,10 @@ def test_the_protocol_of_this_parent_only(t: Talk) -> None:
 
 
 def test_the_pause_and_the_next_briefing(t: Talk) -> None:
-    assert "keine Pause" in t.say("Bist du auf Pause?")
+    assert "Nein." in t.say("Bist du auf Pause?")
     t.say("Pause")
-    assert "Uhr ist Pause. Beenden: Weiter" in t.say("Wie lange ist noch Pause?")
-    assert "keine Pause" in t.say("Ist gerade Pause?", member=M2)
+    assert "Uhr. Beenden: Weiter" in t.say("Wie lange ist noch Pause?")
+    assert "Nein." in t.say("Ist gerade Pause?", member=M2)
     t.say("Weiter")
     t.say("Briefing um 8")
     assert t.say("Wann kommt das nächste Briefing?").startswith("Morgen um 08:00 Uhr")

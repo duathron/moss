@@ -23,8 +23,8 @@ from moss.scheduler import TZ
 
 type Make = Callable[..., Family]
 PARTY = "„Kindergeburtstag bei Emil“: morgen, Sa 16.01., 15:00 Uhr"
-PRESENT = "5 „Geschenk besorgen“ („Kindergeburtstag bei Emil“), bis Sa 16.01., offen, niemand hat es übernommen"
-CARD = "6 „Karte schreiben“ („Kindergeburtstag bei Emil“), offen seit Do 14.01., für „Jonas“"
+PRESENT = "5 „Geschenk besorgen“ („Kindergeburtstag bei Emil“), bis Sa 16.01., offen, noch frei"
+CARD = "6 „Karte schreiben“ („Kindergeburtstag bei Emil“), offen seit Do 14.01., für Jonas"
 CAKE = "7 „Kuchen backen“ („Kindergeburtstag bei Emil“), offen seit Do 14.01., für dich"
 FORM = "9 „Zettel abgeben“ („Elternabend Kita“), bis Mi 20.01., offen, für dich"
 
@@ -82,7 +82,7 @@ def hide(family: Family) -> None:
 
 
 def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) -> None:
-    nothing_ready = "„Geburtstag von Lina“: So 21.03., 15:00 Uhr\nVorbereitet ist dafür bei mir noch nichts."
+    nothing_ready = "„Geburtstag von Lina“: So 21.03., 15:00 Uhr\nVorbereitet ist dafür noch nichts."
     table = {
         "haben wir schon was für emil am samstag?": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
         "ist für emil schon was geplant": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
@@ -109,7 +109,7 @@ def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) ->
     family = make()
     hide(family)  # null control: Jonas himself reads what he has hidden
     assert "Brunch mit Paul" in family.say("haben wir schon was für paul?", me=M2)
-    told, sentence = make(), "4 Ich merke mir: „Geschenk für Lina liegt im Schrank“. Das hilft mir beim Planen."
+    told, sentence = make(), "4 „Geschenk für Lina liegt im Schrank“, daran denke ich beim Planen."
     told.say("Merk dir: Geschenk für Lina liegt im Schrank")
     told.say("ja")
     offered = make()
@@ -118,7 +118,7 @@ def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) ->
     alone = make()
     add(alone.conn, idea, by=M2, private=True)  # of a private one the other parent reads nothing, not even that
     for text, nothing in (
-        ("haben wir schon was für lina", "Vorbereitet ist dafür bei mir noch nichts."),
+        ("haben wir schon was für lina", "Vorbereitet ist dafür noch nichts."),
         ("ist das geschenk für lina da?", "Zu „geschenk“ steht dabei bei mir nichts."),
     ):
         assert told.say(text).partition(" ")[2] != sentence and told.say(text).endswith(sentence.partition(" ")[2])
@@ -133,10 +133,10 @@ def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) ->
 
 
 def test_50_four_questions_are_answered_without_claude(make: Make) -> None:
-    first = f"Das drängt jetzt am meisten:\n„Papiertonne“: heute, Fr 15.01.\n{CAKE}\n{PARTY}"
+    first = f"Das ist jetzt am dringendsten:\n„Papiertonne“: heute, Fr 15.01.\n{CAKE}\n{PARTY}"
     today = f"Fr 15.01.: „Papiertonne“\n{MORE}"
     missed = f"Seit gestern noch offen:\n{CAKE}\nErinnerung „Paket“: Do 14.01., 18:00 Uhr\n{today}"
-    free = f"Das hat noch niemand übernommen:\n{PRESENT.removesuffix(', niemand hat es übernommen')}\nÜbernehmen: ich 5"
+    free = f"Das ist noch frei:\n{PRESENT.removesuffix(', noch frei')}\nÜbernehmen: ich 5"
     shared = (
         "Wer was gemacht hat, zähle ich nicht. Ab jetzt ist es so verteilt:\n"
         "Du: 7 „Kuchen backen“, 9 „Zettel abgeben“\nJonas: 6 „Karte schreiben“\nNoch niemand: 5 „Geschenk besorgen“\n"
@@ -203,7 +203,7 @@ def test_w9_8_what_is_due_today_comes_first(make: Make) -> None:
         for text in ("was ist am wichtigsten", "was muss ich heute zuerst machen"):
             assert ask(text, *steps)[1:] == [*first, *coming][:3]
     many = ask("was ist am wichtigsten", idea, old, mine, due("Hut", 15, "me"), due("Bart", 15, "both"))
-    assert len(many) == 5 and many[-1].startswith("weitere Sachen sind heute dran oder überfällig, alles zeigt: Was ")
+    assert len(many) == 5 and many[-1].startswith("Heute sind noch ")
     assert "Schminke" in "".join(ask("Was ist heute?", idea, old, mine, due("Hut", 15), due("Bart", 15)))
 
 
@@ -217,13 +217,13 @@ def test_w9_8_nothing_is_left_only_if_it_is_true(make: Make) -> None:
         one = step("Karte", due_on=date(2027, 1, 14), owner="member" if owner else "open", member_id=owner)
         active(family.conn, plan("Party", target_on=date(2027, 1, 20), steps=(one,)))
         assert ("Karte" in family.say("was hab ich verpasst")) == alone
-        assert ("Von gestern ist für dich nichts offen geblieben." in family.say("was hab ich verpasst")) != alone
+        assert ("Von gestern ist bei dir nichts liegen geblieben." in family.say("was hab ich verpasst")) != alone
         assert ("Karte" in family.say("was haben wir verpasst")) == both
     family = make(has_plans=False)
     content = plan("Ring", target_on=date(2027, 1, 20), steps=(step("Ring holen", due_on=date(2027, 1, 14)),))
     active(family.conn, content, by=M2, private=True)
-    for text, whom in (("was hab ich verpasst", "dich"), ("was haben wir verpasst", "euch beide")):
-        assert family.say(text).startswith(f"Von gestern ist für {whom} nichts offen geblieben.")
+    for text, whom in (("was hab ich verpasst", "dir"), ("was haben wir verpasst", "euch beiden")):
+        assert family.say(text).startswith(f"Von gestern ist bei {whom} nichts liegen geblieben.")
 
 
 def test_49_a_kind_word_gets_a_kind_word(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,9 +243,11 @@ def test_49_a_kind_word_gets_a_kind_word(make: Make, monkeypatch: pytest.MonkeyP
     assert "Schreib nur den Namen" in new.say("was kannst du")  # null control: this one is read as an answer
     for text in ("danke", "schönen tag noch", "gute nacht"):  # no school is called so, and the question stays
         assert new.say(text).endswith(f" {cli_text.STILL_ASKED_TEXT}")
-    assert "Eure Einrichtung: „Kita Sonnenschein“" in new.say("Kita Sonnenschein")
-    assert new.say("danke").startswith(f"{chat_kind.THANKS_TEXT}\nAntworte bitte mit ja oder nein: Eure Einrichtung")
-    assert "Gemerkt: „Kita Sonnenschein“" in new.say("ja")
+    assert "„Kita Sonnenschein“ ist eure Kita oder Schule" in new.say("Kita Sonnenschein")
+    assert new.say("danke").startswith(
+        f"{chat_kind.THANKS_TEXT}\nKurz ja oder nein: „Kita Sonnenschein“ ist eure Kita oder Schule"
+    )
+    assert "Ist notiert: „Kita Sonnenschein“" in new.say("ja")
     monkeypatch.setattr(chat_family, "BASE", ())
     for text, answer in table.items():
         family = make()
@@ -292,8 +294,8 @@ def test_w9_8_a_running_plan_keeps_no_kind_word_and_no_question_as_an_answer(
         number = add(family.conn, content)
         family.say(f"zeig {number}")
         assert chat_plans.in_talk(M1, int(family.at.timestamp()))
-        assert ("Notiert" in family.say(text)) == (text == "8 Kinder")  # null control: an answer is one
-        assert family.say("Zu Hause").startswith("Notiert für „Laternenfest“")  # and the talk goes on
+        assert ("Ist notiert" in family.say(text)) == (text == "8 Kinder")  # null control: an answer is one
+        assert family.say("Zu Hause").startswith("Ist notiert für „Laternenfest“")  # and the talk goes on
 
 
 def test_51_a_name_both_can_read_is_not_asked_about(make: Make) -> None:
@@ -331,7 +333,7 @@ def test_w9_8_what_has_something_else_in_it_goes_on(make: Make) -> None:
     for text in ("danke, und denk an den turnbeutel morgen um 7", "hi, denk an den turnbeutel morgen um 7"):
         assert "turnbeutel" in make().say(text, bag) and "Sa, 16.01.2027 um 07:00" in make().say(text, bag)
     said = make().say("kuchen ist fertig. was ist am wichtigsten")
-    assert said.startswith("Ist 7 „Kuchen backen“ erledigt? ja oder nein")
+    assert said.startswith("Ist 7 „Kuchen backen“ erledigt?")
     for text in (
         "danke hab ich gemacht",
         "das hilft mir nicht",

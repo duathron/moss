@@ -18,7 +18,7 @@ from typing import Final
 from moss import brain, briefing, chat_facts, chat_known, chat_moved, chat_plans, confirm, keep, matching, memory
 from moss.briefing import Appointment
 from moss.chat_plans import NOTHING_CHANGED, Day, day_words, key
-from moss.cli_text import BACK_HINT, YES_NO_TEXT, quote
+from moss.cli_text import BACK_HINT, quote
 from moss.keep import SaidDate
 from moss.memory import Fact, Option, Plan, Step
 from moss.scheduler import TZ
@@ -287,7 +287,7 @@ def _which(things: Sequence[_Thing], name: str, now: int, end: str) -> str:
     else:
         ask = "Welcher Tag?"
     first = min(one.day for one in things[0].dates)
-    return f"{ask} {NOTHING_CHANGED} Schreib zum Beispiel: {name} am {chat_plans._typed_day(first, now)} {end}"
+    return f"{ask} {NOTHING_CHANGED} Zum Beispiel: {name} am {chat_plans._typed_day(first, now)} {end}"
 
 
 def _one_of(things: Sequence[_Thing], days: Days, name: str, now: int, end: str) -> Appointment | str:
@@ -333,7 +333,7 @@ def _plan_off(conn: sqlite3.Connection, member_id: int, things: Sequence[_Thing]
         return None
     number, content = plan
     steps = _steps_too(conn, member_id, number, now)
-    return f"{quote(content.title)} steht nicht im Kalender, ich habe es als Vorhaben {number}. " + (
+    return f"{quote(content.title)} steht nicht im Kalender, bei mir ist es Plan {number}. " + (
         steps or f"Ganz löschen: Vergiss {number}"
     )
 
@@ -352,7 +352,7 @@ def _steps_too(conn: sqlite3.Connection, member_id: int, number: int, now: int) 
         raise RuntimeError("nothing to ask about")
     chat_plans.end_talk(member_id)  # the last question of moss is the one that counts
     if len(steps) == 1:
-        return f"Fällt der Schritt {quote(steps[0].text)} auch weg? {YES_NO_TEXT}"
+        return f"Fällt der Schritt {quote(steps[0].text)} auch weg?"
     return "\n".join(
         [
             "Welche Schritte fallen weg?",
@@ -400,12 +400,12 @@ def _moved(
     half = None if new is None else _HALF.search(new)
     if len(days) > 1:
         typed = " oder ".join(f"{name} ist jetzt am {chat_plans._typed_day(day, now)}" for day in days[:2])
-        return f"Welcher Tag genau? {NOTHING_CHANGED} Schreib zum Beispiel: {typed}"
+        return f"Welcher Tag genau? {NOTHING_CHANGED} Zum Beispiel: {typed}"
     if not things[0].dates:
         plan = _plan_for(conn, member_id, things[0].title, None, today) if len(things) == 1 and days else None
         if plan is None or (old and plan[1].target_on not in old):
             return None
-        said = f"{quote(plan[1].title)} steht nicht im Kalender, ich habe es als Vorhaben {plan[0]}. {NOTHING_CHANGED}"
+        said = f"{quote(plan[1].title)} steht nicht im Kalender, bei mir ist es Plan {plan[0]}. {NOTHING_CHANGED}"
         return f"{said} {_take_along(plan[0], days[0], now)}"
     on_new_day = [one for thing in things for one in _on_these(thing, days)] if days and not old else []
     if len(on_new_day) == 1 and (at is not None or len({one.day for one in things[0].dates}) == 1):
@@ -425,8 +425,8 @@ def _moved(
             begins = f"{name} am {chat_plans._typed_day(found.day, now)} ist jetzt"
             begins += "" if day == found.day else f" am {chat_plans._typed_day(day, now)}"
             return (
-                f"Um {early:%H:%M} oder um {late:%H:%M} Uhr? {NOTHING_CHANGED} "
-                f"Schreib zum Beispiel: {begins} um {late:%H:%M} Uhr"
+                f"Um {early:%H:%M} oder um {late:%H:%M} Uhr? {NOTHING_CHANGED} Zum Beispiel: {begins} um "
+                f"{late:%H:%M} Uhr"
             )
     if day == found.day and at in (None, found.at):
         said_before = [one for one in keep.said_dates(conn, member_id) if _is_about(one, found)]
@@ -503,7 +503,7 @@ def _on(
 
 
 def _take_along(number: int, day: date, now: int) -> str:
-    return f"Das Vorhaben mit den offenen Schritten mitnehmen: nimm {number} mit auf {chat_plans._typed_day(day, now)}"
+    return f"Den Plan mit den offenen Schritten mitnehmen: nimm {number} mit auf {chat_plans._typed_day(day, now)}"
 
 
 def _who_is_away(conn: sqlite3.Connection, member_id: int, day: date, today: date) -> list[str]:

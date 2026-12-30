@@ -38,7 +38,7 @@ from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Erinnerung am {WHEN}: „den Kuchen“\nRichtig? Antworte ja oder nein."
+ASK = f"Ich erinnere dich am {WHEN}: „den Kuchen“\nPasst das so?"
 QUESTION = "Kannst du mich morgen um 15 Uhr an den Kuchen erinnern?"  # the code finds no trigger here
 READ_OFFER = Reading("erinnerung", "morgen um 15 Uhr", "den Kuchen")
 READ_UNCLEAR = Reading("unklar", None, None)
@@ -181,7 +181,7 @@ def test_e2b_with_an_offer_of_the_same_member_no_read_but_another_member_without
     say(w, SENTENCE, None)
     assert say(w, "ja", eng, delay=1, member=M2) == UNKNOWN_TEXT  # M2 has no offer: the model is asked
     assert script.reads == 1
-    assert say(w, "ja", eng, delay=2).startswith("Gespeichert: ")  # M1's offer: no read
+    assert say(w, "ja", eng, delay=2).startswith("Gut, ich erinnere dich am ")  # M1's offer: no read
     assert script.reads == 1
 
 
@@ -226,7 +226,7 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
     script = ScriptedClaude()
     eng = engine_for(script)
     assert say(w, QUESTION, eng) == cli_text.DAMAGED_TEXT
-    assert say(w, SENTENCE, eng, delay=1).startswith("Erinnerung am ")
+    assert say(w, SENTENCE, eng, delay=1).startswith("Ich erinnere dich am ")
     assert script.reads == 0 and eng.health.counts["family"] == 1 and eng.health.fails == 0
 
 
@@ -256,7 +256,7 @@ def test_d6_another_intent_changes_nothing(w: World, is_open: bool) -> None:
     ):
         when = "morgen um 15 Uhr" if intent == "verschieben" else None
         reply = say(w, QUESTION, engine_for(ScriptedClaude(Reading(intent, when, "den Kuchen"))))
-        numbered = f"Das kann ich nicht zuordnen. Schreib die Nummer dazu, zum Beispiel: {example}"
+        numbered = f"Ich weiß nicht, was du meinst. Schreib die Nummer dazu, zum Beispiel: {example}"
         assert reply == (numbered if is_open else chat_plans.NOTHING_TEXT)
         assert w.pending() == [] and w.reminders() == before
 
@@ -276,7 +276,7 @@ def test_e4_the_offer_is_worked_out_against_the_time_after_the_model(w: World) -
     world = make_engine(script, wall_start=NOW_DT)
     script.wall = world.wall
     reply = say(w, sentence, world.engine)
-    assert reply.startswith("Erinnerung am Fr, 15.01.2027 um 09:02 Uhr")
+    assert reply.startswith("Ich erinnere dich am Fr, 15.01.2027 um 09:02 Uhr")
     (row,) = w.pending()
     assert row[3] == NOW  # created_at: the time of the message, as its reply has it
     assert row[2] == NOW + 120  # one minute after the fresh time, cut to the minute
@@ -401,13 +401,13 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
         script = ScriptedClaude(READ_OFFER, laundry, READ_OFFER, READ_OFFER)
         eng = engine_for(script)
         assert say(world, QUESTION, eng) == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{ASK}"
-        assert say(world, "nein", eng, delay=1) == "Verworfen. Es wurde nichts gespeichert."
-        assert say(world, "Pause", eng, delay=2).startswith("Pause bis ")
+        assert say(world, "nein", eng, delay=1) == "Gut, dann nicht. Gespeichert ist nichts."
+        assert say(world, "Pause", eng, delay=2).startswith("Gut, bis ")
         assert say(world, "Kannst du mich in 1 Minute an die Wäsche erinnern?", eng, delay=3).startswith(
-            "Erinnerung am"
+            "Ich erinnere dich am"
         )
         saved = say(world, "ja", eng, delay=4)
-        assert saved.startswith("Gespeichert: ")
+        assert saved.startswith("Gut, ich erinnere dich am ")
         assert "Du hast Pause bis" in saved
         assert say(world, QUESTION, eng, delay=5) == ASK
         assert say(world, QUESTION, eng, delay=6) == DROPPED_PREFIX + ASK
@@ -421,7 +421,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
 
 def test_e13_the_pause_hint_is_pinned() -> None:
     text = cli_text.PAUSE_HINT_TEXT
-    assert text == "Wenn du eine Pause möchtest, schreibe nur: Pause"
+    assert text == "Für eine Pause schreib nur: Pause"
     assert "KI" not in text
     assert "\t" not in text
 
@@ -453,7 +453,7 @@ def test_e15_a_grounded_yes_in_the_message_is_only_an_offer(w: World) -> None:
     )
     eng = engine_for(script)
     reply = say(w, sentence, eng)
-    assert reply == f"Erinnerung am {WHEN}: „ja“\nRichtig? Antworte ja oder nein."
+    assert reply == f"Ich erinnere dich am {WHEN}: „ja“\nPasst das so?"
     assert [p[1] for p in w.pending()] == ["ja"]
     assert w.reminders() == []
     assert say(w, "ja", eng, delay=1, member=M2) == UNKNOWN_TEXT  # another member's ja saves nothing
@@ -464,7 +464,7 @@ def test_e15_a_grounded_yes_in_the_message_is_only_an_offer(w: World) -> None:
     assert w.reminders() == []
     assert say(w, QUESTION, eng, delay=4) == ASK
     assert w.reminders() == []
-    assert say(w, "ja", eng, delay=5).startswith("Gespeichert: ")
+    assert say(w, "ja", eng, delay=5).startswith("Gut, ich erinnere dich am ")
     assert w.reminders() == [(M1, "den Kuchen", int(datetime(2027, 1, 16, 15, 0, tzinfo=TZ).timestamp()))]
 
 
@@ -477,7 +477,7 @@ def test_c7_braces_percent_and_quotes_render_once(w: World) -> None:
 
     eng = engine_for(ScriptedClaude(copied))
     reply = say(w, message, eng)
-    assert reply == f"Erinnerung am {WHEN}: „{text}“\nRichtig? Antworte ja oder nein."
+    assert reply == f"Ich erinnere dich am {WHEN}: „{text}“\nPasst das so?"
     assert reply.count(text) == 1
 
 
@@ -486,7 +486,7 @@ def test_c7_the_code_path_renders_the_same_text_once(w: World) -> None:
     reply = say(
         w, f"Erinnere mich morgen um 15 Uhr an {text}", engine_for(ScriptedClaude(Reading("unklar", None, None)))
     )
-    assert reply == f"Erinnerung am {WHEN}: „{text}“\nRichtig? Antworte ja oder nein."
+    assert reply == f"Ich erinnere dich am {WHEN}: „{text}“\nPasst das so?"
 
 
 # ---- E5 and E9 in process ----

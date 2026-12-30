@@ -18,10 +18,10 @@ from moss.channels.cli import CLI_LOCAL
 from moss.claude import Failed
 
 NOTHING = (
-    "Für heute und morgen habe ich keinen Schritt und keinen Termin. Erinnerungen kommen wie immer. "
+    "Heute und morgen steht bei mir kein Schritt und kein Termin. Erinnerungen kommen wie immer. "
     "Termine, die ich nicht kenne, sehe ich nicht."
 )
-ASKS = "Soll ich diesen Schritt verschieben? Antworte ja oder nein."
+ASKS = "Soll ich diesen Schritt verschieben?"
 
 
 @pytest.fixture
@@ -79,14 +79,14 @@ def test_2_1_deadline_appointment_and_proposal_stand_apart(w: World) -> None:
     one(w, "Übermorgen erst", "01-17", **MINE)
     calendar(w, ("01-15", None, "15:30", "Turnen"), ("01-15", None, "08:00", "Frühstück"), ("01-17", None, None, "Zoo"))
     assert say(w, "Land unter!") == (
-        "Das geht nicht weg:\n"
+        "Das muss bleiben:\n"
         f"{fixed} „Anmeldung abgeben“ („Ausflug“), morgen, du\n"
         "Termine, die ihr selbst absagen müsstet:\n"
         "heute 15:30 „Turnen“\n"
         "Das habe nur ich vorgeschlagen, es kann warten:\n"
         f"{today} „Kuchenform suchen“, heute, dann Fr 22.01.\n"
         f"{tomorrow} „Deko sichten“, morgen, dann Di 19.01., das ist der Tag von „Geburtstag“ (beide)\n"
-        "Soll ich diese 2 verschieben? Antworte ja oder nein."
+        "Soll ich diese 2 verschieben?"
     )
     assert say(w, "ja") == f"Verschoben: {today}, {tomorrow}. Es bleiben Vorschläge, keine Fristen."
     assert (stored(w, fixed).due_on, stored(w, today).due_on) == (d("01-16"), d("01-22"))
@@ -221,12 +221,12 @@ def test_a_step_changed_before_the_yes_is_left_alone(w: World) -> None:
     number, other = (todo(w, text, "01-15", owner="both") for text in ("Eins", "Zwei"))
     say(w, "Land unter")
     say(w, f"erledigt {number}", member=M2)
-    left = f"Nicht angefasst, weil es sich inzwischen geändert hat: {number}."
+    left = f"Das hat sich inzwischen geändert, ich lasse es so: {number}."
     assert say(w, "ja") == f"Verschoben: {other}. Es bleibt ein Vorschlag, keine Frist.\n{left}"
     third = todo(w, "Drei", "01-15", owner="both")
     say(w, "Land unter")
     say(w, f"ich {third}", member=M2)
-    assert say(w, "ja").startswith("Nichts geändert.\nNicht angefasst")
+    assert say(w, "ja").startswith("Nichts geändert.\nDas hat sich inzwischen geändert")
 
 
 def test_an_unread_calendar_is_told(w: World) -> None:
@@ -240,4 +240,4 @@ def test_an_open_question_about_the_family_does_not_take_it(w: World, text: str)
     say(w, "Fragen")
     number = one(w, "Kuchenform suchen", "01-16", **MINE)
     assert f"{number} „Kuchenform suchen“" in say(w, text)
-    assert say(w, "ja").startswith(("Verschoben: ", "Notiert."))
+    assert say(w, "ja").startswith(("Verschoben: ", "Ist notiert."))

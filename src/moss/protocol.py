@@ -94,15 +94,14 @@ NO_TEXT_LEFT_TEXT: Final = (
 )
 ALREADY_TEXT: Final = "Nummer {n} ist schon gemeldet."
 QUESTION_TEXT: Final = (
-    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du den Satz später als "
-    "Gedanken aufhebst:\n{entry}\nSoll ich "
-    "Nummer {n} melden? Antworte ja oder nein."
+    "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du "
+    "den Satz später als Gedanken aufhebst:\n{entry}\nSoll ich Nummer {n} melden?"
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
 NOT_REPORTED_TEXT: Final = "Gut, ich melde nichts."
 PASSED_TEXT: Final = "Gemeldet habe ich nichts."  # above the answer to a message about something else
-NO_YES_OR_NO_TEXT: Final = "Das war kein ja oder nein, also habe ich nichts gemeldet."
-ONCE_MORE_TEXT: Final = "Noch offen: Soll ich mir {thoughts} als Gedanken merken? Antworte ja oder nein."
+NO_YES_OR_NO_TEXT: Final = "Das war kein ja oder nein, gemeldet ist nichts."
+ONCE_MORE_TEXT: Final = "Noch offen: Soll ich mir {thoughts} als Gedanken merken?"
 
 # ---- what moss says in fixed words -------------------------------------------------------------------------------
 
@@ -293,15 +292,17 @@ def _parted(reply: str) -> list[tuple[str, bool]]:
 
 # How moss begins a sentence, and its own things: for the answers that are no constant.
 _OWN_WORDS: Final = """
-    Ab Aber Alle Alles Am An Ansehen Antworte Antworten Antwortet Auf Aus Bei Beide Bis Da Dabei Dafür Damit Dann Darf
-    Das Davon Dazu Dein Deine Deinen Dem Den Denkt Der Des Die Diese Dieser Du Ein Eine Einen Einer Eingeplant
-    Einplanen Einzelheiten Entwurf Er Erinnerung Erinnerungen Erledigt Erst Es Euch Eure Falls Festgehalten Frage Fragen
-    Für Geändert Gedanke Gedanken Gemerkt Geplant Gestern Gestrichen Gilt Gut Hast Habe Habt Heute Ich Ihr Im In Ist Ja
-    Jetzt Kein Keine Keinen Kommt Lies Liste Mehr Mein Meine Meinst Meint Mit Morgen Morgenbriefing Nach Nein Neu Nicht
-    Nichts Niemand Noch Notiert Nummer Nummern Nur Oder Offen Ohne Planen Rückgängig Sag Schon Schreib Schritt Schritte
-    Seit Sie Sind So Soll Sonst Stand Steht Stimmt Tag Teilen Termin Termine Über Überfällig Übergeben Übernimmst Um Und
-    Unter Vergessen Verschoben Vom Von Vor Vorhaben Vorschlag Vorschläge Wann War Was Weiter Welche Welchen Welcher
-    Wenn Wer Wie Willst Wir Wo Wochenbriefing Wofür Womit Zu Zum Zur Zuerst"""
+    Ab Aber Abgeben Alle Alles Am An Ansehen Antworte Antworten Antwortet Auf Aus Außerdem Bei Beide Bis Bisher Da
+    Dabei Dafür Damit Danke Dann Daran Darf Das Davon Dazu Dein Deine Deinen Dem Den Denkt Der Des Die Diese Dieser
+    Doch Du Ein Eine Einen Einer Eingeplant Einplanen Einzelheiten Entwurf Er Erinnerung Erinnerungen Erledigt Erst
+    Es Euch Eure Falls Festgehalten Frage Fragen Früher Für Geändert Gedanke Gedanken Gehört Gemerkt Geplant Gestern
+    Gestrichen Gilt Gut Habe Habt Hast Heute Ich Ihr Im In Ist Ja Jetzt Kein Keine Keinen Kommt Kurz Lesen Lies
+    Liste Magst Mehr Mein Meine Meinst Meint Mit Moment Morgen Morgenbriefing Nach Nein Neu Nicht Nichts Niemand
+    Noch Notiert Nummer Nummern Nur Oder Offen Ohne Passt Plan Pläne Plänen Planen Rückgängig Rückwärts Sag Schon
+    Schreib Schritt Schritte Seit Sie Sind So Soll Sonst Stand Steht Stimmt Tag Teilen Termin Termine Über
+    Überfällig Übergeben Übernimmst Überspringen Um Und Unter Vergessen Verschoben Vom Von Vor Vorhaben Vorschlag
+    Vorschläge Wann War Was Weglassen Weiter Welche Welchen Welcher Wenn Wer Wie Willst Wir Wo Wochenbriefing Wofür
+    Womit Zu Zuerst Zum Zur Zurücknehmen"""
 _CAPITAL: Final = re.compile(r"(?<![\w-])[A-ZÄÖÜ][^\W\d_]*(?![\w-])")
 _IN_QUOTES: Final = re.compile(r"„[^“]*(?:“|$)|‚[^‘]*(?:‘|$)")
 _NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has more digits or begins with 0
@@ -349,11 +350,12 @@ _FOR_BOTH: Final = re.compile(r"\bfür euch(?: beide)?\b")  # so moss says that 
 _HEAD: Final = re.compile(r"kopf\b")
 _THOUGHTS: Final = re.compile(r"\bgedanken?\b")
 _COUNTS: Final = re.compile(
-    r"\b\d+ (?:\w+ ){0,2}(?:schritte?|vorhaben|erinnerungen?|eintraege?|dinge?|sachen?|termine?|vorschlaege?)\b"
+    r"\b\d+ (?:\w+ ){0,2}(?:schritte?|vorhaben|plan|plaenen?|erinnerungen?|eintraege?|dinge?|sachen?|termine?"
+    r"|vorschlaege?)\b"
     r"|\bweitere\b"
 )
 _COUNTED: Final = re.compile(  # "Deine Erinnerungen: 2", but no day and no clock time
-    r"\b(?:Schritte|Vorhaben|Erinnerungen|Einträge|Dinge|Sachen|Termine|Vorschläge): \d+\b(?![.:]\d| Uhr)"
+    r"\b(?:Schritte|Vorhaben|Pläne|Erinnerungen|Einträge|Dinge|Sachen|Termine|Vorschläge): \d+\b(?![.:]\d| Uhr)"
 )
 _LIST_LINES: Final = 3  # so many line breaks: a list, and what is private can be one of its lines
 

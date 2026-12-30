@@ -22,8 +22,8 @@ from moss.channel import Inbound, NotSent
 from moss.channels.cli import CLI_LOCAL
 
 CRAFT = "wartet auf den Handwerker, bis"
-UNREAD = "Den Tag habe ich nicht verstanden, oder er ist schon vorbei. Schreib ihn zum Beispiel so:"
-HOW = "Das habe ich nicht verstanden. Schreib es so, jeden Schritt einzeln: {n} wartet auf …, bis …"
+UNREAD = "Den Tag lese ich nicht, oder er ist schon vorbei. Schreib ihn zum Beispiel so:"
+HOW = "Das habe ich nicht verstanden. Schreib jeden Schritt einzeln, so: {n} wartet auf …, bis …"
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def told(live: Live, *times: str, member: int = M1) -> str:
     """All that this parent reads at these times. Plans with one title have their number beside it, not told here."""
     live.sent.clear()
     live.go(*times)
-    return re.sub(r"(„Fest“), Vorhaben \d+\)", r"\1)", "\n".join(text for who, _, text in live.sent if who == member))
+    return re.sub(r"(„Fest“), Plan \d+\)", r"\1)", "\n".join(text for who, _, text in live.sent if who == member))
 
 
 def lines(text: str, number: int) -> list[str]:
@@ -54,7 +54,7 @@ def lines(text: str, number: int) -> list[str]:
 def question(number: int, text: str, until: str, end: str = "Sonst steht es ab morgen wieder bei den offenen.") -> str:
     return (
         f"{number} „{text}“ sollte bis {until} ruhen, wartet auf „den Handwerker“. "
-        f"Fertig: erledigt {number}. Weiter warten: {number} wartet bis … {end}"
+        f"Fertig: erledigt {number}. Noch nicht: {number} wartet bis … {end}"
     ).rstrip()
 
 
@@ -253,7 +253,7 @@ def test_when_moss_is_not_sure_about_a_present_the_same_words_again_count(w: Wor
     number = one(w, "Schrank", "01-20")
     text = f"{number} wartet auf das Geschenk von Paul, bis Dienstag"
     for other in (text.replace("Dienstag", "Mittwoch"), text):  # only the very same words
-        assert say(w, other).startswith("Geht es um ein Geschenk") and keep.waits(w.conn, M1) == {}
+        assert say(w, other).startswith("Ist das ein Geschenk") and keep.waits(w.conn, M1) == {}
     assert say(w, text).endswith("Das lest ihr beide.")
 
 
@@ -271,7 +271,10 @@ def test_when_moss_is_not_sure_about_a_present_the_same_words_again_count(w: Wor
             "auf Post, bis Freitag",
             "Der Tag muss nach heute liegen. Meinst du in einer Woche? Schreib: {n} wartet auf Post, bis 22.01.",
         ),
-        ("auf " + "x" * 61 + ", bis Dienstag", "Bitte kürzer, höchstens 60 Zeichen. Es hat sich nichts geändert."),
+        (
+            "auf " + "x" * 61 + ", bis Dienstag",
+            "Das ist mir zu lang, höchstens 60 Zeichen gehen. Geändert habe ich nichts.",
+        ),
     ],
 )
 def test_what_needs_another_word_stores_nothing(w: World, text: str, said: str) -> None:
@@ -408,7 +411,7 @@ def test_it_waits_no_longer(live: Live) -> None:
     said = told(live, "01-16 06:45")  # overdue for long, and still it is back
     assert lines(said, tiles) == [f"Noch offen: {tiles} „Fliesen“ („Fest“), seit So 10.01., du"]
     free = one(w, "Regal", "01-20", **MINE)
-    assert "wartet auf niemanden. Es hat sich nichts geändert." in say(w, f"{free} wartet nicht mehr")
+    assert "wartet auf niemanden. Geändert habe ich nichts." in say(w, f"{free} wartet nicht mehr")
 
 
 # ---- together with the other commands ----------------------------------------------------------------------------
@@ -421,7 +424,7 @@ def test_it_waits_no_longer(live: Live) -> None:
 def test_what_ends_the_waiting(live: Live, command: str, stays: bool) -> None:
     number = one(live.w, "Fliesen", "01-20", **MINE)
     say(live.w, f"{number} {CRAFT} 22.1.")
-    if say(live.w, command.format(n=number)).endswith("Antworte ja oder nein."):
+    if say(live.w, command.format(n=number)).endswith("?"):
         say(live.w, "ja")
     assert (number in keep.waits(live.w.conn, M1)) is stays
     asks = "sollte bis Fr 22.01. ruhen"

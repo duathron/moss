@@ -760,7 +760,7 @@ def test_what_left_the_sunday_comes_one_question_a_morning(home: Home) -> None:
     home.agree()
     for word in ("Dattelpalme", "Herbstbasteln"):
         memory.propose(home.conn, memory.Word(word), created_by=M1, private=True, health=False, now=home.now)
-    asks = {"useful": "etwas Nützliches", "words": "Kenne ich noch nicht: ", "sums": "gekostet"}
+    asks = {"useful": "etwas Nützliches", "words": "kenne ich noch nicht. Normales Wort: ", "sums": "gekostet"}
     seen: dict[str, list[str]] = {name: [] for name in asks}
     for week in (7, 14):
         home.go(f"02-{week:02} 18:00")

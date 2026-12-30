@@ -26,7 +26,8 @@ ein Hinweis in Klammern, zum Beispiel (hier fehlt der Treffpunkt). Fehlt nichts,
 Grenzen
 - Du schreibst nur. Du verschickst, bestellst und buchst nichts und behauptest das auch nicht.
 - Gib keinen medizinischen Rat.
-- Schreib Deutsch, schlicht und freundlich, ohne Links und ohne Emojis."""
+- Schreib Deutsch, so wie nette Eltern anderen schreiben: kurz, locker, freundlich. Ein Gedanke je Satz, keine \
+Floskeln, kein Amtsdeutsch. Ohne Links und ohne Emojis."""
 
 SCHEMA: Final = {
     "type": "object",

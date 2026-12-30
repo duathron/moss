@@ -4,13 +4,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+     "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“."
     ]
    ]
   ],
@@ -32,13 +32,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Verworfen. Es wurde nichts gespeichert."
+     "Gut, dann nicht. Gespeichert ist nichts."
     ]
    ]
   ],
@@ -54,13 +54,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -76,13 +76,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -98,13 +98,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -120,13 +120,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -142,13 +142,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nGut, bis 11:00 Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     ]
    ]
   ],
@@ -164,13 +164,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nEs läuft gerade keine Pause."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nGerade ist keine Pause."
     ]
    ]
   ],
@@ -186,13 +186,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nmoss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen. Missverstanden: Protokoll an\nRuhe: Pause (2 Stunden), Weiter beendet sie. Einstellen: Einspielen\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nmoss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\nVorausdenken: plane Sommerfest am 5. Juli\nAnsehen, antworten: zeig 14, antwort 14: 8 Kinder\nSchritte: erledigt 37, verschiebe 37 auf Freitag, ich 37\nSchreiben: vorbereiten 14: Einladung\nErinnern: Erinnere mich morgen um 15 Uhr an das Paket\nDanach: erledigt, oder später (nach 30 Minuten noch einmal)\nMerken: Papiermüll jeden Mittwoch\nWissen: Was weißt du?, Vergiss …, Fragen. Missverstanden: Protokoll an\nRuhe: Pause (2 Stunden), Weiter beendet sie. Einstellen: Einspielen\nBestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     ]
    ]
   ],
@@ -208,13 +208,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das war kein ja oder nein, also habe ich nichts gespeichert.\nErinnerung am Fr, 15.01.2027 um 09:01 Uhr: „die Wäsche“\nRichtig? Antworte ja oder nein."
+     "Das war kein ja und kein nein, darum ist nichts gespeichert.\nSoll ich dich am Fr, 15.01.2027 um 09:01 Uhr an „die Wäsche“ erinnern?"
     ]
    ]
   ],
@@ -237,13 +237,13 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
+     "Das ist mehr als 10 Minuten her, gespeichert ist nichts. Schreib mir die Erinnerung bitte noch einmal."
     ]
    ]
   ],
@@ -259,19 +259,19 @@
    [
     [
      true,
-     "Pause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+     "Gut, bis 11:00 Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     ]
    ],
    [
     [
      true,
-     "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+     "Da bin ich wieder. Was gewartet hat, kommt gleich."
     ]
    ],
    [
     [
      true,
-     "Es läuft gerade keine Pause."
+     "Gerade ist keine Pause."
     ]
    ]
   ],
@@ -287,19 +287,19 @@
    [
     [
      true,
-     "Pause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+     "Gut, bis 11:00 Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     ]
    ],
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+     "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“."
     ]
    ]
   ],
@@ -321,25 +321,25 @@
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ]
   ],
@@ -355,7 +355,7 @@
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Da komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -371,7 +371,7 @@
    [
     [
      true,
-     "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+     "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
     ]
    ]
   ],
@@ -387,7 +387,7 @@
    [
     [
      true,
-     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+     "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
     ]
    ]
   ],
@@ -403,7 +403,7 @@
    [
     [
      true,
-     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+     "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
     ]
    ]
   ],
@@ -447,19 +447,19 @@
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ],
    [
     [
      true,
-     "Wie lange soll ich warten? Schreib zum Beispiel: später 2 Stunden oder später 20 Minuten. Es geht von 5 Minuten bis 24 Stunden. Ohne Angabe sind es 30 Minuten."
+     "Wie lange soll ich warten? Es geht von 5 Minuten bis 24 Stunden, zum Beispiel: später 2 Stunden. Sagst du nichts dazu, sind es 30 Minuten."
     ]
    ]
   ],
@@ -475,13 +475,13 @@
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Da komme ich nicht mit. Magst du es anders sagen?"
     ]
    ],
    [
     [
      true,
-     "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Da komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -497,19 +497,19 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+     "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ]
   ],
@@ -531,19 +531,19 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+     "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“."
     ]
    ],
    [
     [
      true,
-     "Es wartet gerade nichts auf deine Antwort."
+     "Gerade wartet nichts auf dich."
     ]
    ]
   ],
@@ -565,7 +565,7 @@
    [
     [
      true,
-     "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „{} und %s“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „{} und %s“ erinnern?"
     ]
    ]
   ],
@@ -588,19 +588,19 @@
    [
     [
      true,
-     "Hallo! Neues gilt erst nach deinem Ja. Überspringen lässt eine Frage aus, Schluss beendet.\nWie heißt du? Am besten mit Nachnamen."
+     "Hallo! Ein paar Fragen, dann kenne ich euch. Neues gilt erst nach deinem Ja. Eine auslassen: Überspringen. Aufhören: Schluss.\nWie heißt du? Am besten mit Nachnamen."
     ]
    ],
    [
     [
      true,
-     "„Danke“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. Stimmt der Name wirklich, schreib: Ich heiße Danke"
+     "„Danke“ ist auch ein Alltagswort, darum nehme ich es nicht als Namen. Heißt es wirklich so, schreib: Ich heiße Danke"
     ]
    ],
    [
     [
      true,
-     "Das kann ich nicht als Namen lesen. Schreib nur den Vornamen und den Nachnamen. Oder: Überspringen"
+     "Ich bin nicht sicher, was davon der Name ist. Schreib mir nur Vor- und Nachnamen. Oder: Überspringen"
     ]
    ]
   ],
@@ -616,7 +616,7 @@
    [
     [
      true,
-     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+     "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
     ]
    ]
   ],
@@ -632,7 +632,7 @@
    [
     [
      true,
-     "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+     "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
     ]
    ]
   ],
@@ -648,13 +648,13 @@
    [
     [
      true,
-     "Erinnerung am Fr, 15.01.2027 um 11:00 Uhr: „die Wäsche“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Fr, 15.01.2027 um 11:00 Uhr an „die Wäsche“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „die Wäsche“. Ich erinnere dich am Fr, 15.01.2027 um 11:00 Uhr."
+     "Gut, ich erinnere dich am Fr, 15.01.2027 um 11:00 Uhr: „die Wäsche“."
     ]
    ]
   ],
@@ -676,13 +676,13 @@
    [
     [
      true,
-     "Erinnerung am Mo, 18.01.2027 um 07:00 Uhr: „den Elternabend“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Mo, 18.01.2027 um 07:00 Uhr an „den Elternabend“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Verworfen. Es wurde nichts gespeichert."
+     "Gut, dann nicht. Gespeichert ist nichts."
     ]
    ]
   ],
@@ -698,13 +698,13 @@
    [
     [
      true,
-     "Erinnerung am Mi, 20.01.2027 um 18:30 Uhr: „Mias Training“\nRichtig? Antworte ja oder nein."
+     "Soll ich dich am Mi, 20.01.2027 um 18:30 Uhr an „Mias Training“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „Mias Training“. Ich erinnere dich am Mi, 20.01.2027 um 18:30 Uhr."
+     "Gut, ich erinnere dich am Mi, 20.01.2027 um 18:30 Uhr: „Mias Training“."
     ]
    ]
   ],
@@ -742,7 +742,7 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\nDas habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\nDa komme ich nicht mit. Magst du es anders sagen?"
     ]
    ]
   ],
@@ -758,13 +758,13 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\nErinnerung am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“\nRichtig? Antworte ja oder nein."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\nSoll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
     ]
    ],
    [
     [
      true,
-     "Gespeichert: „den Zahnarzt“. Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr."
+     "Gut, ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“."
     ]
    ]
   ],
@@ -786,13 +786,13 @@
    [
     [
      true,
-     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\nPause bis 11:00 Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\nNeues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\nGut, bis 11:00 Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     ]
    ],
    [
     [
      true,
-     "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
+     "Da bin ich wieder. Was gewartet hat, kommt gleich."
     ]
    ]
   ],

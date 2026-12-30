@@ -8,6 +8,8 @@ set -euo pipefail
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# A pager waits for a key at a terminal that the Pi does not know. Here, once, for every program that `mossd` starts.
+export PAGER=cat GIT_PAGER=cat
 
 HIER=/opt/moss/aktuell/deploy/pi
 PYTHON=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14

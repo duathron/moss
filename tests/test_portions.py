@@ -71,15 +71,15 @@ def test_the_talk_as_the_family_wants_it(talk: Talk) -> None:
     talk.claude.answers = [feast(), settles(*answered, fragen=[PLAN_B])]
     assert talk(FIRST) == (
         "Schön! Bis dahin sind es gut fünf Wochen. Eilig ist nur der Ort. "
-        "Dafür habe ich acht Schritte im Kopf, los geht es mit:\n"
+        "Ich habe acht Schritte im Kopf, los geht es mit:\n"
         "• Ort und Uhrzeit festlegen, bis 20. Januar\n• Gästeliste schreiben, bis 25. Januar\n"
         "Wo wollt ihr feiern? Wie viele Kinder kommen ungefähr?\n"
-        "(„passt“ plant es ein, „alles“ zeigt alle Schritte. Ihr könnt es beide lesen.)"
+        "Mit „passt“ plane ich es ein, „alles“ zeigt den Rest. Lesen könnt ihr es beide."
     )
     [number] = talk.open()
     said = talk("Spielplatz ab 14 Uhr, 5 Kinder, Motto Wüste. passt", after=3)
     assert said == (
-        "Eingeplant.\n„alles“ zeigt dir alle acht Schritte.\n"
+        "Gut, eingeplant.\nAlle acht Schritte zeigt: alles\n"
         "Im Februar kann es nass werden: Habt ihr einen Plan B? Sonst frage ich Ende Januar noch einmal."
     )
     assert talk.running() == [number] == talk.running(M2) and talk.noted() == []
@@ -128,7 +128,7 @@ def test_what_nobody_may_miss_is_shown_in_full_and_passt_accepts_nothing(talk: T
     if kind == "private":  # also without a word for a present in it
         entry = memory.entry(talk.conn, M1, number)
         assert entry is not None and not portions.may_be_short(talk.conn, M1, entry, plan("Kinderfest"))
-    assert "Eingeplant" not in talk("passt", after=2) and talk.running() == []
+    assert "eingeplant" not in talk("passt", after=2) and talk.running() == []
 
 
 A_YES_OR_NO = ("Wollt ihr drinnen feiern?", "Feiert ihr am Wochenende?", "Gibt es etwas, was ein Kind nicht mag?")
@@ -168,7 +168,15 @@ def test_passt_counts_only_for_the_plan_moss_has_spoken_of_last(talk: Talk, betw
         assert (f"Dann schreib: ja {number}" in said) is (between in ("reminder", "answer"))
     assert talk.running() == [] and len(talk.open()) == 1
     if between == "ja":
-        assert talk("passt", after=3).startswith("Eingeplant.")
+        assert talk("passt", after=3).startswith("Gut, eingeplant.")
+
+
+def test_two_guesses_stay_apart_and_a_day_at_the_end_has_one_full_stop(talk: Talk) -> None:
+    asked = [ask("Wo feiert ihr?", None, "ihr feiert zu Hause, drinnen"), ask("Wie lange?", None, "Besuch bis 22.2.")]
+    talk.claude.answers = [feast(schritte=[step("Eins holen.", "2027-02-16")], fragen=asked)]
+    assert "• Eins holen, bis" in talk(FIRST)
+    said = talk("passt", after=1)
+    assert "Ich plane erst mal so: ihr feiert zu Hause, drinnen; Besuch bis 22.2. Passt was" in said
 
 
 def test_passt_names_what_no_briefing_would_say_in_time_and_the_guesses(talk: Talk) -> None:
@@ -177,8 +185,8 @@ def test_passt_names_what_no_briefing_would_say_in_time_and_the_guesses(talk: Ta
     talk.claude.answers = [feast(schritte=steps, fragen=[ask("Wo wollt ihr feiern?", None, "zu Hause")])]
     assert "Drei holen" not in talk(FIRST)
     said = talk("passt", after=1)
-    assert "Bis Sonntag steht auch noch an:\n• Drei holen, bis 17. Januar\n" in said and "Vier holen" not in said
-    assert "Ich plane mit: zu Hause. Stimmt das nicht, schreib es mir." in said
+    assert "Bis Sonntag steht noch an:\n• Drei holen, bis 17. Januar\n" in said and "Vier holen" not in said
+    assert "Ich plane erst mal so: zu Hause. Passt was nicht, sag Bescheid." in said
     talk.claude.answers = [settles("Wo wollt ihr feiern?")]
     assert "Danke, das passt zu dem, was wir schon haben." in talk("Nein, im Garten", after=3)
     assert "zu Hause" not in talk.claude.text  # no parent has said it
@@ -191,7 +199,7 @@ def test_a_ja_after_a_restart_names_what_nobody_has_read(talk: Talk) -> None:
     chat_plans._states.clear()
     receipt.begin(0)
     said = talk(f"ja {talk.open()[0]}", after=1)
-    assert "„alles“ zeigt dir alle vier Schritte.\nBis Sonntag steht auch noch an:\n• Drei holen" in said
+    assert "Alle vier Schritte zeigt: alles\nBis Sonntag steht noch an:\n• Drei holen" in said
     assert "Vier holen" in talk("alles", after=2)
 
 
@@ -200,7 +208,7 @@ def test_no_guess_stands_against_what_a_parent_has_said(talk: Talk) -> None:
     talk(FIRST)
     talk("Auf dem Spielplatz, 5 Kinder", after=1)
     said = talk("passt", after=2)
-    assert said.startswith("Eingeplant.") and "Ich plane mit" not in said
+    assert said.startswith("Gut, eingeplant.") and "Ich plane erst mal" not in said
 
 
 @pytest.mark.parametrize(
@@ -208,7 +216,7 @@ def test_no_guess_stands_against_what_a_parent_has_said(talk: Talk) -> None:
 )
 def test_a_thing_for_a_parent_is_never_left_out(talk: Talk, text: str, is_short: bool) -> None:
     talk.claude.answers = [feast(schritte=[*feast()["schritte"], step(text, "2027-02-19")])]
-    assert ("„passt“ plant es ein" in talk(FIRST)) is is_short
+    assert ("Mit „passt“ plane ich es ein" in talk(FIRST)) is is_short
 
 
 EGG = "Kleine Osterüberraschung für Mika Muster besorgen, die sich gut heimlich mitnehmen lässt"
@@ -244,10 +252,10 @@ def test_a_present_whose_text_says_it_is_for_a_child_hides_nothing(
     head = ("Fahrt an die Ostsee", "Ostseereise")
     assert thinking.may_be_for_a_parent(head, (*head, "Unterkunft buchen", *texts), names) is not is_short
     said = talk(FIRST)
-    if "darum habe ich es nicht gespeichert" in said:  # the plan that both read has nothing of it any more
+    if "darum ist es nicht gespeichert" in said:  # the plan that both read has nothing of it any more
         assert not is_short and all(one not in talk("alles", after=1) for one in texts if one != EGG)
         return
-    assert ("„passt“ plant es ein" in said) is is_short
+    assert ("Mit „passt“ plane ich es ein" in said) is is_short
     talk("passt", after=1)
     assert bool(talk.running()) is is_short
 
@@ -257,7 +265,7 @@ def test_a_present_that_claude_doubts_never_gets_into_the_plan_for_both(talk: Ta
     beds = [step("Unterkunft buchen", "2027-01-20"), step("Fahrkarten kaufen", "2027-01-25")]
     egg = step(EGG, "2027-02-19", geschenk_fuer=claim)
     talk.claude.answers = [feast(schritte=[*beds, egg], titel="Fahrt an die Ostsee", anlass="Ostseereise")]
-    assert "darum habe ich es nicht gespeichert" in talk(FIRST)
+    assert "darum ist es nicht gespeichert" in talk(FIRST)
     assert "Unterkunft" in (shown := talk("alles", after=1)) and "Osterüberraschung" not in shown
 
 
@@ -275,7 +283,7 @@ def test_a_wrong_help_costs_only_itself(talk: Talk, wrong: dict[str, Any]) -> No
 def test_who_comes_is_an_answer_and_no_word_about_the_family(talk: Talk, text: str) -> None:
     talk.claude.answers = [feast(asks=[ask("Wen wollt ihr einladen?")]), feast(asks=[])]
     talk(FIRST)
-    assert talk(text, after=1).startswith(f"Verstanden: „{text}“")
+    assert talk(text, after=1).startswith(f"Alles klar: „{text}“")
     for order in ("Ben gehört auch zur Familie", "Neues Familienmitglied: Ben", "Füge Ben als Kind hinzu"):
         assert chat_facts.is_command(order, is_asked=True)
 
@@ -318,7 +326,7 @@ def test_a_supplement_says_that_the_plan_runs_already(talk: Talk) -> None:
     talk.claude.answers = [feast(), settles(ASKS[0]["text"], schritte=more)]
     talk(FIRST)
     said = talk("Auf dem Spielplatz. passt", after=1)
-    assert said.startswith("Eingeplant.") and f"\n{chat_plans.ADDS} Dazu schlage ich noch vor:\n" in said
+    assert said.startswith("Gut, eingeplant.") and "\nDazu käme noch:\n" in said
 
 
 # ---- a sentence with a day that nobody has understood ----
@@ -327,7 +335,7 @@ SEA = "Am 27.3. fahren wir an die Ostsee"
 
 
 def test_moss_offers_to_think_along(talk: Talk) -> None:
-    assert talk(SEA) == "Am 27. März: Soll ich dafür mitdenken? Antworte ja oder nein."
+    assert talk(SEA) == "Am 27. März: Soll ich da mitdenken?"
     assert talk.claude.sent == [] and talk.open() == []
     talk.claude.answers = [answer(step("Unterkunft buchen", "2027-02-01"), titel="Ostsee", anlass="Ostsee")]
     assert "Unterkunft buchen" in talk("ja", after=1)
@@ -367,7 +375,7 @@ def test_without_one_day_ahead_moss_offers_nothing(talk: Talk, text: str) -> Non
 @pytest.mark.parametrize("intent", ["wissen eintragen", "streichen", "verschieben", "übergeben", "erledigt"])
 def test_moss_offers_it_too_where_it_can_do_nothing_else(talk: Talk, intent: str) -> None:
     talk.intents = {SEA: intent}
-    assert talk(SEA) == "Am 27. März: Soll ich dafür mitdenken? Antworte ja oder nein."
+    assert talk(SEA) == "Am 27. März: Soll ich da mitdenken?"
     assert "Gut, dann nicht." in talk("nein", after=1)
     assert talk.claude.sent == [] and talk.open() == [] and not keep.thoughts(talk.conn, M1)
 
@@ -397,12 +405,12 @@ def _a_question(talk: Talk, kind: str) -> tuple[str, str]:
     """moss asks something at minute 60 that a bare yes answers. The yes, and what then stands in the reply."""
     talk.claude.answers = [feast(asks=ASKS[:3]), feast(asks=ASKS[:3])]
     asks, text, yes, told = {
-        "think": ("Soll ich dafür mitdenken?", SEA, "ja", "Schritte im Kopf"),
-        "belongs": ("Gehört das zu", "Am Spielplatz", "ja", "Verstanden"),
-        "second": ("Gehört das zu", "Ja, wir feiern im Garten", "ja", "Verstanden"),
-        "plan": ("„passt“ plant es ein", FIRST, "passt", "Eingeplant."),
-        "ja": ("„passt“ plant es ein", FIRST, "ja", "Eingeplant."),
-        "thought": ("als Gedanken merken?", "Das mit dem Keller und dem Dings", "ja", "Festgehalten"),
+        "think": ("Soll ich da mitdenken?", SEA, "ja", "Schritte im Kopf"),
+        "belongs": ("Gehört das zu", "Am Spielplatz", "ja", "Notiert für"),
+        "second": ("Gehört das zu", "Ja, wir feiern im Garten", "ja", "Notiert für"),
+        "plan": ("Mit „passt“ plane ich es ein", FIRST, "passt", "Gut, eingeplant."),
+        "ja": ("Mit „passt“ plane ich es ein", FIRST, "ja", "Gut, eingeplant."),
+        "thought": ("als Gedanken merken?", "Das mit dem Keller und dem Dings", "ja", "Notiert"),
     }[kind]
     if kind in ("belongs", "second"):
         takes, rings, talk.takes, talk.rings, talk.claude.answers = talk.takes, talk.rings, 0, False, []
@@ -440,15 +448,15 @@ def test_a_bare_yes_accepts_nothing_if_a_reminder_came_while_claude_thought(talk
 def test_the_names_come_first_here_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for talk in _talk("empty", tmp_path, monkeypatch):
         talk(SEA, after=1)
-        assert "Bevor ich plane: Wie heißt du?" in talk("ja", after=2) and talk.claude.sent == []
+        assert "Vorher eine Frage: Wie heißt du?" in talk("ja", after=2) and talk.claude.sent == []
 
 
 def test_a_guess_stands_beside_its_question_as_a_guess(talk: Talk) -> None:
     talk.claude.answers = [feast(fragen=[ASKS[0]])]
     talk(FIRST)
-    assert "ich nehme an" not in talk("alles", after=1)  # moss has not said it yet
+    assert "ich plane erst mal so" not in talk("alles", after=1)  # moss has not said it yet
     talk("passt", after=2)
-    assert "„Wo wollt ihr feiern?“, ich nehme an: „zu Hause“" in talk("alles", after=3)
+    assert "„Wo wollt ihr feiern?“, ich plane erst mal so: „zu Hause“" in talk("alles", after=3)
 
 
 # ---- after an answer ----
@@ -463,10 +471,10 @@ def test_after_an_answer_moss_says_only_what_has_changed(talk: Talk) -> None:
     talk.claude.answers = [feast(), goes_on]
     talk(FIRST)
     said = talk("Auf dem Spielplatz", after=1)
-    assert said.startswith("Verstanden: „Auf dem Spielplatz“. Das lest ihr beide.\nNeu dazu:\n• Regenplane leihen")
+    assert said.startswith("Alles klar: „Auf dem Spielplatz“. Das lest ihr beide.\nNeu dazu:\n• Regenplane leihen")
     assert "Ort und Uhrzeit" not in said and "Fällt weg: „Kuchen backen“" in said and said.count("?") <= 1
     [number] = talk.open()
-    assert talk("passt", after=2).startswith("Eingeplant.") and talk.running() == [number]
+    assert talk("passt", after=2).startswith("Gut, eingeplant.") and talk.running() == [number]
 
 
 def test_an_old_question_goes_when_a_new_one_asks_the_same(talk: Talk) -> None:
@@ -544,10 +552,10 @@ def test_one_question_a_day_in_its_time_for_the_right_parent(home: Home) -> None
 
 def test_a_question_nobody_answers_becomes_one_guess(home: Home) -> None:
     number = runs(home, "Fasching", ("Schminke", "2027-02-04", None), ("Kisten", "2027-02-25", None))
-    guess = "Für „Fasching“ plane ich mit: Schminke wie immer. Stimmt das nicht, schreib es mir."
+    guess = "Bei „Fasching“ plane ich erst mal so: Schminke wie immer. Passt was nicht, sag Bescheid."
     assert "Zu „Fasching“: Was ist mit Schminke?" in home.morning("02-02")
     assert guess in home.morning("02-03") and guess not in home.morning("02-04")
-    assert "ich nehme an: „Schminke wie immer“" in home.say(f"zeig {number}")
+    assert "ich plane erst mal so: „Schminke wie immer“" in home.say(f"zeig {number}")
     asked = keep.plan_questions(home.conn, M1)
     assert [one.asked_on for (_, q), one in asked.items() if "Kisten" in q] == [None]
 
@@ -564,7 +572,7 @@ def test_an_answer_at_noon_belongs_to_the_question_of_the_morning(home: Home, is
     else:
         assert "Notiert für „Fasching“: „Oma bringt welche“" in home.say("Oma bringt welche", "02-02 12:10")
     assert [note.text for note in memory.notes(home.conn, M1)[number]] == ["Oma bringt welche"]
-    assert "plane ich mit" not in home.morning("02-03")
+    assert "plane ich erst mal so" not in home.morning("02-03")
 
 
 @pytest.mark.parametrize("text", ["ja", "nein", "mache ich"])
@@ -580,7 +588,7 @@ def test_a_short_answer_belongs_to_the_question_of_the_morning(home: Home, text:
 def test_a_nein_to_a_guess_is_no_answer_to_its_question(home: Home) -> None:
     runs(home, "Fasching", ("Schminke", "2027-02-04", None))
     home.morning("02-02")
-    assert "plane ich mit" in home.morning("02-03")
+    assert "plane ich erst mal so" in home.morning("02-03")
     home.say("nein", "02-03 12:10")
     assert not memory.notes(home.conn, M1)
 
@@ -602,9 +610,9 @@ def test_a_clock_that_was_ahead_stops_no_question(home: Home) -> None:
 def test_the_week_does_not_count_what_moss_has_guessed(home: Home) -> None:
     runs(home, "Fasching", ("Schminke", "2027-02-04", None), ("Kisten", "2027-02-25", None))
     home.morning("02-02")
-    assert "1 offene Frage zu" not in home.morning("02-02", clock="18:00")
+    assert "habe ich noch 1 Frage" not in home.morning("02-02", clock="18:00")
     home.morning("02-03")
-    assert "1 offene Frage zu „Fasching“" in home.morning("02-07", clock="18:00")
+    assert "Zu Fasching habe ich noch 1 Frage: " in home.morning("02-07", clock="18:00")
 
 
 def test_a_question_about_another_thing_is_the_one_of_the_day(home: Home) -> None:
@@ -638,7 +646,7 @@ def test_every_step_is_told_before_its_day_is_over(home: Home) -> None:
     chat_talk.note_said(M1, home.said[0], now)
     receipt.note_text(M1, receipt.LastText("plan", now))
     home.said.append(home.say("passt", "02-02 12:02"))
-    assert home.said[1].startswith("Eingeplant.")
+    assert home.said[1].startswith("Gut, eingeplant.")
     told = {text: 2 for text, _, _ in steps if any(text in one for one in home.said)}
     for day in range(2, 18):
         for clock in ("06:45", "18:05"):
@@ -656,6 +664,6 @@ def test_who_does_a_step_is_read_beside_the_yes(talk: Talk, typed: str) -> None:
     talk("alles", after=1)  # here the steps have numbers
     [number] = talk.open()
     guests = content(talk.conn, number).steps[1].id
-    assert "Du machst: „Gästeliste schreiben“" in talk(typed.format(guests), after=2)
+    assert "Gut, du machst „Gästeliste schreiben“" in talk(typed.format(guests), after=2)
     assert talk.running() == [number]
     assert [step.member_id for step in content(talk.conn, number).steps][:3] == [None, M1, None]

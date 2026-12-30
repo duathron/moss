@@ -23,8 +23,9 @@ NIGHT_TEXT: Final = "Gute Nacht! Ich denke weiter mit."
 THANKS_TEXT: Final = "Gern, dafür bin ich da."
 BACK_TEXT: Final = "Schön, dass du wieder da bist!"
 WHAT_I_DO_TEXT: Final = (
-    "Ich denke für euch voraus und erinnere euch an das, was ansteht. Schreib mir zum Beispiel: plane Sommerfest am "
-    "5. Juli. Oder: Erinnere mich morgen um 15 Uhr an das Paket. Alles, was geht, zeigt: Hilfe"
+    "Ich denke für euch voraus und erinnere euch an das, was ansteht. Zum Beispiel: plane "
+    "Sommerfest am 5. Juli. Oder: Erinnere mich morgen um 15 Uhr an das Paket. Alles, was geht, "
+    "zeigt: Hilfe"
 )
 
 # All in the form of `chat_plans.key`, without signs.

@@ -63,8 +63,8 @@ WAITS: Final = (120, 600, 3600)  # seconds, after the first, second and every la
 MAX_TRIES: Final = 5  # of a message that may have arrived although the channel has reported an error
 _NOTHING: Final = "-"  # `sending` while no message is going out; an announcement that was taken back
 STUCK_TEXT: Final = (
-    "Eine Nachricht an dich {when} ist vielleicht nicht angekommen, andere schon. Schau bitte selbst nach: "
-    "Vorhaben zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
+    "Eine Nachricht an dich {when} kam vielleicht nicht an, andere schon. Schau bitte selbst "
+    "nach: Pläne zeigt dir „zeig“, Erinnerungen zeigt dir „Was weißt du über Erinnerungen?“."
 )
 _ANSWER: Final = "-"  # in `_Trouble`, for an answer or a nudge: it has only this one try
 _KINDS: Final = (  # the place is the number in `sending`
@@ -532,6 +532,10 @@ class Round:
             news = [number for number in wrong or {} if not _is_this_week(heard.get(number), today)]
             unread = [briefing.calendar_text(self._conn, member, at), *((wrong or {})[number] for number in news)]
             extra = more.daily(self._conn, member, today, last, int(at.timestamp()), is_asked=bool(question))
+            free = str(sum(item.block in ("counted", "soon") for item in items))
+            # on a Sunday the week says it in the evening
+            knows = today.weekday() == 6 or memory.marker(self._conn, f"counted-{member}") == free
+            singles = agenda.singles(self._conn, member, today)
             text = briefing.daily_text(
                 self._conn,
                 member,
@@ -542,6 +546,9 @@ class Round:
                 visits=question,
                 extra=extra.blocks,
                 last=extra.last,
+                knows=knows,
+                evening={item.number for item in singles if item.block == "followup"},
+                read_on=min(last or date.min, since),
                 beside=self._beside(member),
                 usually=self._usually(member, today),
             )
@@ -562,6 +569,8 @@ class Round:
                 for number in news:
                     self._mark(f"stale-{member}-{number}", today)
                 memory.set_told(self._conn, member, {a.number for a in running if a.last_day is not None}, today)
+                if not knows:
+                    memory.set_marker(self._conn, f"counted-{member}", free)
                 extra.sent()
                 self._pass_due = True  # it may have asked about words
 
@@ -569,11 +578,12 @@ class Round:
         has_news = bool(is_due or dates or any(unread) or question or extra.sends)
         if has_news or settling.comes_daily(self._conn, member, today):
             if not (has_news or extra.blocks or extra.last):
-                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, briefing.counted_text(len(items)))))
+                counted = "" if knows else briefing.counted_text(len(items))
+                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, counted)))
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):
-                extra = replace(extra, sent=lambda: None)  # nobody has read it
+                extra, knows = replace(extra, sent=lambda: None), True  # nobody has read it, so no number is noted
                 done(True)
 
     def _weekly(self, member: int, at: datetime) -> None:
@@ -628,6 +638,8 @@ class Round:
                     self._mark(f"asked-{member}-{item.number}", today)
                 elif item.block == "new":  # of a plan only its title was there: nobody has read it yet
                     self._mark(f"{'announced' if item.kind == 'plan' else 'shown'}-{member}-{item.number}", today)
+            free = sum(item.block in ("counted", "soon") for item in items)
+            memory.set_marker(self._conn, f"counted-{member}", str(free))
             extra.sent()
 
         self.deliver(member, "weekly", 0, week.text, at, done)

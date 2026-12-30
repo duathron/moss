@@ -244,7 +244,7 @@ def test_a_late_briefing_holds_no_lapsed_offer_back_and_nobody_learns_its_time(h
     home.conn.execute("INSERT INTO pending VALUES (?, 'Kerzen', ?, ?, NULL, 0)", (M2, due, night))
     home.through("02-03 06:00", "02-03 11:00")
     [(when, text)] = [(when, text) for who, when, text in home.sent if who == M2]
-    assert when == "02-03 06:45" and "Soll ich doch" in text
+    assert when == "02-03 06:45" and "Magst du doch, " in text
     said = set()
     for clock in ("11:00", "06:00", "09:00"):
         home.set_time(M2, clock, "02-01 12:00")
@@ -269,7 +269,7 @@ def test_the_first_day_in_its_order(tmp_path: Path) -> None:
     asked = home.say("Turnbeutel für Mika, Geschenk")  # without the two words in front
     assert "Turnbeutel für Mika" in asked and settling.TIME_TEXT[:20] not in asked
     kept = home.say("ja")
-    assert "Festgehalten" in kept and kept.endswith(settling.TIME_TEXT.format(time="06:45"))
+    assert "Notiert" in kept and kept.endswith(settling.TIME_TEXT.format(time="06:45"))
     assert [one.text for one in keep.thoughts(home.conn, M1)] == ["Turnbeutel für Mika", "Geschenk"]
     assert keep.thoughts(home.conn, M2) == ()
     for wrong in ("um 18", "5:59", "11:01 Uhr"):
@@ -329,8 +329,11 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     # the step on its day, and then only whether the week was useful
     assert home.to(M2, DAY) == ["02-03 06:45", "02-08 06:45", "02-15 06:45"]
     assert home.to(M1, DAY) == [f"{d('02-02') + timedelta(days=n):%m-%d} 06:45" for n in range(1, 14)]
-    count = briefing.COUNTED_TEXT.format(n="1 Schritt")
-    assert f"{settling.NOTHING_DUE_TEXT}\n{count}" in [text for who, _, text in home.sent if who == M1]
+    count = briefing.counted_text(1)
+    said = [text for who, _, text in home.sent if who == M1]
+    assert (
+        settling.NOTHING_DUE_TEXT in said and sum(count in text for text in said if text.startswith(DAY)) == 1
+    )  # the same number only once
     home.w.close()
 
 
@@ -356,7 +359,7 @@ def test_the_last_question_comes_on_day_13_and_none_about_who_if_there_is_only_o
     home.conn.execute("UPDATE member SET active = 1 WHERE id = ?", (M2,))
     number = todo(home.w, "Kerzen", "02-13", **MINE)
     morning = home.morning("02-13")
-    assert f"erledigt {number}." in morning and WHO in morning.splitlines()[-1]  # below everything else
+    assert f"\n{number} Kerzen" in morning and WHO in morning.splitlines()[-1]  # below everything else
 
 
 def test_another_question_in_the_briefing_goes_first(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -435,11 +438,11 @@ def test_back_never_reaches_behind_a_new_setting_and_names_the_way(home: Home) -
         ("Mitzählen ja", "Mitzählen nein"),
     ):
         number = todo(home.w, "Kerzen kaufen", "02-05", **MINE)
-        assert "Erledigt" in home.say(f"erledigt {number}", "02-02 09:00")
+        assert "erledigt" in home.say(f"erledigt {number}", "02-02 09:00")
         home.ask("birthdays", "02-02 09:01")
         home.say(said, "02-02 09:02")
         assert home.say("zurück") == cli_text.NOT_BACK_TEXT + cli_text.CHANGE_TEXT.format(how=way)
-        assert home.say(way).startswith(("Danke", "Gut, d"))
+        assert home.say(way).startswith(("Danke", "Gut, "))
         found = memory.find_step(home.conn, M1, number)
         assert found is not None and found[2].status == "done"
 
@@ -576,7 +579,7 @@ def test_the_name_of_the_other_parent_is_enough(tmp_path: Path) -> None:
     for said in ("Anna Muster", "ja", "Jonas Muster", "ja", "Schluss"):
         home.say(said)
     home.ask("birthdays")
-    assert "Antworte: ich, Jonas, beide" in home.say("Papa", "02-02 08:00")
+    assert "Sag: ich, Jonas, beide" in home.say("Papa", "02-02 08:00")
     assert home.say("Jonas macht das") == "Danke, notiert: Geburtstage und Geschenke, meistens Jonas."
     home.w.close()
 
@@ -722,7 +725,7 @@ def test_what_counts_as_asked_back_and_in_which_week(home: Home) -> None:
     assert "wartet noch" in home.say("erledigt", "02-02 10:01")  # the choice, and moss does not ask again
     home.say("Fragen")
     family = [home.say("Überspringen") for _ in range(6)]  # what moss asks by itself
-    assert any("An welchem Tag" in reply for reply in family)
+    assert any("Wann wird bei euch" in reply for reply in family)
     home.say("Erinnere mich morgen um 15 Uhr an das Paket")
     assert home.counts() == {"code": 13, "asked": 4}
     home.say("Hilfe", "02-08 00:30")

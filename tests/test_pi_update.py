@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from pi_terminal import paste
 from pi_world import GIT, Pi
 from release_world import valid_artifact
 from signal_world import JONAS, MIKA
@@ -154,6 +155,19 @@ def test_an_update_shows_what_is_new_and_asks(pi):
     assert is_whole(pi, pi.first)
     assert not stops(pi)
     assert not list(pi.outbox.iterdir())
+
+
+def test_no_pager_holds_up_an_update_at_a_terminal(pi):
+    """The one of the Pi waits for a key when it does not know the terminal."""
+    for name in ("less", "pager"):  # the default of git on the Mac and on Debian
+        (pi.folder / "bin" / name).write_text("#!/bin/sh\necho 'Press RETURN to continue'\nexec cat\n")
+        (pi.folder / "bin" / name).chmod(0o755)
+    pi.publish("Noch etwas", {"README": ("", "neu")})
+    home = pi.folder / "home"
+    home.mkdir()
+    screen, _ = paste(home, f"{pi.deploy}/mossd update", ["nein\n"], "Jetzt umstellen?")
+    assert "1 file changed" in screen
+    assert "Press RETURN" not in screen
 
 
 def test_nothing_of_the_new_version_runs_before_the_yes(pi):

@@ -71,9 +71,8 @@ ASK_AT: Final = time(17, 0)  # of a reminder that moss offers by itself
 EVENING: Final = time(20, 0)  # "heute Abend"
 
 OK_TEXT: Final = "Gut."
-ONLY_YES_TEXT: Final = "Soll ich, dann schreib ja, sonst nein."
-TOO_MANY_TEXT: Final = "Dazu passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
-YES_NO: Final = "ja oder nein"
+ONLY_YES_TEXT: Final = "Soll ich? Dann schreib ja, sonst nein."
+TOO_MANY_TEXT: Final = "Da passt zu viel. Schreib bitte ein Wort mehr oder die Nummer."
 ONCE_MORE_TEXT: Final = "Das schreib mir bitte noch einmal allein: {pieces}"
 THEN_ONCE_MORE_TEXT: Final = "Das schreib mir bitte danach noch einmal allein: {pieces}"  # below a question
 NOT_READ_TEXT: Final = "Einen Teil habe ich nicht verstanden. Schreib ihn mir bitte danach noch einmal allein."
@@ -81,9 +80,9 @@ _COME: Final = ", schon da?"  # ends a reminder that moss offers after an order
 NOTHING_TEXT: Final = chat_plans.NOTHING_TEXT
 NOT_HERE_TEXT: Final = "Dazu finde ich bei dir nichts, geändert habe ich nichts."
 NOT_SURE_TEXT: Final = (
-    "Das kann ich nicht zuordnen. Schreib bitte ein Wort mehr oder die Nummer dazu. Alle Nummern zeigt: zeig."
+    "Ich weiß nicht, was du meinst. Schreib bitte ein Wort mehr oder die Nummer dazu. Alle Nummern zeigt: zeig."
 )
-CROSSED_BARE_TEXT: Final = "Das kam vor meiner letzten Nachricht."
+CROSSED_BARE_TEXT: Final = "Das kam noch vor meiner letzten Nachricht."
 
 type Form = Literal["done", "got", "ordered", "there", "used", "asked", "later", "take", "give", "drop", "over"]
 type No = Literal["question", "wish", "denial", "part", "announced", "hearsay", "intent", "other"]
@@ -957,16 +956,18 @@ class _Desk:
             return self._one_step(piece, thing, option)
         if thing.kind == "rhythm":
             self._must(keep.set_done_on(self.conn, self.me, thing.number, thing.day, self.now))
-            return [ended(f"Erledigt: {name}, {day_words(thing.day, self.today)}")]
+            return [ended(f"Danke, {name} ist erledigt, {day_words(thing.day, self.today)}")]
         if thing.kind == "stock":
             self._must(keep.set_stock(self.conn, self.me, thing.number, option.state or 0, self.now))
             is_ = "sind" if "sind" in _keys(piece.text) else "ist"
             if option.state == 1:
                 word = self._word(piece, thing)
-                return [f"{name} {is_} bestellt. Ich frage nicht mehr danach. Ist es da, schreib: {word} {is_} da"]
+                return [f"{name} {is_} bestellt, ich frage nicht mehr danach. Ist es da, schreib: {word} {is_} da"]
             return [
-                f"{name} {is_} wieder da. Ich rechne mit der Menge vom letzten Mal. "
-                f"Stimmt sie nicht, schreib: {thing.text}: 40 Stück, 2 am Tag"
+                (
+                    f"{name} {is_} wieder da. Ich rechne mit der Menge vom letzten Mal. Ist es mehr oder weniger, "
+                    f"schreib: {thing.text}: 40 Stück, 2 am Tag"
+                )
             ]
         if option.action == "move":
             assert option.due_on is not None and option.at is not None  # noqa: S101 - made by `_moved`
@@ -976,7 +977,7 @@ class _Desk:
             day = day_words(option.due_on, self.today)
             return [f"Gut, {name}: Ich erinnere dich am {day} um {until:%H:%M} Uhr."]
         self._must(receipt.settle(self.conn, self.me, "done", self.now, only=thing.number).outcome == "done")
-        return [f"Erledigt: {name}." + ("" if thing.is_sent else f" {self._falls_away(thing)}")]
+        return [f"Danke, {name} ist erledigt." + ("" if thing.is_sent else f" {self._falls_away(thing)}")]
 
     def _falls_away(self, alarm: _Thing) -> str:
         return f"Die Erinnerung am {day_words(alarm.day, self.today)} entfällt."
@@ -986,23 +987,23 @@ class _Desk:
         if option.action == "done":
             said = chat_plans.tick(self.conn, self.me, (n,), self.now)
             self._must(said is not None)
-            more = (said or "").removeprefix(f"Erledigt: {quote(thing.text)}.").strip()
+            more = (said or "").removeprefix(f"Danke, {quote(thing.text)} ist erledigt.").strip()
             told = theirs and keep.report(self.conn, self.me, n, "done", self.now)
-            whose = f", gemeldet von dir für {self.who('den')}. {self._reads()}" if told else "."
-            return [f"Erledigt: {name}{whose}", *([more] if more else [])]
+            whose = f", von dir für {self.who('den')}. {self._reads()}" if told else "."
+            return [f"Danke, {name} ist erledigt{whose}", *([more] if more else [])]
         if option.action == "take":
             self._change(n, "assign", owner="member", assignee=self.me)
             told = theirs and keep.report(self.conn, self.me, n, "assigned", self.now)
-            return [f"{name} steht jetzt bei dir." + (f" {self._reads()}" if told else "")]
+            return [f"Gut, {name} machst du." + (f" {self._reads()}" if told else "")]
         if option.action == "give":
             self._change(n, "assign", owner="member", assignee=self.other)
             keep.report(self.conn, self.me, n, "assigned", self.now)
-            return [f"{name} geht an {self.who('den')}. {self._reads()}"]
+            return [f"Gut, {name} übernimmt {self.who('den')}. {self._reads()}"]
         assert option.due_on is not None  # noqa: S101 - "wait" and "move" have a day
         day = day_words(option.due_on, self.today)
         if option.action == "wait":
             self._must(keep.set_wait(self.conn, self.me, n, option.due_on, None, self.now))
-            return [f"{name} wartet. Am {day} frage ich nach. Ist es da, schreib: erledigt {n}"]
+            return [f"{name} wartet, am {day} frage ich nach. Ist es da, schreib: erledigt {n}"]
         takes, told = self._takes_too(piece, thing), False
         if takes:
             self._change(n, "assign", owner="member", assignee=self.me)
@@ -1010,7 +1011,7 @@ class _Desk:
         if option.due_on != thing.day:
             self._change(n, "move", due_on=option.due_on)
             told = told or (theirs and keep.report(self.conn, self.me, n, "moved", self.now))
-        said = ended(f"{name} {'steht jetzt bei dir und liegt' if takes else 'liegt jetzt'} auf {day}")
+        said = ended(f"{name} machst jetzt du, bis {day}" if takes else f"{name} liegt jetzt auf {day}")
         return [" ".join([said, *self._after(n, option.due_on), *([self._reads()] if told else [])])]
 
     def _after(self, number: int, day: date) -> list[str]:
@@ -1096,7 +1097,7 @@ class _Desk:
         return not others and _GIFT.search(" ".join(_keys(thing.text))) is not None
 
     def _reads_it_then(self) -> str:
-        return f"{_upper(self.who())} liest dann diesen Text."
+        return f"{_upper(self.who())} liest das dann."
 
     def _ask_one(self, piece: _Piece, things: Sequence[_Thing], is_sure: bool) -> _Result | None:
         """One thing, and something does not quite fit, or this form is never done without a question."""
@@ -1109,7 +1110,7 @@ class _Desk:
         if form == "give" and thing.is_private:
             return None
         if form == "take" and (thing.kind == "alarm" or (is_step and thing.owner == self.me)):
-            return _Result(piece.text, lines=(f"{name} steht schon bei dir.",))
+            return _Result(piece.text, lines=(f"{name} machst schon du.",))
         if form == "give" and is_step and thing.owner == self.other:
             return _Result(piece.text, lines=(f"{name} steht schon bei {self.who('dem')}.",))
         if self._stands(piece, thing):
@@ -1152,35 +1153,33 @@ class _Desk:
         how = f"Erinnere mich am {chat_plans._typed_day(when.day, self.now)} um {early:%H:%M} Uhr an {what or 'Termin'}"
         is_step = thing.kind == "step"
         option = Option("done", step_id=thing.number) if is_step else Option("done", reminder_id=thing.number)
-        text = f"An den Termin erinnere ich dich, wenn du schreibst: {how}\nIst {thing.name} erledigt? {YES_NO}"
+        text = f"An den Termin erinnere ich dich, wenn du schreibst: {how}\nIst {thing.name} erledigt?"
         return _Result(piece.text, ask=self._choice([option], text))
 
     def _question(self, piece: _Piece, thing: _Thing, option: Option, is_sure: bool) -> str:
         name, form, is_step = thing.name, piece.form, thing.kind == "step"
         if thing.kind == "rhythm":
-            return f"{name} für {day_words(thing.day, self.today)} erledigt? {YES_NO}"
+            return f"{name} für {day_words(thing.day, self.today)} erledigt?"
         if form == "drop":
-            return (
-                f"{name} streichen? {YES_NO}" if is_step else f"Brauchst du die Erinnerung {name} nicht mehr? {YES_NO}"
-            )
+            return f"{name} streichen?" if is_step else f"Brauchst du die Erinnerung {name} nicht mehr?"
         if form == "give" and is_step:
-            return f"Soll {self.who()} {name} übernehmen? {YES_NO}"
+            return f"Soll {self.who()} {name} übernehmen?"
         if form == "give" and option.due_on is not None:
             when = f"am {day_words(option.due_on, self.today)} um {option.at:%H:%M} Uhr"
             hint = f" {self._reads_it_then()}" if self._may_be_for_them(thing) else ""
-            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern?{hint} {YES_NO}"
+            return f"Soll ich {self.who('den')} statt dir {when} an {name} erinnern?{hint}"
         if form == "take":
-            return f"Übernimmst du {name}? {YES_NO}"
+            return f"Übernimmst du {name}?"
         if form == "later" and option.due_on is not None:
             at = "" if option.at is None else f" um {option.at:%H:%M} Uhr"
             hint = " ".join(["", *self._after(thing.number, option.due_on)]) if is_step else ""
-            return f"Soll ich {name} auf {day_words(option.due_on, self.today)}{at} verschieben?{hint} {YES_NO}"
+            return f"Soll ich {name} auf {day_words(option.due_on, self.today)}{at} verschieben?{hint}"
         if option.action == "wait" and form == "ordered" and option.due_on is not None:
-            return f"Ist {name} bestellt? Dann frage ich erst am {day_words(option.due_on, self.today)} nach. {YES_NO}"
+            return f"Ist {name} bestellt? Dann frage ich erst am {day_words(option.due_on, self.today)} nach."
         if option.action == "wait":
-            return f"Wartest du bei {name} noch auf etwas? {YES_NO}"
+            return f"Wartest du bei {name} noch auf etwas?"
         if thing.kind == "stock":
-            return f"Ist {name} {'bestellt' if option.state == 1 else 'wieder da'}? {YES_NO}"
+            return f"Ist {name} {'bestellt' if option.state == 1 else 'wieder da'}?"
         has_state = any(  # "Müll geht raus": is it out?
             key(word) == "fertig" or ((one := matching.doing_of(word)) is not None and one.kind == "state")
             for word in _WORD.findall(piece.text)
@@ -1193,13 +1192,13 @@ class _Desk:
             or has_state
             or not self.says_done(piece, (thing,))
         ):
-            return f"Ist {name} erledigt? {YES_NO}"
-        return f"Meinst du {name}? {YES_NO}"
+            return f"Ist {name} erledigt?"
+        return f"Meinst du {name}?"
 
     def _bought(self, piece: _Piece, alarm: _Thing, option: Option) -> _Result:
         """Ordered, and the reminder was to buy it: it is done, and moss offers to ask whether it has come."""
         day = self.today + timedelta(days=7)
-        question = f"Soll ich dich am {day_words(day, self.today)} um {ASK_AT:%H:%M} Uhr fragen, ob es da ist? {YES_NO}"
+        question = f"Soll ich dich am {day_words(day, self.today)} um {ASK_AT:%H:%M} Uhr fragen, ob es da ist?"
         return _Result(
             piece.text,
             run=lambda: self._one(piece, alarm, option),
@@ -1210,12 +1209,12 @@ class _Desk:
         name = stock.name
         ordered = Option("stock", entry_id=stock.number, state=1)
         if piece.form == "done":
-            text = f"{name}:\n1 ist bestellt\n2 ist wieder da\nAntworte 1 oder 2."
+            text = f"{name}:\n1 ist bestellt\n2 ist wieder da\nWas davon, 1 oder 2?"
             return _Result(piece.text, ask=self._choice([ordered, replace(ordered, state=2)], text))
         if piece.form == "drop":
             if "mehr" not in (keys := _keys(piece.text)) and any(word.startswith("brauch") for word in keys):
                 return _Result(piece.text, lines=(self._not_ordered(piece, stock),))
-            text = f"Soll ich den Vorrat {name} ganz vergessen? Zurückholen kann ich ihn dann nicht. {YES_NO}"
+            text = f"Soll ich den Vorrat {name} ganz vergessen? Zurückholen kann ich ihn dann nicht."
             return _Result(piece.text, ask=self._choice([Option("forget", entry_id=stock.number)], text))
         return None if piece.form == "over" else self._ask_to_remind(piece, f"{stock.text} bestellen", None)
 
@@ -1224,7 +1223,7 @@ class _Desk:
             return self._ask_to_remind(piece, rhythm.text, max(rhythm.day, self.today), is_due=True)
         only = Option("did", entry_id=rhythm.number, due_on=rhythm.day)
         on = day_words(rhythm.day, self.today)
-        text = f"{rhythm.name}:\n1 nur am {on} auslassen\n2 ganz vergessen\nAntworte 1 oder 2."
+        text = f"{rhythm.name}:\n1 nur am {on} auslassen\n2 ganz vergessen\nWas davon, 1 oder 2?"
         return _Result(piece.text, ask=self._choice([only, Option("forget", entry_id=rhythm.number)], text))
 
     def _ask_to_remind(
@@ -1240,7 +1239,7 @@ class _Desk:
         is_other = piece.form == "give"
         whom = self.who("den") if is_other else "dich"
         on = "heute" if day == self.today and is_due else f"am {day_words(day, self.today)}"
-        said = f"Soll ich {whom} {on} um {at:%H:%M} Uhr an {quote(text)} erinnern? {YES_NO}"
+        said = f"Soll ich {whom} {on} um {at:%H:%M} Uhr an {quote(text)} erinnern?"
         return _Result(piece.text, ask=self._offer(text, day, said, self.other if is_other else None, at, about))
 
     # ---- the other rows ----
@@ -1254,13 +1253,13 @@ class _Desk:
             ordered = Option("stock", entry_id=stock.number, state=1)
             if not is_sure:
                 option = replace(ordered, state=3)
-                return _Result(piece.text, ask=self._choice([option], f"Ist {stock.name} aufgebraucht? {YES_NO}"))
+                return _Result(piece.text, ask=self._choice([option], f"Ist {stock.name} aufgebraucht?"))
 
             def run() -> list[str]:
                 self._must(keep.set_stock(self.conn, self.me, stock.number, 3, self.now))
                 return [f"{stock.name} ist aufgebraucht."]
 
-            return _Result(piece.text, run=run, ask=self._choice([ordered], f"Schon bestellt? {YES_NO}"))
+            return _Result(piece.text, run=run, ask=self._choice([ordered], "Schon bestellt?"))
         if stocks or any(t.kind == "rhythm" for one in found for t in one.things):
             return None
         said = matching.read(piece.rest, self.people)
@@ -1271,8 +1270,7 @@ class _Desk:
             return None
         word, day = _upper(word), self.today + timedelta(days=1)
         text = (
-            f"{quote(word)} steht nicht bei meinen Vorräten. "
-            f"Soll ich dich morgen um {ASK_AT:%H:%M} Uhr daran erinnern? {YES_NO}"
+            f"{quote(word)} steht nicht bei euren Vorräten. Soll ich dich morgen um {ASK_AT:%H:%M} Uhr daran erinnern?"
         )
         return _Result(piece.text, ask=self._offer(f"{word} kaufen", day, text))
 
@@ -1308,9 +1306,7 @@ class _Desk:
         found = [one for one in self.look(piece, proposed) if one.is_clean and one.hit.where != "title"]
         if len(found) == 1 and piece.form not in ("later", "drop"):
             [step] = found[0].things
-            text = (
-                f"{step.number} gehört zu einem Vorschlag, den ihr noch nicht bestätigt habt. Schreib: ja {step.plan}"
-            )
+            text = f"{step.number} gehört zu einem Vorschlag, der noch nicht eingeplant ist. Einplanen: ja {step.plan}"
             return _Result(piece.text, lines=(text,))
         return self._ahead_of_time(piece) or self._appointment(piece)
 
@@ -1376,7 +1372,7 @@ class _Desk:
                 if thing.owner is not None:
                     whose = ", bei dir" if thing.owner == self.me else f", bei {self.who('dem')}"
                 elif thing.is_open:
-                    whose = ", frei"
+                    whose = f", {briefing.NOBODY_TEXT}"
                 whose += chat_plans.wait_text(keep.waits(self.conn, self.me).get(thing.number), self.today)
             until = "" if thing.kind == "alarm" else f", bis {day_words(thing.day, self.today)}"
             lines.append(ended(f"Noch offen: {thing.name}{whose}{until}"))
@@ -1432,7 +1428,7 @@ def _list(heading: str, pairs: Sequence[tuple[_Thing, Option]], today: date) -> 
         elif thing.kind == "rhythm":
             beside = f" ({day_words(thing.day, today)})"
         lines.append(f"{n} {quote(thing.text)}{beside}")
-    how = "Antworte 1, 2, beide oder keins." if len(pairs) == 2 else "Antworte zum Beispiel 1, alle oder keins."
+    how = "Was davon: 1, 2, beide oder keins?" if len(pairs) == 2 else "Was davon? Zum Beispiel 1, alle oder keins."
     return "\n".join([heading, *lines, how])
 
 
@@ -2018,13 +2014,13 @@ def _remind_other(desk: _Desk, text: str) -> str | None:
     said = "Erinnere mich" + re.sub(r"\bans\b", "an", m[1], flags=re.IGNORECASE)
     read = brain.by_code(said, datetime.fromtimestamp(desk.now, TZ))
     if not isinstance(read, brain.Offer):
-        return f"Wann soll ich {who} woran erinnern? Schreib zum Beispiel: Erinnere {who} morgen um 15 Uhr an …"
+        return f"Wann soll ich {who} woran erinnern? Zum Beispiel: Erinnere {who} morgen um 15 Uhr an …"
     confirm.offer(desk.conn, desk.me, read.proposal, desk.now, desk.other)
     chat_plans.end_talk(desk.me)
     at = read.proposal.at.astimezone(TZ)
     return (
-        f"Erinnerung für {who} am {day_words(at.date(), desk.today)} um {at:%H:%M} Uhr: "
-        f"{quote(read.proposal.text)}. {who} sieht, dass sie von dir kommt. Richtig? {YES_NO}"
+        f"Soll ich {who} am {day_words(at.date(), desk.today)} um {at:%H:%M} Uhr an {quote(read.proposal.text)} "
+        f"erinnern? {who} sieht dann, dass es von dir kommt."
     )
 
 
@@ -2165,7 +2161,7 @@ def answer(
     if not places:
         if size == 1 and (options[0].action, options[0].state) == ("stock", 1):
             confirm.choose(conn, member_id, (), now)
-            return "Gut. Es steht im Briefing, bis es bestellt ist."
+            return "Gut, es bleibt im Briefing, bis es bestellt ist."
         return None
     before = {one.number: one for one in desk.open_things if one.kind == "step"}
     is_told = False
@@ -2189,7 +2185,7 @@ def answer(
             if stock.kind == "stock" and stock.number in stocks:
                 if matching.is_same_thing(stock.text, alarm.text, desk.people):
                     if receipt.settle(conn, member_id, "done", now, only=alarm.number).outcome == "done":
-                        lines.insert(1, f"Erledigt: {alarm.name}.")
+                        lines.insert(1, f"Danke, {alarm.name} ist erledigt.")
     done = {one.option.step_id for one in answered.chosen if (one.outcome, one.option.action) == ("done", "done")}
     for alarm in [one for one in desk.open_things if one.kind == "alarm"] if done else []:
         if any(matching.is_same_thing(before[n].text, alarm.text, desk.people) for n in done if n in before):
@@ -2455,7 +2451,7 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
         gone = memory.Gone("thought", one.number, one.state, one.month)
         if confirm.gather(conn, member_id, memory.Gathered("forget", gone), now):
             chat_plans.end_talk(member_id)
-            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? {GONE_TEXT} {YES_NO}"
+            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? {GONE_TEXT}"
     if len(found) == 1:
         [one] = found.values()
         return f"Dazu passt dein Gedanke {one.number} {quote(one.text)}. Ist er erledigt, schreib: Vergiss {one.number}"
@@ -2468,7 +2464,7 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
     return NOT_SURE_TEXT if is_doubtful else NOTHING_TEXT
 
 
-GONE_TEXT: Final = "Dann vergesse ich ihn, das geht nicht zurück."
+GONE_TEXT: Final = "Dann vergesse ich ihn, zurück geht das nicht."
 
 
 def _ends(said: matching.Said, hit: matching.Hit, thought: str, people: Sequence[tuple[str, ...]]) -> bool:
@@ -2721,7 +2717,7 @@ def _meant(desk: _Desk, part: brain.Part, things: Sequence[_Thing]) -> _Result |
     if form == "used":
         options = [(one, Option("stock", entry_id=one.number, state=3)) for one in found]
         if len(options) == 1:
-            return _Result("", ask=desk._choice([options[0][1]], f"Ist {found[0].name} aufgebraucht? {YES_NO}"))
+            return _Result("", ask=desk._choice([options[0][1]], f"Ist {found[0].name} aufgebraucht?"))
         if len(options) > confirm.MOST_OPTIONS:
             return _Result("", lines=(TOO_MANY_TEXT,))
         return _Result("", ask=desk._choice([o for _, o in options], _list(_WHICH[form], options, desk.today)))
@@ -2749,7 +2745,7 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
         if step.status == "done":
             if one.what != "done":
                 continue
-            text = f"{_upper(who)} hat gemeldet: {name} ist erledigt. Stimmt nicht? Schreib: {n} ist noch offen"
+            text = f"{_upper(who)} sagt, {name} ist erledigt. Stimmt nicht? Schreib: {n} ist noch offen"
         elif one.what == "reopened":
             text = f"{_upper(who)} sagt: {name} ist noch offen."
         elif one.what == "done":
@@ -2757,7 +2753,7 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
         elif one.what == "moved" and step.owner == "member" and step.member_id == member_id:
             text = ended(f"{_upper(who)} hat {name} verschoben, auf {day_words(step.due_on, today)}")
         elif step.owner == "member" and step.member_id == member_id:
-            text = f"{name} liegt jetzt bei dir, von {whom}. Passt es nicht, schreib: der andere {n}"
+            text = f"{name} machst jetzt du, abgegeben von {whom}. Passt es nicht, schreib: der andere {n}"
         elif step.owner == "member":
             text = f"{name} macht jetzt {who}."
         else:

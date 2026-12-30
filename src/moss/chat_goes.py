@@ -24,12 +24,12 @@ from moss.brain import Engine
 from moss.briefing import Appointment, Line, Part
 from moss.chat_dates import _Thing
 from moss.chat_plans import day_words, key
-from moss.cli_text import BACK_HINT, GATHERED_TEXT, YES_NO_TEXT, quote
+from moss.cli_text import BACK_HINT, GATHERED_TEXT, quote
 from moss.keep import Done, SaidGoes
 from moss.memory import AskedGoes, Fact, Gathered, Goes
 from moss.scheduler import TZ
 
-EVERY_TEXT: Final = "Für jede Woche kann ich mir das noch nicht merken, nur für einen Tag."
+EVERY_TEXT: Final = "Jede Woche kann ich mir das noch nicht merken, nur für einen Tag."
 EXAMPLE_TEXT: Final = " Schreib zum Beispiel: "
 CANNOT_TEXT: Final = (
     "Wer wann ein Kind nimmt, bringt oder holt, kann ich mir nicht merken. "
@@ -480,7 +480,7 @@ def _ask_about(conn: sqlite3.Connection, member_id: int, found: Appointment, sai
     if before not in ("", says):
         was = chat_known.who_goes(conn, member_id, found.title, found.day, today, moved_to=day)
         lines.append(f"Bisher steht da: {_ended(was)}")
-    lines.append(f"Soll ich das eintragen? Ihr lest es dann beide. {YES_NO_TEXT}")
+    lines.append("Soll ich das eintragen? Ihr lest es dann beide.")
     return "\n".join(lines)
 
 
@@ -500,7 +500,7 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
             return ""  # the appointment itself is not there any more
         day, today = _now_on(conn, member_id, there[0]), datetime.fromtimestamp(now, TZ).date()
         says = chat_known.who_goes(conn, member_id, there[0].title, there[0].day, today, moved_to=day)
-        return f"Bei mir steht jetzt: {_ended(f'{_place(conn, member_id, there[0], now)}: {says or NOBODY_TEXT}')}"
+        return f"Notiert: {_ended(f'{_place(conn, member_id, there[0], now)}: {says or NOBODY_TEXT}')}"
     return _changed(conn, member_id, Appointment(done.days[0], done.texts[0]), now)
 
 
@@ -551,7 +551,7 @@ def _not_any_more(
     left = chat_known.goes_text(conn, member_id, new)
     then = f" Dann steht da: {_ended(left)}" if left else ""
     place = _place(conn, member_id, found, now)
-    return f"Bei mir steht: {_ended(f'{place}: {was}')}\nSoll ich das wegnehmen?{then} {YES_NO_TEXT}"
+    return f"Bei mir steht: {_ended(f'{place}: {was}')}\nSoll ich das wegnehmen?{then}"
 
 
 def _who_text(conn: sqlite3.Connection, member_id: int, said: _Said, things: Sequence[_Thing], now: int) -> str | None:

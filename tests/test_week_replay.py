@@ -30,7 +30,7 @@ SCRIPT = ROOT / "scripts" / "week_replay.py"
 SRC = ROOT / "src" / "moss"
 
 MORNING, WEEK = "Guten Morgen.", "Eure Woche,"
-BIN, OPEN = "„Papiertonne rausstellen“, morgen", "Heute noch offen: "
+BIN, OPEN = "Papiertonne rausstellen, morgen", "Heute noch offen: "
 HELLO = "Hallo! Ich bin moss"
 BOTH_BEFORE = [
     *[("Anna", "02-01 06:45", HELLO), ("Jonas", "02-01 06:45", HELLO)],
@@ -169,10 +169,12 @@ def test_z4_a_morning_and_a_sunday_through_the_real_entry(tmp_path: Path) -> Non
     first = conn.execute("SELECT min(due_on) FROM step").fetchone()[0]
     number = conn.execute("SELECT id FROM entry WHERE kind = 'plan'").fetchone()[0]
     conn.close()
-    assert "Eingeplant: „Laternenfest“." in start(path, f"{today} 12:00", f"zeig {number}", f"ja {number}")
+    assert "Gut, „Laternenfest“ ist eingeplant." in start(path, f"{today} 12:00", f"zeig {number}", f"ja {number}")
     assert start(path, f"{first} 06:44") == ""
     morning = start(path, f"{first} 06:45")
-    assert morning.startswith("Guten Morgen. Heute, ") and "„Laterne basteln“ („Laternenfest“), offen" in morning
+    assert (
+        morning.startswith("Guten Morgen. Heute, ") and "Laterne basteln (Laternenfest), macht noch niemand" in morning
+    )
     assert start(path, f"{first} 06:50") == ""  # once
 
 

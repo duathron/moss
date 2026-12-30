@@ -28,7 +28,7 @@ from moss.cli_text import CLAUDE_NOTICE
 from moss.memory import Gathered
 
 UNCLEAR = Reading("unklar", None, None)
-KEPT, LAPSED, PARTY = "Festgehalten", "„das Bastelgeld“", "„Fasching in der Kita“ war"
+KEPT, LAPSED, PARTY = "Notiert", "„das Bastelgeld“", "„Fasching in der Kita“ war"
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ def test_a_lapsed_offer_is_told_once(live: Live, asked: str, rounds: tuple[str, 
 def test_an_ok_that_comes_too_late_has_had_its_answer(live: Live) -> None:
     live.go("02-09 06:45")
     say(live, "Erinnere mich am Freitag um 8 Uhr an das Bastelgeld", "02-09 12:00")
-    assert "Gespeichert" not in say(live, "ok", "02-09 12:11")
+    assert "Gut, ich erinnere" not in say(live, "ok", "02-09 12:11")
     live.go("02-09 12:12", "02-10 06:45")
     assert not any("Bastelgeld" in text for _, _, text in live.sent) and live.w.reminders() == []
 
@@ -226,7 +226,7 @@ def test_a_plan_that_was_called_off_is_not_asked_about_and_the_named_sentence_wo
     named = re.findall(r"Ist alles erledigt, schreib: (.+?)\.", text)
     assert named == ["Geburtstag Mika ist erledigt", f"erledigt {last}"]
     for one in named:
-        assert "nicht verstanden" not in say(live, one, "02-10 07:00"), one
+        assert "komme ich nicht mit" not in say(live, one, "02-10 07:00"), one
 
 
 def test_what_is_only_about_today_is_no_thought(live: Live) -> None:

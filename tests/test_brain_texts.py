@@ -23,26 +23,26 @@ from moss.memory import Fact
 from moss.privacy import NotSent
 from moss.visible import one_form, plain
 
-UNKNOWN = "Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht."
+UNKNOWN = "Da komme ich nicht mit. Magst du es anders sagen?"
 HEALTH = (
-    "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Schreib mir bitte Tag, Uhrzeit und Text, "
+    "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Sag mir Tag, Uhrzeit und Text, "
     "zum Beispiel: Erinnere mich am Freitag um 14 Uhr an den Zahnarzt."
 )
 LETTER = (
-    "In dem Text geht es auch um Gesundheit, darum schicke ich ihn nicht an Claude. Schreib mir bitte in einem "
+    "Da geht es auch um Gesundheit, darum schicke ich den Text nicht an Claude. Schreib mir in einem "
     "eigenen Satz, woran ich dich wann erinnern soll."
 )
 DOWN = (
-    "Ich kann gerade nicht nachdenken. Einfache Sätze verstehe ich trotzdem, zum Beispiel: "
+    "Nachdenken kann ich gerade nicht. Einfache Sätze gehen trotzdem, zum Beispiel: "
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 QUOTA = (
-    "Mein Kontingent für Claude ist gerade aufgebraucht. Einfache Sätze verstehe ich weiter, zum Beispiel: "
+    "Mein Kontingent für Claude ist gerade aufgebraucht. Einfache Sätze gehen weiter, zum Beispiel: "
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 DAMAGED = (
     "Mein Gedächtnis ist beschädigt. Wer moss eingerichtet hat, muss es sich ansehen. Bis dahin schicke ich nichts an "
-    "Claude. Deine Erinnerungen kommen weiter, und einfache Sätze verstehe ich auch, zum Beispiel: "
+    "Claude. Deine Erinnerungen kommen weiter, und einfache Sätze gehen auch, zum Beispiel: "
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 NOTICE = (
@@ -50,9 +50,9 @@ NOTICE = (
     "den USA. Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich "
     "nicht. Gespeichert wird nur, was du mit ja bestätigst."
 )
-WHEN = "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+WHEN = "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 WHEN_PARCEL = (
-    "Wann soll ich dich an ‚das Paket‘ erinnern? Schreib es mir bitte in einem Satz, zum Beispiel: "
+    "Wann soll ich dich an ‚das Paket‘ erinnern? Schreib es mir in einem Satz, zum Beispiel: "
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 OPEN = "Kannst du mich morgen um 15 Uhr an das Paket erinnern?"
@@ -125,14 +125,15 @@ def test_f16_a_fault_of_our_own_and_the_pause(w: World) -> None:
 
 
 def test_f16_without_a_release_or_an_access_it_is_as_before(w: World) -> None:
-    assert say(w, OPEN, released=False) == say(w, OPEN, access=False) == UNKNOWN
+    assert say(w, OPEN, released=False) == UNKNOWN
+    assert say(w, OPEN, access=False) == cli_text.UNKNOWN_AGAIN_TEXT
 
 
 def test_family_a_damaged_memory_says_that_it_needs_repair(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory, "lists_intact", lambda conn: False)
     assert say(w, OPEN) == DAMAGED
     assert say(w, ASKS, delay=1) == WHEN
-    assert say(w, SENTENCE, delay=2).startswith("Erinnerung am ")
+    assert say(w, SENTENCE, delay=2).startswith("Soll ich dich am ")
 
 
 def test_family_a_locked_database_is_not_called_a_damage(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,7 +143,7 @@ def test_family_a_locked_database_is_not_called_a_damage(w: World, monkeypatch: 
     with monkeypatch.context() as patch:
         patch.setattr(memory, "names", locked)
         assert say(w, OPEN) == DOWN
-    assert say(w, OPEN, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"), delay=1).startswith("Erinnerung am ")
+    assert say(w, OPEN, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"), delay=1).startswith("Soll ich dich am ")
 
 
 def test_family_reminders_still_come_while_the_memory_is_damaged(w: World) -> None:
@@ -185,12 +186,12 @@ def test_f16_every_cell_of_the_table(reason: str, reply: str) -> None:
 def test_d10_the_question_for_the_time_names_the_text_and_shows_a_sentence_the_code_understands(w: World) -> None:
     assert say(w, ASKS, Reading("erinnerung", "bald", "das Paket")) == WHEN_PARCEL
     example = WHEN_PARCEL.split("zum Beispiel: ")[1]
-    assert say(w, example, delay=1).startswith("Erinnerung am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“")
+    assert say(w, example, delay=1).startswith("Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „das Paket“ erinnern?")
 
 
 @pytest.mark.parametrize("text", [cli_text.HEALTH_TEXT, QUOTA, DAMAGED, WHEN])
 def test_d10_every_example_is_understood_by_the_code(text: str) -> None:
-    assert isinstance(by_code(text.split("zum Beispiel: ")[1], NOW_DT), Offer)
+    assert isinstance(by_code(re.split("[zZ]um Beispiel: ", text)[1], NOW_DT), Offer)
 
 
 @pytest.mark.parametrize(
@@ -210,8 +211,8 @@ def test_d10_the_code_understands_the_example_with_any_text(text: str) -> None:
 
 def an_h(number: str) -> str:
     return (
-        f"Bei „{number}“ weiß ich nicht, ob du eine Uhrzeit oder eine Hausnummer meinst, deshalb schicke ich es nicht "
-        "an Claude. Schreib die Uhrzeit bitte mit „Uhr“, zum Beispiel: Erinnere mich am Freitag um 19 Uhr an den "
+        f"„{number}“: Ist das eine Uhrzeit oder eine Hausnummer? Weil ich es nicht weiß, schicke ich es nicht "
+        "an Claude. Mit „Uhr“ ist es klar, zum Beispiel: Erinnere mich am Freitag um 19 Uhr an den "
         "Elternabend."
     )
 

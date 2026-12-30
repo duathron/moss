@@ -39,9 +39,12 @@ sonst "anlass".
 - warum_jetzt: ein kurzer, freundlicher Satz, höchstens 80 Zeichen, was davon eilig ist und was Zeit hat, zum \
 Beispiel "Eilig ist nur der Ort."
 - schritte: 1 bis 12 Schritte in der Reihenfolge ihrer Tage, lieber wenige, die zählen. Jeder ist eine Sache, die \
-jemand tun und abhaken kann, höchstens 180 Zeichen. Rechne Vorlauf ein für das, was ausgebucht, ausverkauft oder lange \
-unterwegs sein kann. Der Tag liegt nie vor heute und vor dem Anlass, dem der Schritt dient. Nur was hinterher \
-dazugehört, zum Beispiel etwas Geliehenes zurückgeben, darf bis 14 Tage nach dem Zieltag liegen.
+jemand tun und abhaken kann, und nur ein kurzer Ausdruck wie auf einem Merkzettel: meist unter 60 Zeichen, nie über \
+180, ohne Punkt am Ende, zum Beispiel "Uhrzeit und Ort der Feier festlegen". Kein zweiter Satz und keine Erklärung \
+dahinter: Was eilig ist, steht in warum_jetzt, was noch zu klären ist, wird eine Frage. Rechne Vorlauf ein \
+für das, was ausgebucht, ausverkauft oder lange unterwegs sein kann. Der Tag liegt nie vor heute und vor dem \
+Anlass, dem der Schritt dient. Nur was hinterher dazugehört, zum Beispiel etwas Geliehenes zurückgeben, darf bis \
+14 Tage nach dem Zieltag liegen.
 - Steht ein Schritt schon bei einem anderen Vorhaben, dann schreib ihn nicht noch einmal, außer wenn ein \
 Elternteil weg ist (siehe unten). Dieselbe Sache steht auch \
 hier nur in einem Schritt.
@@ -72,8 +75,10 @@ Fragen
 andere erst kurz vor ihrem Schritt.
 - schritt sagt, für welchen Schritt ihr die Antwort braucht: 1 ist der erste in schritte. Gehört sie zu keinem, steht \
 dort null.
-- annahme sagt, womit du planst, wenn niemand antwortet: ein paar Wörter, die hinter "Ich plane mit:" passen, zum \
-Beispiel "zu Hause" oder "etwa acht Kindern". Gibt es nichts Vernünftiges, steht dort null.
+- annahme sagt, womit du planst, wenn niemand antwortet. Die Eltern lesen sie ohne die Frage, hinter "Ich plane erst \
+mal so:". Darum sagt sie selbst, worum es geht, in ein paar Wörtern ohne Punkt am Ende: "ihr feiert zu Hause", "etwa \
+acht Kinder kommen", "zwei Nächte bis Ostermontag", "die Unterkunft ist noch nicht gebucht". Nur "zu Hause", "noch \
+nicht" oder "ja" versteht dort niemand. Gibt es nichts Vernünftiges, steht dort null.
 - Eine Frage fragt eine Sache und ist ohne den Rest verständlich, höchstens 180 Zeichen.
 - Frag nichts, was in den Texten steht, auch keinen Tag und keine Uhrzeit. Frag nichts, was sich aus zwei Texten \
 ausrechnen lässt, zum Beispiel ob zwei Termine sich überschneiden: Rechne es aus und nutz das Ergebnis im Schritt oder \
@@ -142,8 +147,10 @@ als Frage.
 - Nach dem Essen fragst du nur, wenn die Familie selbst Gäste bewirtet. Dann passt höchstens diese eine Frage: \
 "Gibt es etwas, das ein Kind nicht essen darf?" Ist die Familie woanders eingeladen oder geht sie nur hin, dann frag \
 nichts dazu.
-- Schreib Deutsch, schlicht und freundlich, und sprich die Eltern mit "ihr" an. Keine Ausrufezeichen, keine Emojis, \
-keine Links, kein Vorwurf."""
+- Schreib Deutsch, so wie eine gute Assistenz am Handy tippt: kurz, locker, direkt. In warum_jetzt \
+und in den Fragen ein Gedanke je Satz, im Zweifel der kürzere Satz; ein Schritt ist gar kein Satz. \
+Keine Floskeln, keine Gefühle, kein Amtsdeutsch. Sprich die Eltern mit "ihr" an. \
+Keine Ausrufezeichen, keine Emojis, keine Links, kein Vorwurf."""
 
 SCHEMA: Final = {
     "type": "object",

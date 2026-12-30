@@ -82,8 +82,8 @@ def number_in(line: str) -> int:
 def test_4_8_a_told_rule_waits_for_the_yes_and_has_its_own_group(live: Live) -> None:
     word = "neue Regel:"
     assert say(live, f"{word}Zu Geburtstagen schenken wir ein Buch") == (
-        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Ich halte mich beim Planen daran, ihr könnt sie "
-        "beide schon jetzt lesen. Richtig? Antworte ja oder nein."
+        "Eure neue Regel: „Zu Geburtstagen schenken wir ein Buch“. Daran halte ich mich beim Planen, und ihr könnt sie "
+        "beide schon jetzt lesen. Passt das so?"
     )
     [waits] = memory.entries(live.w.conn, SHARED, "fact", "proposed")
     say(live, "ja")
@@ -106,7 +106,7 @@ def test_4_8_null_another_sentence_is_no_rule(live: Live) -> None:
 def test_4_9_what_is_known_becomes_a_rule_at_once(live: Live) -> None:
     text = "Schuhe bleiben im Flur"
     known = active(live.w.conn, Fact("circumstance", text))
-    assert say(live, f"Regel: {text}") == "Das weiß ich schon. Ab jetzt gilt es als eure Regel."
+    assert say(live, f"Regel: {text}") == "Das weiß ich schon, ab jetzt gilt es als eure Regel."
     assert memory.rules(live.w.conn, M1) == {known}
     assert say(live, "Was weißt du über Regeln?").count(text) == 1 and text not in say(
         live, "Was weißt du über Umstände?"
@@ -115,7 +115,7 @@ def test_4_9_what_is_known_becomes_a_rule_at_once(live: Live) -> None:
 
 def test_4_9_null_a_circumstance_without_a_yes_is_asked_about(live: Live) -> None:
     waits = add(live.w.conn, Fact("circumstance", "Schuhe bleiben im Flur"))
-    assert say(live, "Regel: Schuhe bleiben im Flur").endswith("Richtig? Antworte ja oder nein.")
+    assert say(live, "Regel: Schuhe bleiben im Flur").endswith("Passt das so?")
     assert memory.rules(live.w.conn, M1) == {waits}
 
 
@@ -411,7 +411,7 @@ def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live, caplog: 
     for member in (M1, M2):
         texts = [text for who, _, text in live.sent if who == member]
         assert sum(text.count("Buch besorgen") for text in texts) == 1
-        assert any(f"{other} „Ich merke mir: Oma kommt mittwochs." in text for text in texts)  # as before
+        assert any(f"{other} „Oma kommt mittwochs" in text for text in texts)  # as before
     assert "Buch" not in caplog.text and "Geburtstag" not in caplog.text
 
 

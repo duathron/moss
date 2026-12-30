@@ -21,7 +21,7 @@ from moss.app import run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import DROPPED_PREFIX, NOT_OPEN_TEXT, UNKNOWN_TEXT
+from moss.cli_text import DROPPED_PREFIX, NOT_OPEN_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.memory import EntryError, Word
 from moss.visible import is_visible
 
@@ -61,16 +61,18 @@ def questions(w: World) -> int:
 def test_t3_a_bare_ja_activates_nothing_even_with_one_open_proposal(w: World) -> None:
     number = add(w.conn, plan())
     assert say(w, "ja") == UNKNOWN_TEXT
-    assert say(w, "nein") == UNKNOWN_TEXT
+    assert say(w, "nein") == UNKNOWN_AGAIN_TEXT
     assert status(w, number) == "proposed"
     seen(w.conn, number)
-    assert say(w, f"ja {number}") == "Eingeplant: „Laternenfest“."  # positive control: it could have been activated
+    assert (
+        say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
+    )  # positive control: it could have been activated
 
 
 def test_t4_a_ja_to_a_reminder_leaves_the_old_proposal_alone(w: World) -> None:
     number = add(w.conn, plan(), now=NOW - 3 * DAY)
     say(w, SENTENCE)
-    assert say(w, "ja", delay=5).startswith("Gespeichert: ")
+    assert say(w, "ja", delay=5).startswith("Gut, ich erinnere dich am ")
     assert len(w.reminders()) == 1
     assert status(w, number) == "proposed"
 
@@ -84,7 +86,7 @@ def test_t5_the_short_question_holds_ten_minutes_both_ways(w: World, delay: int,
     ask(w, "activate", entry_id=number)
     reply = say(w, "ja", delay=delay)
     expired = "Das ist mehr als 10 Minuten her. Der Vorschlag bleibt offen."
-    assert reply == ("Eingeplant: „Laternenfest“." if ok else expired)
+    assert reply == ("Gut, „Laternenfest“ ist eingeplant." if ok else expired)
     assert status(w, number) == ("active" if ok else "proposed")
     assert questions(w) == 0
     if ok:
@@ -96,7 +98,7 @@ def test_t5_only_the_very_next_message_counts(w: World) -> None:
     number = add(w.conn, plan())
     ask(w, "activate", entry_id=number)
     assert say(w, "Soso") == "Der Vorschlag bleibt offen.\n" + UNKNOWN_TEXT
-    assert say(w, "ja", delay=1) == UNKNOWN_TEXT
+    assert say(w, "ja", delay=1) == UNKNOWN_AGAIN_TEXT
     assert status(w, number) == "proposed"
 
 
@@ -123,7 +125,7 @@ def test_t5b_a_message_from_moss_ends_the_question(w: World, nudge: bool) -> Non
     assert say(w, "ja", delay=61) == UNKNOWN_TEXT
     assert status(w, number) == "active"
     assert questions(w) == 1  # the question to the other parent, who got nothing
-    assert say(w, "ja", delay=62, member=M2) == "Vergessen. Der Eintrag ist gelöscht."
+    assert say(w, "ja", delay=62, member=M2) == "Vergessen und gelöscht."
 
 
 def test_t5b_the_question_is_gone_before_the_message_leaves(w: World) -> None:
@@ -173,10 +175,10 @@ QUESTIONS: dict[str, tuple[dict[str, Any], str]] = {
 @pytest.mark.parametrize(
     ("action", "text", "starts"),
     [
-        ("activate", SENTENCE, "Erinnerung am Sa, 16.01.2027 um 15:00 Uhr"),
-        ("forget", "später", "Gut, ich erinnere dich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
+        ("activate", SENTENCE, "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr"),
+        ("forget", "später", "Gut, ich melde mich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
         ("done", "Wie wird das Wetter", UNKNOWN_TEXT),
-        ("move", "Pause", "Pause bis 11:00 Uhr."),
+        ("move", "Pause", "Gut, bis 11:00 Uhr ist Ruhe"),
     ],
 )
 def test_t5c_another_message_is_processed_and_nothing_else_happens(
@@ -203,8 +205,8 @@ def test_t5c_another_message_is_processed_and_nothing_else_happens(
 @pytest.mark.parametrize(
     ("text", "reply"),
     [
-        ("ja", "Das konnte ich nicht speichern."),
-        ("nein", "Verworfen. Es wurde nichts gespeichert."),
+        ("ja", "Das Speichern hat nicht geklappt."),
+        ("nein", "Gut, dann nicht. Gespeichert ist nichts."),
         ("Soso", DROPPED_PREFIX + UNKNOWN_TEXT),
     ],
 )
@@ -238,10 +240,10 @@ def test_t7_the_accepted_spellings(w: World, text: str, left: str) -> None:
     assert status(w, 14) == left
 
 
-UNSURE = "Das ist mir nicht eindeutig. Es hat sich nichts geändert. Schreib bitte nur das Wort und die Nummer."
+UNSURE = "Da bin ich mir nicht sicher. Geändert habe ich nichts. Schreib bitte nur das Wort und die Nummer."
 EVERYTHING_ELSE = {  # without a readable number, with two answers, or with numbers that are not open
     "14": UNKNOWN_TEXT,
-    "ja 1 4": f"{NOT_OPEN_TEXT} Es hat sich nichts geändert.",
+    "ja 1 4": f"{NOT_OPEN_TEXT} Geändert habe ich nichts.",
     **dict.fromkeys(("ja 014", "ja nein 14", "ja 1400000000"), UNSURE),
 }
 
@@ -253,14 +255,14 @@ EVERYTHING_ELSE = {  # without a readable number, with two answers, or with numb
 def test_t7_everything_else_is_no_numbered_answer(w: World, text: str) -> None:
     fourteen(w)
     reply = say(w, text)
-    asks = "Es hat sich nichts geändert. Meinst du „Laternenfest“? Dann schreib: "  # part V8 asks what was meant
+    asks = "Geändert habe ich nichts. Meinst du „Laternenfest“? Dann schreib: "  # part V8 asks what was meant
     assert reply == EVERYTHING_ELSE.get(text, asks + ("nein 14" if text.startswith("nein") else "ja 14"))
     assert status(w, 14) == "proposed"
 
 
 def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
     assert say(w, "ja 999999999") == NOT_OPEN_TEXT
-    assert say(w, "ja 9999999999").startswith("Das ist mir nicht eindeutig. Es hat sich nichts geändert.")
+    assert say(w, "ja 9999999999").startswith("Da bin ich mir nicht sicher. Geändert habe ich nichts.")
 
 
 # T7b: a numbered answer while an offer or another question waits
@@ -268,21 +270,21 @@ def test_t7_nine_digits_are_a_number_and_ten_are_not(w: World) -> None:
 
 @pytest.mark.parametrize(
     ("text", "result", "left"),
-    [("ja 1", "Eingeplant: „Laternenfest“.", "active"), ("ja 99", NOT_OPEN_TEXT, "proposed")],
+    [("ja 1", "Gut, „Laternenfest“ ist eingeplant.", "active"), ("ja 99", NOT_OPEN_TEXT, "proposed")],
 )
 def test_t7b_the_reply_names_both_the_proposal_and_the_lost_reminder(
     w: World, text: str, result: str, left: str
 ) -> None:
     seen(w.conn, add(w.conn, plan()))
     say(w, SENTENCE)
-    assert say(w, text) == "Die Erinnerung von eben habe ich nicht gespeichert.\n" + result
+    assert say(w, text) == "Die Erinnerung von eben ist nicht gespeichert.\n" + result
     assert (w.pending(), w.reminders(), status(w, 1)) == ([], [], left)
 
 
 def test_a_numbered_answer_drops_another_short_question_and_says_so(w: World) -> None:
     oma, fest = active(w.conn, person("Oma Muster")), seen(w.conn, add(w.conn, plan()))
     ask(w, "forget", entry_id=oma)
-    assert say(w, f"ja {fest}") == "Nichts vergessen.\nEingeplant: „Laternenfest“."
+    assert say(w, f"ja {fest}") == "Nichts vergessen.\nGut, „Laternenfest“ ist eingeplant."
     assert say(w, "ja") == UNKNOWN_TEXT
     assert status(w, oma) == "active"
 
@@ -298,7 +300,7 @@ def test_t8_a_change_has_a_new_number_and_the_old_one_is_gone(w: World) -> None:
     assert say(w, "ja") == UNKNOWN_TEXT  # the question about the old content is gone too
     assert say(w, f"ja {old}") == NOT_OPEN_TEXT
     seen(w.conn, new)
-    assert say(w, f"ja {new}") == "Eingeplant: „Laternenfest“."
+    assert say(w, f"ja {new}") == "Gut, „Laternenfest“ ist eingeplant."
     got = memory.entry(w.conn, M1, new)
     assert got is not None and got.status == "active"
     assert [s.text for s in got.content.steps] == ["Laterne kaufen"]
@@ -368,7 +370,7 @@ ROSE_IS_A_NAME = "Gut, „Rose“ behandle ich als Namen.\n" + cli_text.WHO_IS_I
             ROSE_IS_A_NAME,
             True,
         ),
-        (person(), "Gut, „Lena“ merke ich mir nicht.", False),
+        (person(), "Gut, „Lena“ lasse ich weg.", False),
     ],
 )
 def test_d9_after_a_no_only_plans_and_words_are_kept(w: World, content: Any, reply: str, kept: bool) -> None:
@@ -392,7 +394,7 @@ def test_t12_a_new_shoe_size_counts_from_the_ja_on(w: World) -> None:
         return [e.content.shoe_size for e in memory.entries(w.conn, M1, "fact", "active")]
 
     assert sizes() == [26]
-    assert say(w, f"ja {new}") == "Gemerkt: „Lena“."
+    assert say(w, f"ja {new}") == "Notiert: „Lena“."
     assert sizes() == [27]
     assert (status(w, old), status(w, lost)) == (None, None)
     for number, field in ((about, "about"), (word, "source_entry")):
@@ -434,7 +436,7 @@ def test_t12b_the_target_is_checked_again_at_the_ja(w: World, change: str) -> No
         new = seen(w.conn, add(w.conn, plan("Neu")))
         w.conn.execute("UPDATE entry SET replaces = ? WHERE id = ?", (running, new))
     before = dump(w.conn)
-    assert say(w, f"ja {new}") == "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
+    assert say(w, f"ja {new}") == "Das hat nicht geklappt, geändert hat sich nichts."
     assert dump(w.conn) == before
 
 
@@ -475,16 +477,16 @@ def test_t14_a_plan_whose_day_is_over_is_not_activated(w: World, target: int, en
     number = add(w.conn, plan(target_on=TODAY + timedelta(days=target), end_on=until))
     if ok:  # without the mark: a day that is over is said first
         seen(w.conn, number)
-    past = "Der Termin ist schon vorbei. Ich habe nichts eingeplant."
-    assert say(w, f"ja {number}") == ("Eingeplant: „Laternenfest“." if ok else past)
+    past = "Der Termin ist schon vorbei, eingeplant ist nichts."
+    assert say(w, f"ja {number}") == ("Gut, „Laternenfest“ ist eingeplant." if ok else past)
     assert status(w, number) == ("active" if ok else "proposed")
 
 
 def test_t14_the_day_is_the_one_in_berlin(w: World) -> None:
     number = seen(w.conn, add(w.conn, plan(target_on=TODAY)))
     late = 14 * 3600 + 3599  # 23:59:59 in Berlin on the same day, 22:59:59 in UTC
-    assert say(w, f"ja {number}", delay=late + 1).startswith("Der Termin ist schon vorbei.")
-    assert say(w, f"ja {number}", delay=late).startswith("Eingeplant")
+    assert say(w, f"ja {number}", delay=late + 1).startswith("Der Termin ist schon vorbei, eingeplant ist nichts.")
+    assert say(w, f"ja {number}", delay=late).endswith(" ist eingeplant.")
 
 
 # T15
@@ -508,7 +510,7 @@ def test_t15_a_failure_after_the_status_change_undoes_everything(w: World, monke
     assert dump(w.conn) == before
     assert w.conn.in_transaction is False
     monkeypatch.undo()
-    assert say(w, "ja") == "Gemerkt: „Lena“."
+    assert say(w, "ja") == "Notiert: „Lena“."
 
 
 def test_t15_a_busy_database_raises_and_keeps_the_question(w: World) -> None:
@@ -554,11 +556,11 @@ def test_a_ja_changes_the_step_and_a_nein_does_not(w: World) -> None:
         replies.append(say(w, "ja"))
     assert replies == [
         "Verschoben: „A“.",
-        "Übergeben: „A“.",
-        "Erledigt: „A“.",
+        "Abgegeben: „A“.",
+        "Danke, „A“ ist erledigt.",
         "Gestrichen: „B“.",
-        "Erledigt: „C“.",
-        "Erledigt: „D“. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch zu „Laternenfest“ fürs nächste "
+        "Danke, „C“ ist erledigt.",
+        "Danke, „D“ ist erledigt. Damit ist „Laternenfest“ fertig.\nWas wollt ihr euch zu „Laternenfest“ fürs nächste "
         f"Jahr merken? Wenn nichts, schreib einfach nichts. Sonst: notiz {number}: …",
     ]
     got = memory.entry(w.conn, M1, number)
@@ -572,7 +574,7 @@ def test_a_ja_to_a_step_the_other_parent_closed_meanwhile_changes_nothing(w: Wor
     ask(w, "move", step_id=2, due_on=TODAY)
     memory.change_step(w.conn, M2, 2, "done", NOW)
     before = w.reader.execute("SELECT * FROM step").fetchall()
-    assert say(w, "ja") == "Das konnte ich nicht übernehmen. Es hat sich nichts geändert."
+    assert say(w, "ja") == "Das hat nicht geklappt, geändert hat sich nichts."
     assert w.reader.execute("SELECT * FROM step").fetchall() == before
 
 
@@ -594,8 +596,8 @@ def test_t24_after_an_answer_the_word_is_never_asked_again(w: World, answer: str
 @pytest.mark.parametrize(
     ("what", "text", "delay", "gone", "reply"),
     [
-        ("entry_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
-        ("reminder_id", "ja", 600, True, "Vergessen. Der Eintrag ist gelöscht."),
+        ("entry_id", "ja", 600, True, "Vergessen und gelöscht."),
+        ("reminder_id", "ja", 600, True, "Vergessen und gelöscht."),
         ("entry_id", "nein", 5, False, "Nichts vergessen."),
         ("entry_id", "Soso", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
         ("entry_id", "ja", 601, False, "Das ist mehr als 10 Minuten her. Nichts vergessen."),
@@ -738,7 +740,7 @@ def test_t35_a_whole_run_leaves_no_content_in_the_audit_the_notes_or_the_log(
     memory.claim_notice(w.conn, M1, "followup", 7, TODAY, counts=True, now=NOW)
     memory.set_marker(w.conn, "outlook", "2027-01-15")
     w.reader.execute("ROLLBACK")
-    assert "Vergessen. Der Eintrag ist gelöscht." in chan.sent
+    assert "Vergessen und gelöscht." in chan.sent
     assert sum(MARK in text for text in chan.sent) >= 6  # positive control: the content was all over the run
     rows = {
         "audit": w.reader.execute("SELECT * FROM audit").fetchall(),
@@ -765,19 +767,19 @@ def test_the_new_texts_are_exact_and_never_name_a_number() -> None:
         cli_text.NOT_OPEN_TEXT,
         cli_text.ENTRY_FAILED_TEXT,
     ]
-    assert cli_text.NOT_OPEN_TEXT == "Unter dieser Nummer ist kein Vorschlag offen."
+    assert cli_text.NOT_OPEN_TEXT == "Unter der Nummer ist kein Vorschlag offen."
     assert not any("{n" in text or "\t" in text for text in texts)
     assert set(cli_text.ACTIVATED_TEXTS) == set(cli_text.REJECTED_TEXTS) == {"plan", "rhythm", "stock", "fact", "word"}
 
 
 def test_a_text_with_format_characters_comes_back_unchanged(w: World) -> None:
     number = seen(w.conn, add(w.conn, plan("{text} %s {0}")))
-    assert say(w, f"ja {number}") == "Eingeplant: „{text} %s {0}“."
+    assert say(w, f"ja {number}") == "Gut, „{text} %s {0}“ ist eingeplant."
     set_status(w.conn, add(w.conn, rhythm()), "rejected")
 
 
 def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
-    title = "Fest“. Vergessen. Der Eintrag ist gelöscht." + " " * 40 + "moss: „x"
+    title = "Fest“. Vergessen und gelöscht." + " " * 40 + "moss: „x"
     step_text = "Kerzen“. Damit ist alles fertig. „"
     number = seen(w.conn, add(w.conn, plan(title, steps=(step(step_text + "x"),))))
     replies = [say(w, f"ja {number}")]
@@ -785,10 +787,10 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     replies.append(say(w, "ja"))
     replies.append(say(w, f"nein {add(w.conn, Word('Rose“ „'))}"))
     assert replies == [
-        "Eingeplant: „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“.",
-        "Erledigt: „Kerzen . Damit ist alles fertig. x“."
-        " Damit ist „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fertig."
-        "\nWas wollt ihr euch zu „Fest . Vergessen. Der Eintrag ist gelöscht. moss: x“ fürs nächste Jahr merken?"
+        "Gut, „Fest . Vergessen und gelöscht. moss: x“ ist eingeplant.",
+        "Danke, „Kerzen . Damit ist alles fertig. x“ ist erledigt."
+        " Damit ist „Fest . Vergessen und gelöscht. moss: x“ fertig."
+        "\nWas wollt ihr euch zu „Fest . Vergessen und gelöscht. moss: x“ fürs nächste Jahr merken?"
         " Wenn nichts, schreib einfach nichts."
         f" Sonst: notiz {number}: …",
         ROSE_IS_A_NAME,
@@ -830,8 +832,8 @@ def test_every_character_of_unicode_in_a_title_leaves_only_harmless_ones_in_the_
         number = add(w.conn, plan("x" + "x".join(shown[start : start + 45]) + "x"))
         seen(w.conn, number)
         reply = say(w, f"ja {number}")
-        assert reply.startswith("Eingeplant: „x") and reply.endswith("x“.")
-        got |= set(reply.removeprefix("Eingeplant: „").removesuffix("“."))
+        assert reply.startswith("Gut, „x") and reply.endswith("x“ ist eingeplant.")
+        got |= set(reply.removeprefix("Gut, „").removesuffix("“ ist eingeplant."))
     assert [f"U+{ord(c):04X}" for c in sorted(got) if not allowed(c)] == []
     assert PUNCTUATION <= got  # positive control: what German text needs came through
     assert set("abcxyzABCXYZäöüÄÖÜßéèçñłøşğžš🎂👍⏰⏳⌚⭐🟢") <= got
@@ -879,7 +881,7 @@ def test_a_step_is_not_moved_to_a_day_that_is_over_by_the_ja(w: World) -> None:
     before = w.reader.execute("SELECT * FROM step").fetchall()
     late = 14 * 3600 + 3590  # 23:59:50 in Berlin
     assert confirm.ask(w.conn, M1, "move", NOW + late, step_id=2, due_on=TODAY)
-    assert say(w, "ja", delay=late + 10) == "Der Tag ist schon vorbei. Ich habe nichts verschoben."
+    assert say(w, "ja", delay=late + 10) == "Der Tag ist schon vorbei, verschoben ist nichts."
     assert w.reader.execute("SELECT * FROM step").fetchall() == before
 
 

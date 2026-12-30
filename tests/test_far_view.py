@@ -27,7 +27,7 @@ from moss.scheduler import TZ
 
 SCHOOL = "Mika wird sechs. Wisst ihr, wann bei euch die Anmeldung für die Schule läuft?"
 HOLIDAYS = "Wer ist in den Ferien da, wenn die Kita wegfällt?"
-HEADING = "Der weite Blick auf die nächsten anderthalb Jahre. Ihr müsst jetzt nichts tun:"
+HEADING = "Ein weiter Blick, die nächsten anderthalb Jahre. Zu tun ist jetzt nichts:"
 FAR = "weitblick"
 
 

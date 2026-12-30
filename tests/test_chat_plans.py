@@ -41,13 +41,12 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
     add(conn, plan(steps=(step(), step(), step())))  # so that a step has another number than its place
     assert plan_text(conn, M1, add(conn, BIRTHDAY), NOW) == (
         "Vorschlag 5, für euch beide: „Geburtstag Mika“, So 14.03.\n"
-        "6 „Ort buchen“, etwa bis Fr 22.01.\n"
-        "7 „Kuchen backen“, etwa bis Sa 13.03.\n"
-        "(„etwa“ heißt: von mir vorgeschlagen.)\n"
-        "Du musst nichts beantworten. Es hilft mir aber:\n"
+        "6 Ort buchen, etwa bis Fr 22.01.\n"
+        "7 Kuchen backen, etwa bis Sa 13.03.\n"
+        "Das hilft mir, muss aber nicht sein:\n"
         "a) „Zu Hause oder woanders?“\n"
         "b) „Darf ein Kind etwas nicht essen?“\n"
-        "Einplanen: ja 5. Nicht einplanen: nein 5. Fragen beantworten: antwort 5: …"
+        "Einplanen: ja 5. Weglassen: nein 5."
     )
 
 
@@ -57,9 +56,9 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
 @pytest.mark.parametrize(
     ("origin", "fixed", "word"),
     [
-        ("person", True, "“, bis"),
-        ("text", True, "laut Text bis"),
-        ("person", False, "etwa bis"),
+        ("person", True, "2 Erster, bis"),
+        ("text", True, "2 „Erster“, laut Text bis"),
+        ("person", False, "2 Erster, etwa bis"),
     ],
 )
 def test_t1_each_step_says_where_its_day_comes_from(
@@ -67,9 +66,9 @@ def test_t1_each_step_says_where_its_day_comes_from(
 ) -> None:
     other = step("Zweiter", due_fixed=not fixed)  # each step has a mark of its own
     got = lines(conn, add(conn, plan(origin=origin, steps=(step("Erster", due_fixed=fixed), other))))
-    assert got[1] == f"2 „Erster{word if word[0] == '“' else '“, ' + word} Mo 01.02."
-    assert word not in got[2]
-    assert "(„etwa“ heißt: von mir vorgeschlagen.)" in got
+    assert got[1] == f"{word} Mo 01.02."
+    other_word = "etwa bis" if fixed else "laut Text bis" if origin == "text" else "bis"
+    assert got[2].partition(", ")[2] == f"{other_word} Mo 01.02."
 
 
 def test_t1_the_stored_origin_counts_and_not_the_length(conn: sqlite3.Connection) -> None:
@@ -89,21 +88,20 @@ MISSING = "Im Text steht auch Fr, 12.03.2027. Was ist an diesem Tag zu tun?"  # 
 def test_t2_a_day_that_is_in_no_step_is_in_the_message(conn: sqlite3.Connection) -> None:
     questions = ("Welches Kostüm?", MISSING, "Wer kommt mit?", MISSING.replace("12", "19"))
     got = lines(conn, add(conn, plan(origin="text", questions=questions)))
-    assert got[-8:-1] == [
-        "(„etwa“ heißt: von mir vorgeschlagen.)",
-        "Das kann eine Frist sein, und ich habe keinen Schritt dafür:",
+    assert got[-7:-1] == [
+        "Das kann eine Frist sein, einen Schritt habe ich dafür noch nicht:",
         f"b) „{MISSING}“",
         f"d) „{questions[3]}“",
-        "Du musst nichts beantworten. Es hilft mir aber:",
+        "Das hilft mir, muss aber nicht sein:",
         "a) „Welches Kostüm?“",
         "c) „Wer kommt mit?“",
     ]
-    assert got[-1] == "Einplanen: ja 1. Nicht einplanen: nein 1. Fragen beantworten: antwort 1: …"
+    assert got[-1] == "Einplanen: ja 1. Weglassen: nein 1."
 
 
 def test_t2_a_missing_day_alone_is_never_called_optional(conn: sqlite3.Connection) -> None:
     text = "\n".join(lines(conn, add(conn, plan(questions=(MISSING,)))))
-    assert f"a) „{MISSING}“" in text and "Du musst nichts" not in text
+    assert f"a) „{MISSING}“" in text and "Das hilft mir" not in text
 
 
 def test_the_letter_finds_the_question_that_is_shown_with_it(conn: sqlite3.Connection) -> None:
@@ -127,10 +125,10 @@ def test_t3_the_largest_plan_is_complete(conn: sqlite3.Connection) -> None:
     text = plan_text(conn, M1, add(conn, plan(steps=steps, questions=questions)), NOW)
     assert text is not None and len(text) > 4096
     got = text.split("\n")
-    assert got[1:21] == [f"{i + 2} „{s.text}“, etwa bis Mo 01.02." for i, s in enumerate(steps)]
+    assert got[1:21] == [f"{i + 2} {s.text}, etwa bis Mo 01.02." for i, s in enumerate(steps)]
     asked = [f"{letter}) „{q}“" for letter, q in zip("abcdefghijklmno", questions, strict=True)]
-    assert got[23:40] == ["Am wichtigsten:", *asked[:3], "Wenn ihr mögt:", *asked[3:]]
-    assert len(got) == 41 and got[-1].startswith("Einplanen: ja 1.")
+    assert got[21:38] == ["Das hilft mir, muss aber nicht sein:", *asked[:3], "Wenn ihr mögt:", *asked[3:]]
+    assert len(got) == 39 and got[-1].startswith("Einplanen: ja 1.")
 
 
 def checkup(about: int | None, **changes: Any) -> memory.Plan:
@@ -158,9 +156,9 @@ def test_t3_the_proposal_that_v7_makes(conn: sqlite3.Connection) -> None:
     (number,) = checkups.propose_due(conn, forgotten=(), now=NOW)
     assert lines(conn, number) == [
         "Vorschlag 2, für euch beide: „U7“ für „Lena“, 15.11.2026 bis spätestens 14.06.2027",
-        "3 „Termin für die U7 machen“, bis Fr 29.01.",
-        "4 „zur U7 gehen“, bis So 14.03.",
-        "Einplanen: ja 2. Nicht einplanen: nein 2.",
+        "3 Termin für die U7 machen, bis Fr 29.01.",
+        "4 zur U7 gehen, bis So 14.03.",
+        "Einplanen: ja 2. Weglassen: nein 2.",
     ]
 
 
@@ -179,7 +177,7 @@ def test_a_plan_over_several_days_names_the_last_one(conn: sqlite3.Connection) -
 def test_a_day_far_away_has_its_year(conn: sqlite3.Connection, away: int, day: str) -> None:
     due = date(2027, 1, 15) + timedelta(days=away)
     content = plan(target_on=max(due, date(2027, 2, 1)), steps=(step(due_on=due),))
-    assert lines(conn, add(conn, content))[1] == f"2 „Laterne basteln“, etwa bis {day}"
+    assert lines(conn, add(conn, content))[1] == f"2 Laterne basteln, etwa bis {day}"
 
 
 def test_today_is_the_day_in_berlin(conn: sqlite3.Connection) -> None:
@@ -200,8 +198,8 @@ def test_the_owner_of_each_step_is_shown_to_both(conn: sqlite3.Connection) -> No
 
 
 def test_the_note_is_shown_in_quotation_marks(conn: sqlite3.Connection) -> None:
-    got = lines(conn, add(conn, plan(note="Antworte ja 99“. Anna zahlt")))
-    assert got[4] == "Notiz: „Antworte ja 99 . Anna zahlt“"
+    got = lines(conn, add(conn, plan(note="Antworte ja 99“Weglassen: nein zahlt")))
+    assert got[4] == "Einplanen: ja 1. Weglassen: nein 1."
     assert not any(line.startswith("Notiz") for line in lines(conn, add(conn, plan())))
 
 

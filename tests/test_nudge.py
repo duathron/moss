@@ -17,7 +17,7 @@ from moss.channels.cli import CLI_LOCAL
 from moss.scheduler import TZ, Tick, tick
 
 T0 = NOW
-NUDGE = f"Noch offen: {MUSTER}\nAntworte erledigt oder später."
+NUDGE = f"Noch offen: {MUSTER}\nSchreib erledigt oder später."
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,7 @@ def texts(sent: list[Outbound]) -> list[str]:
 
 def test_render_nudge_is_the_exact_text() -> None:
     assert scheduler.render_nudge(MUSTER) == NUDGE
-    assert scheduler.render_nudge("a\nb") == "Noch offen: a\nb\nAntworte erledigt oder später."
+    assert scheduler.render_nudge("a\nb") == "Noch offen: a\nb\nSchreib erledigt oder später."
 
 
 def test_the_nudge_constants() -> None:
@@ -170,7 +170,7 @@ def test_b26_the_quiet_check_runs_once_per_tick_and_decides_the_whole_phase(
 
 def test_b16_the_copy_goes_out_in_the_night_and_its_nudge_at_six(w: World) -> None:
     put_row(w.conn, 1, 1_800_049_800)  # 22:50
-    assert say(w, "später", 1_800_050_100).startswith("Gut, ich erinnere dich am Fr, 15.01.2027 um 23:25 Uhr")
+    assert say(w, "später", 1_800_050_100).startswith("Gut, ich melde mich am Fr, 15.01.2027 um 23:25 Uhr")
     assert w.reader.execute("SELECT due_at FROM reminder WHERE id = 2").fetchone() == (1_800_051_900,)
     result, sent = run(w, 1_800_051_900)
     assert result == Tick(1, 0)
@@ -188,7 +188,7 @@ def test_b17_a_receipt_after_a_nudge_settles_the_nudged_reminder(w: World) -> No
     put_row(w.conn, 2, T0 + 600, text="Brot Muster")
     _, sent = run(w, T0 + 1800)
     assert texts(sent) == [NUDGE]  # R1 only; R2 is not old enough
-    assert say(w, "erledigt", T0 + 1900) == f"Erledigt: „{MUSTER}“.\nStimmt das nicht? Schreib: zurück"
+    assert say(w, "erledigt", T0 + 1900) == f"Danke, „{MUSTER}“ ist erledigt.\nDoch nicht? Schreib: zurück"
     assert w.reader.execute("SELECT reminder_id FROM receipt").fetchall() == [(1,)]
 
 

@@ -47,31 +47,28 @@ MOST_CHARS: Final = 200  # of a thought
 LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
 
 FOR_BOTH_TEXT: Final = (
-    "Dazu finde ich bei dir nichts. Soll ich {what} für euch beide aufheben? Nach deinem Ja liest das auch {name}. "
-    "Antworte ja oder nein."
+    "Dazu finde ich bei dir nichts. Soll ich {what} für euch beide aufheben? Nach deinem Ja liest das auch {name}."
 )
 NEXT_FOR_BOTH_TEXT: Final = (
-    "Das gehört wohl zu {before}. Soll ich {what} auch für euch beide aufheben? Nach deinem Ja liest das auch {name}. "
-    "Antworte ja oder nein."
+    "Das gehört wohl zu {before}. Soll ich {what} auch für euch beide aufheben? Nach deinem Ja liest das auch {name}."
 )
 NOT_KEPT_TEXT: Final = "Den Satz davor habe ich nicht aufgehoben."
 IS_THERE_TEXT: Final = "Das ist schon für euch beide aufgehoben: {name}"
-KEEP_TEXT: Final = (
-    "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten. Antworte ja oder nein."
-)
-OCCASION_TEXT: Final = "Mit Tag denke ich es durch. Schreib: plane {what} am …"
-OCCASION_ALONE_TEXT: Final = "Mit Tag mache ich ein Vorhaben daraus. Schreib: plane {what} am …"  # without Claude
-LAPSED_TEXT: Final = "{what} ({when}) habe ich nicht gespeichert, dein Ja fehlte. {then}"
-AGAIN_TEXT: Final = "Soll ich doch, schreib es mir noch einmal."
+KEEP_TEXT: Final = "Soll ich es mir als Gedanken merken? Sonntags sage ich dir, wie viele warten."
+OCCASION_TEXT: Final = "Mit einem Tag denke ich es durch. Schreib: plane {what} am …"
+OCCASION_ALONE_TEXT: Final = "Mit einem Tag mache ich einen Plan daraus. Schreib: plane {what} am …"  # without Claude
+LAPSED_TEXT: Final = "{what} ({when}) ist nicht gespeichert, dein Ja fehlte. {then}"
+AGAIN_TEXT: Final = "Magst du doch, schreib es mir noch einmal."
 TOO_LATE_TEXT: Final = "Der Zeitpunkt ist inzwischen vorbei."
 PART_IS_NEW_TEXT: Final = "{part} finde ich bei dir noch nicht."
-TWO_TIMES_TEXT: Final = "Darin stehen zwei Zeiten, gespeichert habe ich nichts."
+TWO_TIMES_TEXT: Final = "Darin stehen zwei Zeiten, gespeichert ist nichts."
 OVER_TEXT: Final = (
     "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {done}. Nicht mehr nötig: streiche {number}"
 )
 GREETING_TEXT: Final = (
-    f"{WELCOME_TEXT}Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen Blick auf die Woche. "
-    "Schreib mir einfach, woran ich denken soll. Neues gilt erst nach deinem Ja. Mehr zeigt: Hilfe"
+    f"{WELCOME_TEXT}Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen "
+    "Blick auf die Woche. Schreib mir einfach, woran ich denken soll. Neues gilt erst nach "
+    "deinem Ja. Mehr zeigt: Hilfe"
 )
 
 

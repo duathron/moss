@@ -19,9 +19,9 @@ from moss.chat_over import KEEP_TEXT
 from moss.memory import Fact, Plan, Word
 
 NOTHING = "Dazu weiß ich nichts."
-YES_NO = "\nAntworte ja oder nein."
-WORDS = " Ich vergesse dann auch, welche Wörter ihr mir als normal bestätigt habt, und frage bei Bedarf neu."
-FORGOTTEN = "Vergessen. Der Eintrag ist gelöscht."
+YES_NO = "\nJa oder nein?"
+WORDS = " Welche Wörter für euch normal sind, vergesse ich dann auch und frage bei Bedarf neu."
+FORGOTTEN = "Vergessen und gelöscht."
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def test_g9_the_overview_has_a_line_for_every_kind(t: Talk) -> None:
         "Normale Wörter: „Halma“",
         f"Noch nicht bestätigt: {n['Ben']} „Ben“ (ja {n['Ben']} oder nein {n['Ben']})",
         "Deine Erinnerungen: 1",
-        "Alles mit Nummern: Was weißt du über Familie? Löschen: Vergiss … (Name oder Nummer)",
+        "Mit Nummern: Was weißt du über Familie? Löschen: Vergiss … (Name oder Nummer)",
     ]
     assert dump(t.conn) == before
 
@@ -129,7 +129,7 @@ def test_f19_what_is_over_is_not_shown(t: Talk) -> None:
 
 
 def test_nothing_yet(t: Talk) -> None:
-    assert t.say("Was weißt du?") == "Noch nichts. Schreib Fragen, dann lerne ich euch kennen."
+    assert t.say("Was weißt du?") == "Noch nichts. Zum Kennenlernen schreib: Fragen"
     assert t.say("Fragen").endswith(Q["self"])
 
 
@@ -148,7 +148,7 @@ def test_the_overview_of_proposals_and_reminders_only(t: Talk) -> None:
     number = add(t.conn, Fact("animal", "Filou"))
     assert t.say("Was weißt du?") == (
         f"Noch nicht bestätigt: {number} „Filou“ (ja {number} oder nein {number})\n"
-        "Alles mit Nummern: Was weißt du über Tiere? Löschen: Vergiss … (Name oder Nummer)"
+        "Mit Nummern: Was weißt du über Tiere? Löschen: Vergiss … (Name oder Nummer)"
     )
     assert t.say(f"nein {number}").startswith("Gut")
     reminder(t, 4, "Mia abholen")
@@ -180,7 +180,7 @@ def test_what_the_other_parent_has_told_says_so(t: Talk) -> None:
 def test_g9_everything_about_one_child(t: Talk) -> None:
     n = a_family(t)
     assert t.say("Was weißt du über Mia?").splitlines() == [
-        f"{n['Mia']} „Mia“, Kind, geboren am 05.01.2022.",
+        f"{n['Mia']} Mia ist euer Kind, geboren am 05.01.2022.",
         f"{n['party']} „Geburtstag Mia“ für „Mia“, bis 11.02.2027.",
         f"{n['U9']} „U9“ für „Mia“, bis 04.07.2027.",
         "Erinnerung 4 „Mia abholen“, am 16.01.2027 um 09:00 Uhr.",
@@ -193,7 +193,7 @@ def test_another_mia_and_a_word_do_not_belong_to_her(t: Talk) -> None:
     mia = active(t.conn, child())
     active(t.conn, Fact("animal", "Miau"))
     active(t.conn, Word("Mias"), private=True)
-    assert t.say("Was weißt du über Mia?") == f"{mia} „Mia“, Kind, geboren am 05.01.2022."
+    assert t.say("Was weißt du über Mia?") == f"{mia} Mia ist euer Kind, geboren am 05.01.2022."
 
 
 def test_the_first_name_is_enough_for_a_reminder_but_not_for_a_word(t: Talk) -> None:
@@ -201,7 +201,10 @@ def test_the_first_name_is_enough_for_a_reminder_but_not_for_a_word(t: Talk) -> 
     active(t.conn, Word("Mia"), private=True)
     reminder(t, 4, "Mia abholen")
     shown = t.say("Was weißt du über Mia Muster?").splitlines()
-    assert [line.partition(" „")[0] for line in shown] == [str(mia), "Erinnerung 4"]
+    assert [line.partition(" „")[0] for line in shown] == [
+        f"{mia} Mia Muster ist euer Kind, geboren am 05.01.2022.",
+        "Erinnerung 4",
+    ]
 
 
 def test_the_question_to_forget_ends_a_talk_about_a_plan(t: Talk) -> None:
@@ -218,7 +221,7 @@ def test_an_open_change_is_shown_with_its_numbers(t: Talk) -> None:
     assert f"{change.id} Änderung an „Mia“ (ja {change.id} oder nein {change.id})" in t.say("Was weißt du?")
     last = t.say("Was weißt du über Mia?").splitlines()[-1]
     assert "Schuhgröße 28" in last and last.endswith(f"Noch nicht bestätigt: ja {change.id} oder nein {change.id}")
-    assert t.say(f"ja {change.id}") == "Gemerkt: „Mia“."
+    assert t.say(f"ja {change.id}") == "Notiert: „Mia“."
 
 
 def test_at_most_fifteen_lines(t: Talk) -> None:
@@ -271,8 +274,8 @@ def test_f18_the_replies_are_the_same_with_and_without_the_gift(tmp_path: Path) 
 def test_g10_forget_a_child(t: Talk) -> None:
     n = a_family(t)
     assert t.say("Vergiss Mia") == (
-        f"Soll ich „Mia“ vergessen? Das lösche ich mit: {n['U9']} „U9“ für „Mia“."
-        f" Stehen bleiben: {n['party']} „Geburtstag Mia“ für „Mia“, Erinnerung 4 „Mia abholen“."
+        f"Soll ich „Mia“ vergessen? Das wird mit gelöscht: {n['U9']} „U9“ für „Mia“."
+        f" Das bleibt: {n['party']} „Geburtstag Mia“ für „Mia“, Erinnerung 4 „Mia abholen“."
         f"{WORDS} Danach kann wieder an Claude gehen: „Mia“." + YES_NO
     )
     before = all_numbers(t)
@@ -292,7 +295,7 @@ def test_g10_a_checkup_does_not_come_back(t: Talk) -> None:
     mia = active(t.conn, child())
     active(t.conn, checkup(mia), by=None, health=True)
     assert t.say("Vergiss die U9") == (
-        "Soll ich „U9“ für „Mia“ mit allen Schritten vergessen? Ich schlage sie dann nicht mehr vor." + YES_NO
+        "Soll ich „U9“ für „Mia“ mit allen Schritten vergessen? Vorschlagen werde ich sie dann nicht mehr." + YES_NO
     )
     assert t.say("ja") == FORGOTTEN
 
@@ -302,7 +305,7 @@ def test_g10_several(t: Talk) -> None:
     told = t.say("Vergiss Muster")
     [first, second] = [int(n) for n in re.findall(r"(\d+) „", told)]
     assert told == (
-        f"Das passt auf mehrere: {first} „Anna Muster“, {second} „Jonas Muster“."
+        f"Da gibt es mehrere: {first} „Anna Muster“, {second} „Jonas Muster“."
         f" Schreib die Nummer dazu, zum Beispiel: Vergiss {first}"
     )
     assert t.say("ja", UNCLEAR) != FORGOTTEN  # no question was open
@@ -337,7 +340,7 @@ def test_f25_the_same_number_for_an_entry_a_reminder_and_a_step(t: Talk) -> None
     steps = [s.id for s in content.steps if s.id is not None]
     assert t.say(f"Vergiss {fest}").startswith("Soll ich „Laternenfest“ mit allen Schritten vergessen?")
     t.say("nein")
-    assert t.say(f"Vergiss Erinnerung {fest}") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?" + YES_NO
+    assert t.say(f"Vergiss Erinnerung {fest}") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?"
     t.say("ja")
     assert memory.own_reminders(t.conn, M1) == () and memory.entry(t.conn, M1, fest) is not None
     t.conn.execute("UPDATE step SET id = 37 WHERE id = ?", (steps[0],))
@@ -354,7 +357,7 @@ def test_f25_copies_of_a_reminder_go_together(t: Talk) -> None:
     reminder(t, 1, "Mia abholen", due=NOW - DAY, done=True)
     reminder(t, 2, "Mia abholen")
     reminder(t, 3, "Milch kaufen")
-    assert t.say("Vergiss Mia abholen") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?" + YES_NO
+    assert t.say("Vergiss Mia abholen") == "Soll ich deine Erinnerung „Mia abholen“ vergessen?"
     t.say("ja")
     assert [r.id for r in memory.own_reminders(t.conn, M1)] == [3]
 
@@ -364,11 +367,11 @@ def test_f25_an_entry_with_an_open_change_is_one(t: Talk) -> None:
     t.say("Mia hat Schuhgröße 28")
     [change] = memory.entries(t.conn, M1, "fact", "proposed")
     assert t.say("Vergiss Mia").startswith(
-        f"Soll ich „Mia“ vergessen? Das lösche ich mit: {change.id} „Mia“ (Änderung)."
+        f"Soll ich „Mia“ vergessen? Das wird mit gelöscht: {change.id} „Mia“ (Änderung)."
     )
     t.say("nein")
     assert t.say(f"Vergiss {change.id}").startswith(
-        "Soll ich die Änderung an „Mia“ vergessen? Was vorher galt, bleibt."
+        "Soll ich die Änderung an „Mia“ vergessen? Dann gilt wieder, was vorher war."
     )
     t.say("ja")
     assert all_numbers(t) == {mia}
@@ -558,7 +561,7 @@ def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, b
     names = ("Wolke", "Sonne", "Mia", "Lena")
     before = {name for name in names if is_readable(t, name)}
     question = t.say(command)
-    assert question.endswith(YES_NO), question
+    assert question.endswith("?"), question
     assert t.say("ja").startswith(FORGOTTEN)
     opened = {name for name in names if is_readable(t, name)} - before
     said = question.partition(" Danach kann wieder an Claude gehen: ")[2]
@@ -627,7 +630,7 @@ def test_f25_a_reminder_names_the_words_that_go_with_it(t: Talk) -> None:
     command = a_reminder_with_a_word(t)
     [word] = [e.id for e in memory.entries(t.conn, M1, "word", "rejected")]
     assert t.say(command) == (
-        f"Soll ich deine Erinnerung „Wolke abholen“ vergessen? Das lösche ich mit: {word} „Wolke“ (Wort)."
+        f"Soll ich deine Erinnerung „Wolke abholen“ vergessen? Das wird mit gelöscht: {word} „Wolke“ (Wort)."
         f"{WORDS} Danach kann wieder an Claude gehen: „Wolke“." + YES_NO
     )
     t.say("ja")
@@ -638,7 +641,7 @@ def test_f25_everything_that_goes_along_is_named(t: Talk) -> None:
     mia = active(t.conn, child())
     numbers = [active(t.conn, checkup(mia, title), by=None, health=True) for title in ("U8", "U9", "J1")]
     asked = t.say("Vergiss Mia")
-    along = asked.partition("Das lösche ich mit: ")[2].partition(". ")[0]
+    along = asked.partition("Das wird mit gelöscht: ")[2].partition(". ")[0]
     assert along == ", ".join(f"{n} „{title}“ für „Mia“" for n, title in zip(numbers, ("U8", "U9", "J1"), strict=True))
     t.say("ja")
     assert all_numbers(t) == set()
@@ -660,14 +663,14 @@ def test_f25_ordinary_words_that_go_with_a_name_are_not_listed(t: Talk) -> None:
 
 def test_f25_a_sentence_about_somebody_is_no_name(t: Talk) -> None:
     number = active(t.conn, Fact("circumstance", "Oma kann nicht am Mittwoch"))
-    assert t.say(f"Vergiss {number}") == "Soll ich „Oma kann nicht am Mittwoch“ vergessen?" + YES_NO
+    assert t.say(f"Vergiss {number}") == "Soll ich „Oma kann nicht am Mittwoch“ vergessen?"
 
 
 def test_f25_an_ordinary_word_is_named_if_no_name_goes(t: Talk) -> None:
     trip = active(t.conn, plan("Ausflug"))
     word = active(t.conn, Word("Halma", source_entry=trip), private=True)
     asked = t.say(f"Vergiss {trip}")
-    assert f"Das lösche ich mit: {word} „Halma“ (Wort)." in asked and WORDS not in asked
+    assert f"Das wird mit gelöscht: {word} „Halma“ (Wort)." in asked and WORDS not in asked
 
 
 @pytest.mark.parametrize(
@@ -745,7 +748,7 @@ def test_f25_a_reminder_is_found_as_it_stands_there(t: Talk) -> None:
     for number, text in enumerate(("das Paket für uns", "nicht zu spät zur Kita", "die Milch!"), 1):
         reminder(t, number, text)
         assert t.say(f"Was weißt du über {text}?").startswith(f"Erinnerung {number} „{text}“")
-        assert t.say(f"Vergiss {text}") == f"Soll ich deine Erinnerung „{text}“ vergessen?" + YES_NO
+        assert t.say(f"Vergiss {text}") == f"Soll ich deine Erinnerung „{text}“ vergessen?"
         t.say("nein")
 
 
@@ -762,10 +765,10 @@ def test_f19_the_entries_of_a_sister_are_not_listed(t: Talk) -> None:
     active(t.conn, rhythm("Mia und Mia Sophie baden"))
     reminder(t, 1, "Mia abholen")
     assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia Sophie?")) == [
-        *("„Mia Sophie“", "„Mia Sophie Turnen“", "„Mia und Mia Sophie baden“")
+        *("„Mia Sophie Turnen“", "„Mia und Mia Sophie baden“")
     ]
     assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia?")) == [
-        *("„Mia“", "„Geburtstag Mia“", "„Mia und Mia Sophie baden“", "„Mia abholen“")
+        *("„Geburtstag Mia“", "„Mia und Mia Sophie baden“", "„Mia abholen“")
     ]
     assert "Mia abholen" not in t.say(f"Vergiss {sophie}") and "Mia Sophie Turnen" not in t.say(f"Vergiss {mia}")
 
@@ -837,7 +840,7 @@ def test_many_entries_with_one_name_take_no_minutes(t: Talk) -> None:
         start = time.monotonic()
         asked.append(t.say(text))
         assert time.monotonic() - start < 8, text  # seconds; it was minutes
-    assert asked[0].startswith("Das passt auf mehrere: ") and asked[-1] == FORGOTTEN
+    assert asked[0].startswith("Da gibt es mehrere: ") and asked[-1] == FORGOTTEN
 
 
 def test_the_name_in_a_question_to_forget_starts_the_ten_minutes(t: Talk) -> None:

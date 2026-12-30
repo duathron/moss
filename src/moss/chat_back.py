@@ -94,7 +94,7 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: 
     reason = " Worauf, weiß ich nicht mehr." if one.lost_reason else ""
     if was.action == "move" and was.old_on is not None:
         waits = "" if was.old_until is None else f" und wartet bis {chat_plans.day_words(was.old_until, today)}"
-        return ended(f"{name} liegt wieder auf {chat_plans.day_words(was.old_on, today)}{waits}") + reason
+        return ended(f"{name} ist wieder am {chat_plans.day_words(was.old_on, today)}{waits}") + reason
     if was.action == "assign":
         return ended(f"{name} {_whose(conn, member_id, was)}")
     if was.action == "wait":

@@ -83,23 +83,23 @@ def test_an_answer_stands_beside_the_plan_for_both(say: Chat, claude: Fake) -> N
     number = started(say, claude)
     both = "Nach fertig lest ihr das beide."
     assert say(f"a: {HALL}").endswith(both) and both not in say(f"a: {HALL}")  # once is enough
-    assert "Beantwortet" not in say(f"zeig {number}") and keep.answers(say.conn, M1) == {}
+    assert "Das weiß ich schon" not in say(f"zeig {number}") and keep.answers(say.conn, M1) == {}
     assert "Stühle leihen" in finish(say, claude)
     [new] = open_plans(say.conn)
     assert new != number and told(say.conn, number) == [] and told(say.conn, new) == [("Wo?", HALL)]
     say(f"ja {new}")
     for me in (M1, M2):
-        assert f"\nBeantwortet:\n„Wo?“ {HALL}" in say(f"zeig {new}", me=me)
+        assert f"\nDas weiß ich schon:\n„Wo?“ {HALL}" in say(f"zeig {new}", me=me)
 
 
 @pytest.mark.parametrize(
-    ("asks", "line"), [(["Wo?"], f"„Wo?“ {HALL}"), (["Wo?", "Wie viele kommen?"], f"Dazu gesagt: {HALL}")]
+    ("asks", "line"), [(["Wo?"], f"„Wo?“ {HALL}"), (["Wo?", "Wie viele kommen?"], f"Außerdem: {HALL}")]
 )
 def test_an_answer_without_a_letter(say: Chat, claude: Fake, asks: list[str], line: str) -> None:
     started(say, claude, fragen=[question(text) for text in asks])
     say(HALL)
     finish(say, claude)
-    assert f"\nBeantwortet:\n{line}" in say("alles")
+    assert f"\nDas weiß ich schon:\n{line}" in say("alles")
 
 
 def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
@@ -141,7 +141,7 @@ def test_answers_do_not_go_along_when_a_plan_is_shared(say: Chat, claude: Fake) 
     [number] = open_plans(say.conn)
     assert told(say.conn, number) == [("Wo?", HALL)]
     reply = say(f"gemeinsam {number}")
-    assert "Was du dazu geantwortet hast, war nur für dich: Ich habe es gestrichen." in reply
+    assert "Was du dazu geantwortet hast, war nur für dich, das habe ich gestrichen." in reply
     [new] = open_plans(say.conn, M2)
     assert HALL not in say(f"zeig {new}", me=M2) and keep.answers(say.conn, M1) == {}
 
@@ -149,10 +149,10 @@ def test_answers_do_not_go_along_when_a_plan_is_shared(say: Chat, claude: Fake) 
 def test_only_the_newest_ten_are_shown(say: Chat) -> None:
     number = running(say.conn, "Turnfest", *[(None, f"Sache {n}") for n in range(12)], (None, "x" * 150))
     lines = say(f"zeig {number}").splitlines()
-    at = lines.index("Beantwortet:")
-    assert lines[at + 1] == "Dazu gesagt: Sache 3" and lines[at + 9 : at + 12] == [
-        "Dazu gesagt: Sache 11",
-        f"Dazu gesagt: {'x' * 99}…",
+    at = lines.index("Das weiß ich schon:")
+    assert lines[at + 1] == "Außerdem: Sache 3" and lines[at + 9 : at + 12] == [
+        "Außerdem: Sache 11",
+        f"Außerdem: {'x' * 99}…",
         "und 3 weitere",
     ]
 
@@ -166,11 +166,11 @@ def test_a_silent_claude_and_an_unknown_word_keep_the_answer_out_of_a_shared_pla
     reply = finish(say, claude, schritte=[])
     assert reply.endswith(
         "Sollt ihr sie beide lesen, schreib: antwort 8: Eine Swarovskikette"
-    ) and "Dazu gesagt: Eine Swarovskikette (nur für dich)" in say(f"zeig {number}")
+    ) and "Außerdem: Eine Swarovskikette (nur für dich)" in say(f"zeig {number}")
     assert keep.answers(say.conn, M2) == {} and "Swarovski" not in say(f"zeig {number}", me=M2)
     say(f"antwort {number}: Zu dritt")
     assert "nicht aufgehoben" not in finish(say, claude, schritte=[])
-    assert "Dazu gesagt: Zu dritt" in say(f"zeig {number}", me=M2)
+    assert "Außerdem: Zu dritt" in say(f"zeig {number}", me=M2)
 
 
 def ring(sent: Any, whole: bool) -> dict[str, Any]:
@@ -233,7 +233,7 @@ def test_a_private_plan_with_answers_shows_only_to_its_owner(say: Chat) -> None:
     assert f"„Wo feiert ihr?“ {HALL}" in say(f"zeig {number}")
     assert f"Zu {number} „Turnfest“ hast du gesagt: „Wo feiert ihr?“ {HALL}" in say(asked)
     assert [keep.answers(say.conn, who) for who in (M2, SHARED)] == [{}, {}]
-    known = f"Antworten: Zu 1 Vorhaben habe ich deine Antworten aufgehoben. Ansehen: zeig {number}."
+    known = f"Zu 1 Plan habe ich deine Antworten aufgehoben. Ansehen: zeig {number}."
     assert known in say(KNOWN)
     assert say(f"zeig {number}", me=M2) == say("zeig 999", me=M2).replace("999", str(number))
     assert "Antworten:" not in say(KNOWN, me=M2) and "gesagt" not in say(asked, me=M2)
@@ -343,7 +343,11 @@ def test_to_forget_a_person_names_what_still_speaks_of_them(say: Chat) -> None:
     note = keep.note_thought(say.conn, M1, "Rezept mitnehmen", "Herr Huber", NOW, is_always=False)
     reply = say(f"Vergiss {person}")
     stays = reply.partition("„Herr Huber“")[2]
-    assert all(str(n) in stays for n in (runs, done, note, asked, waits)) and f"{other} „Flohmarkt" not in reply
+    assert (
+        all(str(n) in stays for n in (runs, done, note, asked, waits))
+        and str(other) not in stays
+        and "Flohmarkt" not in reply
+    )
 
 
 def test_a_rejected_proposal_keeps_no_answers(say: Chat, claude: Fake) -> None:
@@ -390,7 +394,7 @@ def test_to_forget_an_extension_says_where_its_answers_are(say: Chat) -> None:
     number = running(say.conn, "Turnfest", ("Wer kocht?", "Oma"))
     extra = running(say.conn, "Turnfest", questions=("Wer kocht?",))
     memory.set_marker(say.conn, f"extends-{extra}", str(number))
-    assert "Beantwortet:\n„Wer kocht?“ Oma" in say(f"zeig {extra}")
+    assert "Das weiß ich schon:\n„Wer kocht?“ Oma" in say(f"zeig {extra}")
     assert f"Antworten dazu bleiben bei {number}." in say(f"Vergiss {extra}")
     say("ja")
     assert told(say.conn, number) == [("Wer kocht?", "Oma")]
@@ -442,7 +446,7 @@ def test_zeig_names_the_new_day_to_the_one_who_may_know_it(say: Chat) -> None:
     refused = say(f"verschiebe {number} auf 20.2.")
     keep.set_moved(say.conn, number, 1, Moved(date(2027, 2, 11), "moved", date(2027, 2, 18)))
     line = (
-        "Der Termin liegt jetzt am Do 18.02. statt am Do 11.02. Den neuen Tag lest ihr dann beide. "
+        "Der Termin ist jetzt am Do 18.02. statt am Do 11.02. Den neuen Tag lest ihr dann beide. "
         f"Alles mitnehmen: nimm {number} mit"
     )
     assert say(f"verschiebe {number} auf 20.2.") == f"{refused}\n{line}"
@@ -459,8 +463,8 @@ def test_zeig_names_the_new_day_to_the_one_who_may_know_it(say: Chat) -> None:
     [
         (
             "unclear",
-            "Der Termin steht nicht mehr am Do 11.02. im Kalender, den neuen Tag kann ich nicht sicher zuordnen. "
-            "Schreib ihn: nimm {n} mit auf …",
+            "Der Termin steht nicht mehr am Do 11.02. im Kalender, und beim neuen Tag bin ich nicht sicher. "
+            "Schreib ihn mir: nimm {n} mit auf …",
         ),
         (
             "gone",
@@ -694,7 +698,7 @@ def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude
     assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."
     say = restarted(say)
     said = finish(say, claude)
-    assert "Zu einem anderen Vorhaben hast du noch Antworten." in said
+    assert "Zu einem anderen Plan hast du noch Antworten." in said
     asked = claude.sent[-1].texts
     assert asked[asked.index("8") - 2 : asked.index("8")] == ("Wie viele kommen?", "Antwort der Eltern:")
     assert "Zelte" not in claude.text and "Zwirbel" not in claude.text and is_marked(say.conn)
@@ -803,7 +807,7 @@ def test_a_harmless_note_is_kept_for_both_and_a_doubtful_one_for_its_writer(say:
         memory.add_notes(say.conn, M1, number, [(None, text)], NOW)  # past the first check, which may ask
         claude.answers.append(answer(schritte=[], fragen=[], **claims))
         reply = say("fertig")
-        assert ("nur für dich aufgehoben" in reply) is not is_shared, (text, reply)
+        assert ("siehst nur du" in reply) is not is_shared, (text, reply)
         assert told(say.conn, number) == [(None, text)] and notes_in_file(say.conn) == 0
         assert (text in say(f"zeig {number}", me=M2)) is is_shared, text
 
@@ -838,7 +842,7 @@ def test_a_long_note_is_kept_and_one_too_long_is_named_so(say: Chat, claude: Fak
         assert len(note.text) == length
         assert "Gestrichen" in say("zurück")
     said = say(f"antwort {number}: {text[: memory.MAX_NOTE]}.")
-    assert "Das ist zu lang: 5001 Zeichen, höchstens 5000 gehen." in said and notes_in_file(say.conn) == 0
+    assert "Das ist zu lang, 5001 Zeichen, höchstens 5000 gehen." in said and notes_in_file(say.conn) == 0
     say(f"antwort {number}: {text[:599]}.")
     said = silent(say, claude)
     assert "Von einer langen Antwort sind es nur die ersten 500 Zeichen." in said
@@ -850,7 +854,7 @@ def test_a_parent_can_share_what_moss_has_kept_for_one(say: Chat, claude: Fake) 
     say(f"antwort {number}: 8 Kinder")
     say(f"antwort {number}: {text}")
     said = silent(say, claude)
-    assert "Deine Antworten habe ich nur für dich aufgehoben" in said and "Deine Antwort " not in said
+    assert "Deine Antworten siehst nur du" in said and "Deine Antwort " not in said
     assert f"schreib zum Beispiel: antwort {number}: 8 Kinder" in said and told(say.conn, number, M2) == []
     claude.answers.append({"text": "Kommt!", "luecken": []})
     assert "Was ich dazu nur für dich aufgehoben habe, steht nicht darin." in say(f"vorbereiten {number}: Einladung")

@@ -1092,6 +1092,19 @@ def _stored(text: str, limit: int) -> str | None:
         return None
 
 
+_NO_STOP: Final = privacy._ABBREVIATIONS - {"do", "mo", "so", "max", "min"} | {"uvm"}
+_KEEPS_ITS_STOP: Final = re.compile(  # "bis zum 29.3.", "z. B.", "Teller, Becher usw.", "..."
+    rf"(?:\d|\b(?:[^\W\d_]|{'|'.join(sorted(_NO_STOP))})|\.)\.\Z", re.IGNORECASE
+)
+
+
+def step_text(text: str) -> str:
+    """A step as it is stored: without the full stop at its end, for a day comes behind it."""
+    text = text.rstrip()
+    is_a_stop = text.endswith(".") and len(text) > 1 and _KEEPS_ITS_STOP.search(text) is None
+    return text[:-1].rstrip() if is_a_stop else text
+
+
 MOST_QUESTIONS: Final = 10  # of Claude in one answer; the days of a letter that no step has come on top
 AFTERWARDS: Final = timedelta(days=14)  # so long after its last day a plan may still have steps: "Kostüm zurückgeben"
 
@@ -1302,7 +1315,7 @@ def read_plan(
     of_steps = marks[1 : 1 + len(back["schritte"])]
     days = _with_room(back["schritte"], of_steps, target, today)
     for raw, day, mark in zip(back["schritte"], days, of_steps, strict=True):
-        text = raw["text"]
+        text = step_text(raw["text"])
         # A day of a text or of an old step comes as a day. One that is counted back is a guess of Claude, who knows
         # only roughly how much time there is: it is no deadline and never answers for a day of the texts.
         guessed = isinstance(raw["tag"], timedelta) and raw["tag"] != timedelta(0)
@@ -1347,14 +1360,14 @@ def read_plan(
                 continue
         if text is not None and not _is_health(names, *head, text):
             asked.append((_key_text(text), text, mark))
-            guess = _stored((raw.get("annahme") or "").rstrip(" ."), 200)
+            guess = _stored(step_text(raw.get("annahme") or ""), 200)
             if guess is not None and ("?" in guess or _is_health(names, *head, text, guess)):
                 guess = None
             if guess is not None and invented is not None and invented in days_in(guess, today):
                 guess = None
             place = (raw.get("schritt") or 0) - 1
             of = back["schritte"][place]["text"] if 0 <= place < len(back["schritte"]) else ""
-            hints.setdefault(text, keep.Hint(_stored(of, 200), guess))
+            hints.setdefault(text, keep.Hint(_stored(step_text(of), 200), guess))
     every = _once(asked)
     # a day of the text stays, the last ones of Claude go
     questions = every[: min(MOST_QUESTIONS, memory.MAX_QUESTIONS - len(own))]

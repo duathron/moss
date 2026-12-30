@@ -209,6 +209,9 @@ Every hour, when it is awake and at home, your Mac fetches the encrypted backups
 and always at least the last three, and deletes nothing in that folder that is not a backup of moss. If the Mac is off,
 the Pi goes on collecting and the Mac fetches the rest later.
 
+**Done once** (29 December 2026): the Mac has fetched from a real Pi, and `mossd status` there said `am Mac angekommen`.
+**Not tried yet:** getting a backup back from iCloud, and the deleting after 14 days.
+
 You need: moss on the Pi (`docs/pi.md`, up to step 6), iCloud Drive turned on, and the repo on the Mac. `NAME` is your user
 on the Pi. No `sudo` on the Mac.
 
@@ -293,8 +296,10 @@ After a new version of moss in the repo, run `sh deploy/mac/setup.sh` again: the
 The Pi can also bring the encrypted backups into the Google Drive of the moss account by itself, whether your Mac is on
 or not. The other copies stay, and the Mac goes on fetching.
 
-**Read, not tried.** This was tested with a made-up Google only. What Google does stands here as its documentation says
-it. If something is different, the upload stops, nothing is deleted, and moss tells you.
+**Done once on a real Pi with the real Google** (29 December 2026): the login and the first upload, both at the first
+try. **Read, not tried:** getting a backup back from the Drive, and the deleting after 14 days. These two were tested
+with a made-up Google only, and what Google does stands here as its documentation says it. If something is different, the
+upload stops, nothing is deleted, and moss tells you.
 
 What moss can do there: make files, and see and delete the ones it has made itself. It sees nothing else in that Drive.
 Only files leave the Pi that have the name of a backup and are encrypted; Google cannot read them. They lie in the folder

@@ -24,7 +24,7 @@ from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.memory import Fact
 
-ASKS = "Soll ich das Neue festhalten? Antworte ja oder nein."
+ASKS = "Soll ich das Neue festhalten?"
 ALL_NEW = "Das ist alles neu für mich:"
 
 
@@ -71,16 +71,15 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     reply = say(w, "Kopf-leeren: Turnbeutel,, 1,5 Liter Milch;\n- [ ] Geschenk für Ben.\n , turnbeutel")
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
-        "Festgehalten: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
-        "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken. "
-        "Teilen: gemeinsam 1. Planen: plane 1 am Freitag."
+        "Notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
+        "Sonntags sage ich dir, wie viele Gedanken warten. Teilen oder planen geht auch: zeig 1"
     )
     assert texts(w) == ["Turnbeutel", "1,5 Liter Milch", "Geschenk für Ben"] and texts(w, M2) == []
 
 
 def test_1_1_one_point_alone_without_a_colon(w: World) -> None:
     assert say(w, "Bitte kopf leeren Turnbeutel") == f"{ALL_NEW} „Turnbeutel“.\n{ASKS}"
-    assert say(w, "ja").startswith("Festgehalten: 1 „Turnbeutel“. Nur du siehst das. ")
+    assert say(w, "ja").startswith("Notiert: 1 „Turnbeutel“. Nur du siehst das. ")
 
 
 def test_1_1_without_a_point_moss_says_how(w: World) -> None:
@@ -153,16 +152,16 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
     )
     assert reply.splitlines() == [
         "Acht davon habe ich schon:",
-        f"{lantern} „Laterne basteln“ („Laternenfest“), bis Fr 05.02., offen",
-        f"{fest} „Laternenfest“, Mo 01.03.",
-        "„Katzenfutter“ reicht noch etwa 22 Tage",
+        f"{lantern} Laterne basteln (Laternenfest), bis Fr 05.02., macht noch niemand",
+        f"{fest} Laternenfest, Mo 01.03.",
+        "Katzenfutter reicht noch etwa 22 Tage",
         "„Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
         "Notiert: „Der Turnbeutel bleibt in der Schule“",
         "Termin „Zahnarzt“, Mi 20.01. 15:30",
         "Erinnerung „Paket abholen“, Mo 18.01. um 09:00 Uhr",
-        f"{note} „Fotobuch“, schon als Gedanke da",
+        f"{note} Fotobuch, schon als Gedanke da",
         # a proposal can still be refused, so the point is kept
-        f"Neu für mich: „Grill leihen“ (ähnlich: {offered} „Sommerfest“, Sa 03.07., noch nicht bestätigt), "
+        f"Neu für mich: „Grill leihen“ (ähnlich: {offered} Sommerfest, Sa 03.07., noch nicht bestätigt), "
         "„Sportzeug“, „Oma“, „Geschenk für Ben“.",
         ASKS,
     ]
@@ -236,10 +235,10 @@ def test_1_2_what_sleeps_comes_with_the_command_that_wakes_it(w: World) -> None:
     for sunday in (3, 10):
         keep.told(w.conn, M1, [n], date(2027, 1, sunday))
     message = "Kopf leeren: Turnbeutel, Schule finden"
-    assert f"{n} „Turnbeutel“, schon als Gedanke da" in say(w, message)
+    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
     keep.told(w.conn, M1, [n], TODAY)
     assert say(w, message).splitlines()[1:3] == [
-        f"{n} „Turnbeutel“, losgelassen, wieder aufnehmen: behalte {n}",
+        f"{n} Turnbeutel, losgelassen, wieder aufnehmen: behalte {n}",
         f"{far} „Schule finden?“, noch nicht festgehalten, festhalten: behalte {far}",
     ]
     assert say(w, "zeig Gedanken").splitlines() == [
@@ -248,7 +247,7 @@ def test_1_2_what_sleeps_comes_with_the_command_that_wakes_it(w: World) -> None:
     ]
     assert say(w, "zeig Gedanken", member=M2) == f"{far} „Schule finden?“, noch nicht festgehalten"
     say(w, f"behalte {n}")
-    assert f"{n} „Turnbeutel“, schon als Gedanke da" in say(w, message)
+    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
 
 
 def test_1_2_the_two_nearest_hits_and_at_most_ten_lines(w: World) -> None:
@@ -305,7 +304,7 @@ def test_1_12_with_everything_known_moss_asks_nothing_and_never_says_done(w: Wor
     [
         (
             ", ".join(f"P{n}" for n in range(21)),
-            "Das ist mir zu viel auf einmal, höchstens 20 Punkte. Schick erst die eine Hälfte, antworte mit ja, dann "
+            "Das ist mir zu viel auf einmal, höchstens 20 Punkte gehen. Schick erst die eine Hälfte, sag ja, dann "
             "die andere.",
         ),
         ("Brot, Lauf 🏃\u200d♀️", chat_head.SIGN_TEXT.format(text="„Lauf 🏃♀️“")),
@@ -331,7 +330,7 @@ def test_1_13_in_the_middle_of_the_first_questions(w: World) -> None:
     assert say(w, "Kopf leeren: Turnbeutel").endswith(ASKS)
     assert [e.id for e in memory.entries(w.conn, M1, "fact", "proposed")] == before
     # the last question of moss was the one for the yes, so this is no answer to the one for a name
-    assert "das bist du" not in say(w, "Paula")
+    assert "Du heißt" not in say(w, "Paula")
     assert [e.id for e in memory.entries(w.conn, M1, "fact", "proposed")] == before and texts(w) == []
 
 
@@ -350,8 +349,8 @@ def test_the_commands_for_a_thought(w: World) -> None:
     assert say(w, f"gemeinsam {n} 99") == say(w, "gemeinsam 98 99").replace("98", str(n))  # not only a part of it
     say(w, "Fragen")
     say(w, f"streiche {n}")
-    assert "das bist du" not in say(w, "Paula")  # the last question was the one about the thought
-    assert say(w, f"streiche {n}").endswith("Antworte ja oder nein.") and texts(w) == ["Turnbeutel"]
+    assert "Du heißt" not in say(w, "Paula")  # the last question was the one about the thought
+    assert say(w, f"streiche {n}").endswith(" vergessen?") and texts(w) == ["Turnbeutel"]
     assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
 
 
@@ -546,7 +545,7 @@ def test_a_yes_does_not_forget_what_the_other_parent_has_kept_meanwhile(w: World
     say(w, f"Vergiss {n}")
     say(w, f"behalte {n}" if far else f"behalte {n} bis Mai", member=M2)
     reply = say(w, "ja")
-    assert reply.startswith("Nichts vergessen.\nNicht angefasst") and str(n) in reply
+    assert reply.startswith("Nichts vergessen.\nDas hat sich inzwischen geändert") and str(n) in reply
     assert texts(w) == texts(w, M2) == ["Turnbeutel"]
     say(w, f"Vergiss {n}")
     assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []

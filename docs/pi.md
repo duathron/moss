@@ -1,7 +1,9 @@
 # moss on the Raspberry Pi (operator)
 
 **Done once on a real Pi 5** (29 December 2026, invented data): steps 1 to 4, in step 5 Signal, the login at Google and a
-test calendar, and in step 6 the start, `Hilfe`, `mossd check` (`Die Wand hält.`), a backup and the way back from it. For
+test calendar, and in step 6 the start, `Hilfe`, `mossd check` (`Die Wand hält.`), a backup and the way back from it.
+After that one `mossd update`, the Mac that fetches the backups, and the login and first upload to Google Drive. Then a
+power cut: the plug was out for a few minutes, and once the data area was unlocked, everything was `active` again. For
 everything else there is no report from a Pi yet: the scripts run in CI on another Linux, with a stand-in for Signal.
 What is still open is at the end.
 
@@ -36,6 +38,9 @@ ssh NAME@moss.local
 **Good:** a line that ends with `$`. From here on everything runs in this window unless it says "on the Mac".
 If the name is not found: look up the address of the Pi in your router and use it instead of `moss.local`. With an SSD
 that does not start: `sudo raspi-config`, "Advanced Options", "Boot Order".
+
+If a program on the Pi says `terminal is not fully functional` or `Error opening terminal`, the Pi does not know the
+window of your Mac. Type `export TERM=xterm-256color` and start it again; this holds until you log out.
 
 ## 2. Homebrew (15 minutes, mostly waiting)
 
@@ -509,5 +514,5 @@ A card that breaks once often does it again. Think of an SSD.
 | `/etc/moss/sicherung.asc` | the public key, not secret |
 | `journalctl -u 'moss-*'` | the log, without any text of the family |
 
-Not known yet on a real Pi: how much memory `signal-cli` needs in the long run, a power cut, `mossd update`,
-`mossd rollback` and `mossd monthly`, and the backups in Google Drive.
+Not known yet on a real Pi: how much memory `signal-cli` needs in the long run, `mossd rollback` and `mossd monthly`,
+a backup brought back from iCloud or from Google Drive, and the deleting there after 14 days.

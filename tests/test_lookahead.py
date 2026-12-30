@@ -149,7 +149,7 @@ def test_o2_one_call_in_a_round_and_the_plans_are_in_the_week(live: Live, dates:
     minutes(live, f"{SUNDAY} 16:55", f"{SUNDAY} 18:00")
     assert claude.calls == [("judge", "02-07 17:01")] + [("think", f"02-07 17:0{n}") for n in (2, 3, 4)]
     text = week_text(live)
-    assert "Neue Vorschläge, einen ganz lesen: zeig 1\n1 „Straßenfest“, Mo 01.03.\n" in text
+    assert "Meine Vorschläge, einen ganz lesen: zeig 1\n1 „Straßenfest“, Mo 01.03.\n" in text
     assert "Für später habe ich nichts vorbereitet, denkt bitte selbst daran: „Zoo“, Do 25.03.\n" in text
     assert not any(sentence in text for sentence in GAP_TEXTS.values())
     assert len(live.to(M1)) == 2  # no proposal in a message of its own
@@ -211,7 +211,7 @@ def test_o1_the_real_functions_without_access_to_claude(live: Live, dates: Calla
     live.restart()
     minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 18:00")
     text = week_text(live)
-    assert GAP_TEXTS["off"] in text and all(f"„{title}“" in text for title, _ in FOUR)
+    assert GAP_TEXTS["off"] in text and all(title in text for title, _ in FOUR)
 
 
 @pytest.mark.parametrize(
@@ -231,7 +231,7 @@ def test_o3_after_two_failures_in_a_row_it_stops(
     minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 18:00")
     assert len(claude.calls) == calls
     text = week_text(live)
-    assert all(f"„{title}“" in text for title, _ in FOUR)
+    assert all(title in text for title, _ in FOUR)
     assert (GAP_TEXTS["incomplete"] in text) is ("whom" not in say and say[0] is None)
 
 
@@ -291,7 +291,7 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     text = week_text(live)
     # the dates come back without a call, so each one without a plan is named, and the health date too
     assert (
-        "„Straßenfest“" in text
+        "1 „Straßenfest“" in text
         and "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03., „Zoo“" in text
         and GAP_TEXTS["incomplete"] in text
     )

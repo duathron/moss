@@ -59,7 +59,7 @@ def test_what_names_something_to_get_or_do_becomes_a_small_plan(home: Any) -> No
         assert isinstance(made.content, Plan) and (made.content.title, made.content.target_on) == (title, target), said
         assert [one.due_on for one in made.content.steps] == [due], text
         assert (ONLY_ME in said) is hidden and made.private and proposals(h, JONAS) == [], text
-        assert "Eingeplant" in Talk(h).say(f"ja {made.id}")
+        assert "ist eingeplant" in Talk(h).say(f"ja {made.id}")
         seen = "\n".join(
             Talk(h).say(one, JONAS) for one in ("zeig alle", "was steht nächste Woche an", f"zeig {made.id}")
         )
@@ -131,7 +131,7 @@ def test_ordered_or_there_is_nothing_for_a_step_that_does_more_with_it(home: Any
     # what Claude says about it is not asked either
     t = Talk(boots(), UNCLEAR)
     t.claude.script.append(t.answer("bestellt", "mit dem Namen"))
-    assert "ja oder nein" not in t.say("die stiefel für den matsch sind bestellt") and t.claude.reads == 2
+    assert "?" not in t.say("die stiefel für den matsch sind bestellt") and t.claude.reads == 2
     for text, news in (
         ("sandalen sind bestellt", "Sandalen: "),
         ("sandalen sind da", "Sandalen: done"),
@@ -179,7 +179,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         """What the other parent then reads of the one proposal, and before the yes nothing."""
         [made] = proposals(h)
         assert proposals(h, JONAS) == [] and made.private
-        assert "Eingeplant" in Talk(h).say(f"ja {made.id}")
+        assert "ist eingeplant" in Talk(h).say(f"ja {made.id}")
         plans = [one.content for one in memory.entries(h.conn, JONAS, "plan", "active") if one.id > made.id]
         return [one.text for plan in plans if isinstance(plan, Plan) for one in plan.steps]
 
@@ -205,7 +205,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         ("wir brauchen noch ein geschenk für mikas geburtstag", "wir brauchen noch ein geschenk für mikas geburtstag"),
     ):
         h = two()
-        assert "Noch siehst nur du das. Nach deinem Ja seht ihr es beide." in hears(h, text), text
+        assert "Noch siehst nur du das, nach deinem Ja ihr beide." in hears(h, text), text
         assert proposals(h)[0].content.title == f"Ergänzung: {PARTY}"  # type: ignore[union-attr]
         assert proposals(h)[0].content.steps[0].due_on < day(3, 13)  # type: ignore[union-attr]
         assert after_yes(h) == [need], text
@@ -273,9 +273,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
     ):
         h = home()
         said = Talk(h).say(f"antwort {h.plan(title, day(3, 21), step('Karte schreiben', day(3, 18)))}: {text}")
-        assert (said.startswith("Notiert für")) is is_noted and ("Geht es um ein Geschenk" in said) is not is_noted, (
-            text
-        )
+        assert (said.startswith("Notiert für")) is is_noted and ("Ist das ein Geschenk" in said) is not is_noted, text
     h = home()  # asked once for each plan, but always for "ihn"
     number = h.plan("Geburtstag von Lina", day(3, 21), step("Karte schreiben", day(3, 18)))
     for text, is_noted in (
@@ -300,7 +298,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
             h.put(one)
         return h
 
-    where = "„Feier von Mika“? Antworte ja oder nein."
+    where = "„Feier von Mika“?"
     other = Plan("Zoo", "occasion", "Zoo", day(2, 21), None, True, "person",
                  (step("Karten kaufen", day(2, 18)),), questions=("Wer kommt mit?",))  # fmt: skip
     for text, more, is_asked in (
@@ -338,7 +336,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         t = Talk(h := feasts("Kitafest", "Zoo"), UNCLEAR, new)
         said, changed = t.heard(news)
         assert said.endswith("Wozu gehört das?\n1 „Feier von Mika“, Sa 20.02.\n2 „Kitafest“, So 21.02.\n"
-                             "Antworte zum Beispiel 1 oder keins.") and changed == [], said  # fmt: skip
+                             "Schreib 1 oder keins.") and changed == [], said  # fmt: skip
         said = t.say(answer)
         if noted == "which":
             assert said == chat_plans.WHICH_ONE_TEXT and chat_plans._answers(h.conn, ANNA) == {}, (answer, said)
@@ -357,7 +355,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
     # what may be a surprise is not among them
     assert where in hears(feasts("Party zum 40."), news)
     (h := party(hidden=True)).put(other)  # no feast that both read: then the others
-    assert "„Zoo“? Antworte ja oder nein." in hears(h, news)
+    assert "„Zoo“?" in hears(h, news)
     round_one = Plan("Party zum 40.", "occasion", "Party", day(2, 20), None, True, "person",
                      (step("Ort klären", day(2, 10)),), questions=("Wie viele kommen?",))  # fmt: skip
     (h := home()).put(round_one)  # after the yes both would read what may be a surprise
@@ -372,7 +370,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
     assert where in hears(h, "paul kommt doch nicht, sind jetzt 7 kinder")
     assert "Notiert für „Feier von Mika“" in Talk(h).say("ja") and len(proposals(h)) == 1
     h = party()  # and the yes is never for the question before it
-    assert "ja oder nein" in Talk(h).say("Erinnere mich morgen um 15 Uhr an das Paket")
+    assert "“ erinnern?" in Talk(h).say("Erinnere mich morgen um 15 Uhr an das Paket")
     assert "nichts gespeichert" in (said := hears(h, "paul kommt doch nicht, sind jetzt 7 kinder")) and where in said
     said, changed = Talk(h).heard("ja")
     assert "Notiert für „Feier von Mika“" in said and changed == []
@@ -390,7 +388,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         assert made.content.steps[0].due_on == due and made.health and ONLY_ME in said and proposals(h, JONAS) == [], (
             text
         )
-        assert "Eingeplant" in t.say(f"ja {made.id}") and title not in t.say("zeig alle", JONAS), text
+        assert "ist eingeplant" in t.say(f"ja {made.id}") and title not in t.say("zeig alle", JONAS), text
         assert t.claude.calls == [], text
     t = Talk(home(), UNCLEAR, new)  # the double does see what goes out
     assert t.say("der wasserhahn im bad tropft") and t.claude.reads == 2
@@ -423,7 +421,7 @@ def test_a_reminder_without_a_time_takes_the_one_day_and_the_one_time_of_its_sen
         ("sag jonas morgen um 9 bescheid dass die tonne raus muss", "die tonne raus", None),
     ):  # fmt: skip
         said = Talk(home(), Reading("erinnerung", None, thing)).say(text)
-        assert thing in said and ("Richtig?" in said) is (when is not None), said
+        assert thing in said and ("“ erinnern?" in said) is (when is not None), said
         assert when in said if when else said.startswith("Wann soll ich"), said
 
 

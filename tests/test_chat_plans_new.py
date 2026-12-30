@@ -20,7 +20,7 @@ from moss.cli_text import ENTRY_FAILED_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.memory import Entry, Plan, Step
 from moss.store import link_person
 
-SAME = "Es hat sich nichts geändert."
+SAME = "Geändert habe ich nichts."
 FEST = date(2027, 3, 14)
 
 
@@ -96,7 +96,9 @@ def test_t24_a_plan_with_own_steps(w: World) -> None:
         ("Kuchen backen", FEST, False),  # nobody has said this day
     ]
     assert (entry.created_by, entry.private, entry.health) == (M1, False, False)
-    assert say(w, f"ja {entry.id}").startswith("Eingeplant: ")  # shown in full, so the yes counts
+    assert say(w, f"ja {entry.id}").startswith(
+        f"Gut, „{entry.content.title}“ ist eingeplant."
+    )  # shown in full, so the yes counts
 
 
 @pytest.mark.parametrize(("day", "due"), [("3.7.", date(2027, 6, 5)), ("18.1.", date(2027, 1, 18))])
@@ -120,14 +122,14 @@ def test_t24_the_day_is_taken_out_of_the_title(w: World, text: str, title: str, 
     reply = say(w, text)
     _, content = newest(w)
     assert (content.title, content.target_on) == (title, day)
-    assert ("Eine Uhrzeit merke ich mir dabei nicht." in reply) is (" um " in text or " ab 14" in text)
+    assert ("Die Uhrzeit merke ich mir dabei nicht." in reply) is (" um " in text or " ab 14" in text)
 
 
 @pytest.mark.parametrize(
     ("day", "why"),
     [
         ("", "Welcher Tag?"),
-        *((said, "Diesen Tag kann ich nicht nehmen") for said in (
+        *((said, "Der Tag ist vorbei, ich lese ihn nicht, oder es sind mehrere.") for said in (
             "am 30.2.", "am 3.1.2027", "nächsten Mittwoch", "vom 3.7. bis 1.7.2027", "im Mai", "am …",
             "am Samstag, 4.7.")),
     ],
@@ -153,9 +155,9 @@ def test_t24_the_weekday_of_today_asks_with_two_commands(w: World) -> None:
     [
         (f"plane Zoo am 3.7.: {', '.join(f'Schritt {n}a' for n in range(21))}", "Das sind 21 Schritte, höchstens 20"),
         ("plane " + "Zoo mit Oma " * 9 + "am 3.7.", "Das ist als Titel zu lang"),
-        ("plane Zoo am 3.7.: " + "x" * 201, "Ein Schritt ist zu lang: 201 Zeichen"),
+        ("plane Zoo am 3.7.: " + "x" * 201, "Ein Schritt ist zu lang, 201 Zeichen"),
         ("plane Zoo am 3.7.: Karten bis 1.1.2027", "Bis wann ist das: „Karten“? Den Tag lese ich nicht"),
-        ("plane Zoo \u05d0 am 3.7.", "Darin ist ein Zeichen, das ich nicht speichern kann."),
+        ("plane Zoo \u05d0 am 3.7.", "Ein Zeichen darin kann ich nicht speichern"),
     ],
 )
 def test_t24_what_cannot_be_stored_is_said(w: World, text: str, said: str) -> None:
@@ -276,7 +278,9 @@ def test_t20_a_step_goes_into_an_open_proposal_and_nothing_else_changes(w: World
     number = add(w.conn, content, by=M1, private=True, health=True)
     reply = say(w, f"dazu {number}: Kostüm abgeben bis 20.2.")
     entry, new = newest(w)
-    assert reply.startswith(f"Neu dabei: „Kostüm abgeben“ (Sa 20.02.).\nVorschlag {entry.id} ersetzt {number}.\n")
+    assert reply.startswith(
+        f"Neu dabei: „Kostüm abgeben“ (Sa 20.02.).\nDas ist jetzt Vorschlag {entry.id}, vorher {number}.\n"
+    )
     assert (entry.private, entry.health, entry.created_by) == (True, True, M1)
     assert (new.questions, new.note, new.end_on, new.origin) == (("Wer?",), "Halle", date(2027, 3, 16), "person")
     assert [(s.text, s.owner, s.member_id) for s in new.steps] == [
@@ -284,7 +288,7 @@ def test_t20_a_step_goes_into_an_open_proposal_and_nothing_else_changes(w: World
         ("Kostüm abgeben", "open", None),
     ]
     assert memory.entry(w.conn, M1, number) is None
-    assert f"Der geänderte Vorschlag hat die Nummer {entry.id}." in say(w, f"dazu {number}: Brot")
+    assert f"Der Vorschlag hat jetzt die Nummer {entry.id}." in say(w, f"dazu {number}: Brot")
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -294,7 +298,7 @@ def test_t20_a_step_for_a_running_plan_is_a_proposal_of_its_own(w: World, privat
     running = memory.entry(w.conn, M1, number)
     reply = say(w, f"dazu {number}: Kostüm abgeben bis 20.2.")
     entry, new = newest(w)
-    assert reply.startswith("„Geburtstag Mika“ läuft schon. Darum ein eigener Vorschlag:\n")
+    assert reply.startswith("„Geburtstag Mika“ läuft schon, darum ein eigener Vorschlag:\n")
     assert (new.title, new.target_on, new.origin) == ("Ergänzung: Geburtstag Mika", FEST, "person")
     assert days(new) == [("Kostüm abgeben", date(2027, 2, 20), True)]
     assert (entry.private, entry.health, entry.created_by) == (private, health, M1)
@@ -491,7 +495,7 @@ def test_t23_what_one_parent_wants_to_keep_is_never_for_both(w: World, command: 
     assert [memory.entry(w.conn, M2, n) for n in range(1, number + 9)] == before  # nothing new for the other parent
     if command == "notiz":
         refused = (
-            "Du willst es für dich behalten, aber diese Notiz könnt ihr beide lesen. Ich habe sie nicht gespeichert."
+            "Du willst es für dich behalten, aber diese Notiz könnt ihr beide lesen. Gespeichert habe ich sie nicht."
         )
         kept = "Eine Notiz geht erst, wenn der Vorschlag eingeplant ist."
         assert reply.startswith(kept if status == "proposed" else refused)
@@ -520,7 +524,7 @@ def test_t23_in_a_private_plan_the_words_change_nothing(w: World) -> None:
     number = active(w.conn, feast(), private=True)
     say(w, f"dazu {number}: privat Kette kaufen")
     assert newest(w)[1].title == "Ergänzung: Geburtstag Mika" and len(waiting(w)) == 1
-    assert say(w, f"notiz {number}: nur für mich: Kette war gut").startswith("Gemerkt zu „Geburtstag Mika“: ")
+    assert say(w, f"notiz {number}: nur für mich: Kette war gut").startswith("Notiert zu „Geburtstag Mika“: ")
 
 
 FOR_MIKA = "Geschenk für Mika"
@@ -540,7 +544,7 @@ def test_t22_a_present_that_two_texts_tell_together(w: World, too: str) -> None:
     entry, content = newest(w)
     assert entry.private and content.title == too and memory.entry(w.conn, M2, shared) is not None
     running = active(w.conn, plan("Einkauf", steps=(step(FOR_MIKA), step("Saft kaufen"))))
-    assert say(w, f"notiz {running}: {too}").startswith("Geht es um ein Geschenk") and note(w, running) is None
+    assert say(w, f"notiz {running}: {too}").startswith("Ist das ein Geschenk") and note(w, running) is None
 
 
 @pytest.mark.usefixtures("parents")
@@ -555,7 +559,7 @@ def test_t22_the_present_word_may_come_second_or_stand_in_what_extends_the_plan(
     for at in (number, extension.id):
         say(w, f"dazu {at}: eins für Anna")
         assert newest(w)[0].private
-    assert say(w, f"notiz {number}: eins für Anna").startswith("Geht es um ein Geschenk")
+    assert say(w, f"notiz {number}: eins für Anna").startswith("Ist das ein Geschenk")
     number = active(w.conn, plan("Basar", steps=(step(FOR_MIKA),)))
     say(w, f"dazu {number}: Saft kaufen")
     extension, _ = newest(w)
@@ -582,7 +586,7 @@ def test_t22_a_note_about_a_present_for_a_parent_is_not_stored(w: World, title: 
     before = dump(w.conn)
     for _ in range(2):  # and not the second time either
         assert say(w, f"notiz {number}: Geschenk für Jonas war gut") == (
-            "Das klingt nach einem Geschenk, und diese Notiz könnt ihr beide lesen. Ich habe sie nicht gespeichert. "
+            "Das klingt nach einem Geschenk, und diese Notiz könnt ihr beide lesen. Gespeichert habe ich sie nicht. "
             "Nur für dich geht: plane privat …"
         )
     assert dump(w.conn) == before
@@ -597,13 +601,13 @@ def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str, text: str) -> Non
     before = dump(w.conn)
     reply = say(w, f"notiz {number}: {text}")
     assert reply == (
-        f"Geht es um ein Geschenk für einen von euch? Die Notiz zu „{title}“ könnt ihr beide lesen, darum habe ich "
+        f"Ist das ein Geschenk für einen von euch? Die Notiz zu „{title}“ könnt ihr beide lesen, darum ist "
         f"sie noch nicht gespeichert. Soll sie trotzdem hinein, schreib: notiz {number}: {text}"
     )
     assert dump(w.conn) == before
-    assert say(w, reply.partition("schreib: ")[2], delay=1).startswith("Gemerkt zu ")
+    assert say(w, reply.partition("schreib: ")[2], delay=1).startswith("Notiert zu ")
     assert note(w, number, M2) == text
-    assert say(w, f"notiz {number}: {text}", delay=2).startswith("Geht es um ein Geschenk")  # it counts once
+    assert say(w, f"notiz {number}: {text}", delay=2).startswith("Ist das ein Geschenk")  # it counts once
     assert note(w, number, M2) == text
 
 
@@ -612,12 +616,12 @@ def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str, text: str) -> Non
 def test_t22_only_the_same_note_right_after_the_question_is_stored(w: World, between: str) -> None:
     number = active(w.conn, feast())
     text = f"notiz {number}: Der Gutschein kam gut an"
-    assert say(w, text).startswith("Geht es um ein Geschenk")
+    assert say(w, text).startswith("Ist das ein Geschenk")
     if between == "other":
         say(w, "Hilfe", delay=1)
     again = text + (" bei allen" if between == "note" else "")
     said = say(w, again, M2 if between == "parent" else M1, delay=601 if between == "late" else 2)
-    assert said.startswith("Geht es um ein Geschenk") is (between != "nothing")
+    assert said.startswith("Ist das ein Geschenk") is (between != "nothing")
     assert (note(w, number) is None) is (between != "nothing")
 
 
@@ -625,7 +629,7 @@ def test_t22_only_the_same_note_right_after_the_question_is_stored(w: World, bet
 @pytest.mark.parametrize("text", ["Geschenk für Mika war zu groß", "Halle war zu kalt", "Jonas backt besser"])
 def test_t22_every_other_note_is_stored_at_once(w: World, text: str) -> None:
     number = active(w.conn, feast())
-    assert say(w, f"notiz {number}: {text}").startswith("Gemerkt zu ")
+    assert say(w, f"notiz {number}: {text}").startswith("Notiert zu ")
 
 
 @pytest.mark.usefixtures("parents")
@@ -638,7 +642,7 @@ def test_t22_the_note_that_is_there_counts_too(w: World) -> None:
 @pytest.mark.usefixtures("parents")
 def test_t22_a_private_note_may_be_about_a_present(w: World) -> None:
     number = active(w.conn, feast(), private=True)
-    assert say(w, f"notiz {number}: Geschenk für Jonas war gut").startswith("Gemerkt zu ")
+    assert say(w, f"notiz {number}: Geschenk für Jonas war gut").startswith("Notiert zu ")
 
 
 @pytest.mark.usefixtures("parents")
@@ -664,7 +668,7 @@ def test_t22a_the_writer_shares_it_and_the_private_one_is_gone(w: World) -> None
     reply = say(w, f"gemeinsam {number}")
     entry, content = newest(w, M2)
     assert (entry.private, entry.created_by, content.title, days(content)) == (False, M1, was.title, days(was))
-    assert reply.startswith(f"Vorschlag {entry.id} ersetzt {number}. Ihr könnt ihn jetzt beide lesen.\n")
+    assert reply.startswith(f"Das ist jetzt Vorschlag {entry.id}, vorher {number}. Ihr könnt ihn beide lesen.\n")
     assert "gemeinsam" not in reply and memory.entry(w.conn, M1, number) is None
     assert w.conn.execute("SELECT count(*) FROM app_meta WHERE key LIKE 'guessed-%'").fetchone() == (0,)
     # the other parent does not learn that the old number was one
@@ -754,7 +758,7 @@ def test_t16_the_next_appointment_inherits_and_is_health(w: World, private: bool
     member = M1 if private else M2
     said = say(w, "folgetermin 12.5. um 9 Uhr" if private else f"folgetermin {number}: 12.5. um 9 Uhr", member, 1)
     entry, new = newest(w, member)
-    assert said.startswith("Eine Uhrzeit merke ich mir dabei nicht.")
+    assert said.startswith("Die Uhrzeit merke ich mir dabei nicht.")
     assert (entry.private, entry.health, entry.created_by) == (private, True, member)
     assert (new.title, new.kind, new.about, new.target_on) == ("Folgetermin: U7", "occasion", child, date(2027, 5, 12))
     assert days(new) == [("zum Folgetermin gehen", date(2027, 5, 12), True)]
@@ -765,21 +769,21 @@ def test_t16_the_number_may_be_missing_for_an_hour(w: World, minutes: int, ours:
     number = active(w.conn, feast(step(due_on=TODAY)), health=True)
     say(w, f"erledigt {ids(w, number)[0]}")
     said = say(w, "folgetermin 12.5.", delay=minutes * 60)
-    assert (len(waiting(w)) == 1) is ours and said.startswith("Zu welchem Vorhaben?") is not ours
+    assert (len(waiting(w)) == 1) is ours and said.startswith("Zu welchem Plan?") is not ours
 
 
 def test_t16_another_message_in_between_ends_the_question(w: World) -> None:
     number = active(w.conn, feast(step(due_on=TODAY)), health=True)
     say(w, f"erledigt {ids(w, number)[0]}")
     say(w, "Hilfe", delay=1)
-    assert say(w, "folgetermin 12.5.", delay=2).startswith("Zu welchem Vorhaben?") and waiting(w) == []
+    assert say(w, "folgetermin 12.5.", delay=2).startswith("Zu welchem Plan?") and waiting(w) == []
 
 
 def test_t16_two_finished_at_once_are_told_apart(w: World) -> None:
     one, two = (active(w.conn, feast(step(due_on=TODAY), title=t), health=True) for t in ("Kur", "Reha"))
     reply = say(w, f"erledigt {ids(w, one)[0]} {ids(w, two)[0]}")
     assert reply.endswith(f", zu „Kur“: folgetermin {one}: …, zu „Reha“: folgetermin {two}: …")
-    assert say(w, "folgetermin 12.5.", delay=1).startswith("Zu welchem Vorhaben?")
+    assert say(w, "folgetermin 12.5.", delay=1).startswith("Zu welchem Plan?")
 
 
 @pytest.mark.parametrize("day", ["bald", "Freitag"])

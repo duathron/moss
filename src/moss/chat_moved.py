@@ -22,7 +22,7 @@ from moss import agenda, briefing, chat_forms, chat_known, chat_plans, keep, mem
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
-from moss.cli_text import quote
+from moss.cli_text import NOT_BACK_TEXT, quote
 from moss.memory import Entry, Plan, Step
 from moss.scheduler import TZ
 
@@ -32,7 +32,7 @@ _TITLE: Final = 60  # characters of a title in a line, fewer if the line gets to
 _STEP: Final = 40
 _DEADLINES: Final = 2  # named in a line, then "und 2 weitere"
 
-HOW_TEXT: Final = "Das habe ich nicht verstanden, es hat sich nichts geändert. Schreib es so, jedes Vorhaben einzeln: "
+HOW_TEXT: Final = "Das habe ich nicht verstanden, geändert ist nichts. Schreib jeden Plan einzeln, so: "
 HOW_TEXT += "nimm {n} mit. Mit einem anderen Tag: nimm {n} mit auf …"
 NOT_MOVED_TEXT: Final = "Unter {n} finde ich keinen verlegten Termin."
 
@@ -201,13 +201,13 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
             said = [_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)]
             if old_on is not None and old_on != read.day:
                 back = f"nimm {number} mit auf {chat_plans._typed_day(old_on, now)}"
-                said.append(f"Mit zurück geht das nicht. Doch der alte Tag? Schreib: {back}")
+                said.append(f"{NOT_BACK_TEXT} Doch der alte Tag? Schreib: {back}")
             return " ".join(said)
         if read.options:
             first, second = (f"nimm {number} mit auf {chat_plans._typed_day(day, now)}" for day in read.options)
             return f"Meinst du heute oder in einer Woche? Schreib: {first} oder {second}"
-        why = "Diesen Tag kann ich nicht nehmen: Er ist vorbei, oder ich lese ihn nicht."
-        return f"{why} Schreib den Tag dahinter: nimm {number} mit auf …"
+        why = "Der Tag ist vorbei, oder ich lese ihn nicht."
+        return f"{why} Schreib ihn dahinter: nimm {number} mit auf …"
     if moved is None:
         raise RuntimeError("only a typed day moves this plan")
     mark, text = chat_plans.moved_texts(conn, member_id, today)[number]
@@ -219,7 +219,7 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
         return _take(conn, member_id, number, moved.new_on, now)
     # this parent has not read that day yet, or there is none: the same command works once they have
     memory.set_marker(conn, f"moved-{member_id}-{number}", mark)
-    return "\n".join(["Noch hat sich nichts geändert.", *_lines(conn, member_id, number, text, today)])
+    return "\n".join(["Geändert ist noch nichts.", *_lines(conn, member_id, number, text, today)])
 
 
 def claim(

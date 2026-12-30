@@ -128,7 +128,7 @@ def test_it_is_off_until_a_parent_wants_it_and_only_for_that_parent(desk: Desk) 
     assert "Nummer 1," in desk.say("Protokoll", member=M2) and "Post" not in desk.say("Protokoll", member=M2)
     number = add(desk.w, plan("Sommerfest", steps=(step("Girlande suchen"), step("Salat machen"))))
     for n, command, back in ((1, "Protokoll an", "Protokoll aus"), (2, "Protokoll aus", "Protokoll an")):
-        assert "Erledigt" in desk.say(f"erledigt {number + n}")
+        assert "erledigt" in desk.say(f"erledigt {number + n}")
         desk.say(command)
         assert desk.say("zurück").endswith(f"so: {back}")  # not the step from before
     desk.say("Protokoll an")
@@ -290,7 +290,7 @@ def test_only_a_yes_to_this_very_question_reports(on: Desk) -> None:
     on.say(ask)
     # the open question about the reminder is over, and the yes does not save it
     shown = on.say("melden")
-    assert f"Nachricht: „{ask}“" in shown and shown.endswith("Soll ich Nummer 1 melden? Antworte ja oder nein.")
+    assert f"Nachricht: „{ask}“" in shown and shown.endswith("Soll ich Nummer 1 melden?")
     assert reported() == 0
     assert on.say("nein") == protocol.NOT_REPORTED_TEXT and reported() == 0
     on.say("melden 1")
@@ -450,7 +450,7 @@ def test_a_private_word_in_a_sentence_of_moss_locks_nothing(on: Desk) -> None:
     ):
         noted = on.noted(text)
         assert noted[0] == "nobody" and cli_text.UNKNOWN_TEXT in noted[3], text
-    assert on.noted("Erinnere mich morgen um 9 an das Paket")[3].endswith("Richtig? Antworte ja oder nein.")
+    assert on.noted("Erinnere mich morgen um 9 an das Paket")[3].endswith("“ erinnern?")
     # the word of the parent counts, and so does what moss quotes
     assert on.noted("Erinnere mich morgen um 9 an die Nachhilfe") == LEFT_OUT
     protocol._left_out.clear()
@@ -866,7 +866,9 @@ def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:
     """The filter knows no word that moss begins a sentence with; a name is a name in every sentence."""
     says = (
         "Wer macht was?",
-        "Rückgängig machen: zurück",
+        "Zurücknehmen: zurück",
+        "Danke, das passt.",
+        "Weglassen geht auch.",
         "Dein Morgenbriefing kommt um 07:00 Uhr.",
         "Überspringen geht auch.",
         "Gedanken zeigt: zeig Gedanken",
@@ -876,7 +878,7 @@ def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:
         assert not re.search("[A-ZÄÖÜ]", "".join(part for part, is_own in parts if not is_own)), text
     for text, name in (
         ("Wer macht was? Mika, Jonas oder du?", "Mika"),
-        ("Eingeplant: „Rückgängig“.", "Rückgängig"),  # in quotes it is a word of the parent
+        ("Gut, „Danke“ ist eingeplant.", "Danke"),  # in quotes it is a word of the parent
         ("Dattelpalme kenne ich noch nicht.", "Dattelpalme"),
         ("Mikas Morgenbriefing", "Mikas"),
         ("Zoo mit Erna", "Erna"),

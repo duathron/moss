@@ -50,19 +50,19 @@ NOTHING_ON_TEXT: Final = "Am {day} steht bei mir nichts."
 NOTHING_IN_TEXT: Final = "Von {first} bis {last} steht bei mir nichts."
 NOTHING_ABOUT_TEXT: Final = "Zu {name} steht bei mir nichts."
 NOTHING_AHEAD_TEXT: Final = "Zu {name} steht bei mir nichts an."
-NOTHING_OPEN_TEXT: Final = "Bei mir steht kein offener Schritt."
-NOTHING_OVERDUE_TEXT: Final = "Bei mir steht kein überfälliger Schritt."
+NOTHING_OPEN_TEXT: Final = "Bei mir ist gerade nichts offen."
+NOTHING_OVERDUE_TEXT: Final = "Bei mir ist nichts überfällig."
 STILL_OPEN_TEXTS: Final = (
-    "1 Schritt ist von früher noch offen, alle offenen zeigt: Was ist offen?",
-    "{n} Schritte sind von früher noch offen, alle offenen zeigt: Was ist offen?",
+    "1 Schritt ist noch von früher da, alle zeigt: Was ist offen?",
+    "{n} Schritte sind noch von früher da, alle zeigt: Was ist offen?",
 )
-NO_OPEN_STEP_TEXT: Final = "Zu {name} steht bei mir kein offener Schritt."
+NO_OPEN_STEP_TEXT: Final = "Zu {name} ist bei mir nichts offen."
 SIMILAR_TEXT: Final = "Ähnlich klingt:"
-NO_MORE_TEXT: Final = "Mehr steht nicht bei mir."
+NO_MORE_TEXT: Final = "Mehr weiß ich dazu nicht."
 MORE_TEXT: Final = "und {n} weitere"
 NO_CALENDAR_TEXT: Final = "Einen Kalender lese ich noch nicht."
-CALENDAR_DAYS_TEXT: Final = "Meinen Kalenderstand habe ich nur von {first} bis {last}."
-NOBODY_TEXT: Final = "niemand hat es übernommen"
+CALENDAR_DAYS_TEXT: Final = "Den Kalender kenne ich nur von {first} bis {last}."
+NOBODY_TEXT: Final = briefing.NOBODY_TEXT
 UNKNOWN_DAY_TEXT: Final = "erledigt, den Tag weiß ich nicht"
 
 type Days = tuple[date, date]
@@ -293,7 +293,7 @@ class _Reader:
     def _child(self, plan: Plan) -> str:
         """A check-up is told apart by its child."""
         about = None if plan.about is None else memory.entry(self.conn, self.me, plan.about)
-        return "ohne Kind" if about is None else quote(memory.label(about.content))
+        return "ohne Kind" if about is None else briefing._plain(memory.label(about.content))
 
     def appointments(self, first: date, last: date) -> Iterator[_Thing]:
         for one in briefing.appointments(self.conn, self.me, first, last):
@@ -367,7 +367,7 @@ class _Reader:
             plan = head.content
             if not isinstance(plan, Plan):
                 continue
-            label, last, also, extra = f"Vorhaben {head.id} {quote(plan.title)}", memory.last_day(plan), None, []
+            label, last, also, extra = f"Plan {head.id} {quote(plan.title)}", memory.last_day(plan), None, []
             if plan.kind == "checkup":  # possible for months: told on its first and on its last day
                 label += f" für {self._child(plan)}".replace("für ohne", "ohne")
                 extra.append(f"möglich bis {last:%d.%m.%Y}")
@@ -406,11 +406,11 @@ class _Reader:
                     histories[head.id] = {one.step_id: one.day for one in events if one.kind == "done"}
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
-            of = self._child(plan) if plan.kind == "checkup" else quote(plan.title)
+            of = self._child(plan) if plan.kind == "checkup" else chat_plans.in_a_list(plan.title, plan)
             offer, wait = offers.get(step.id), waits.get(step.id)
             whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
-                f"{step.id} {quote(step.text)} ({of})",
+                f"{step.id} {chat_plans.in_a_list(step.text, plan)} ({of})",
                 step.due_on,
                 step.due_on,
                 step.text,
@@ -446,7 +446,10 @@ class _Reader:
 
     def _open(self, step: Step, offer: keep.Offered | None) -> str:
         since = f" seit {self.day(step.due_on)}" if step.due_on < self.today else ""
-        who = chat_plans._owner(step, self.me, self.first_names) or f", {NOBODY_TEXT}"
+        who = chat_plans._owner(step, self.me, self.first_names)
+        if not who and not since and offer is None:  # that it is open goes without saying
+            return NOBODY_TEXT
+        who = who or f", {NOBODY_TEXT}"
         if offer is not None:
             to = briefing._name(self.conn, self.me, offer.to).replace("der andere", "dem anderen")
             who += f", {'dir' if offer.to == self.me else to} angeboten"
@@ -780,8 +783,8 @@ def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
             stock = found.content
             gone = max(0, (reader.today - stock.counted_on).days) * stock.per_day
             line += (
-                f" Rechnerisch sind noch etwa {chat_facts._shown_number(max(0, stock.amount - gone))} da, "
-                f"gezählt am {reader.day(stock.counted_on)}: {chat_facts._shown_number(stock.amount)}."
+                f" Etwa {chat_facts._shown_number(max(0, stock.amount - gone))} müssten noch da sein, gezählt "
+                f"am {reader.day(stock.counted_on)}: {chat_facts._shown_number(stock.amount)}."
             )
         lines.append(line)
     return lines
@@ -821,9 +824,9 @@ def _left_lines(reader: _Reader, numbers: Collection[int]) -> list[str]:
             text = f"{name} ist seit {reader.day(on)} aufgebraucht, noch nicht bestellt"
         else:
             if end <= reader.today:
-                text = f"{name} ist rechnerisch seit {reader.day(end)} aufgebraucht"
+                text = f"{name} müsste seit {reader.day(end)} aufgebraucht sein"
             else:
-                text = f"{name} reicht rechnerisch bis {reader.day(end)}"
+                text = f"{name} müsste bis {reader.day(end)} reichen"
             if state == 1:
                 text += f", bestellt am {reader.day(on)}"
             elif end <= reader.today:
@@ -1037,22 +1040,22 @@ def _when_and_ready(reader: _Reader, said: str, first: str) -> str | None:
 MOST_FIRST: Final = 3
 MOST_SHARED: Final = 2  # steps of each person
 DAYS_AHEAD: Final = 7  # an appointment or a deadline of this week is more urgent than any suggestion of moss
-NOTHING_READY_TEXT: Final = "Vorbereitet ist dafür bei mir noch nichts."
+NOTHING_READY_TEXT: Final = "Vorbereitet ist dafür noch nichts."
 NOTHING_OF_IT_TEXT: Final = "Zu {name} steht dabei bei mir nichts."
 LOOK_TEXT: Final = "Ansehen: {numbers}"
 NOTHING_THEN_TEXT: Final = "Am {day} steht dazu nichts."
 NOTHING_BETWEEN_TEXT: Final = "Von {first} bis {last} steht dazu nichts."
-FIRST_TEXT: Final = "Das drängt jetzt am meisten:"
-NOTHING_FIRST_TEXT: Final = "Bei mir drängt gerade nichts."
+FIRST_TEXT: Final = "Das ist jetzt am dringendsten:"
+NOTHING_FIRST_TEXT: Final = "Gerade ist bei mir nichts dringend."
 MORE_TODAY_TEXTS: Final = (
-    "1 weitere Sache ist heute dran oder überfällig, alles zeigt: Was ist heute?",
-    "{n} weitere Sachen sind heute dran oder überfällig, alles zeigt: Was ist heute?",
+    "Heute ist noch 1 Sache mehr dran oder überfällig, alles zeigt: Was ist heute?",
+    "Heute sind noch {n} Sachen mehr dran oder überfällig, alles zeigt: Was ist heute?",
 )
 MISSED_TEXT: Final = "Seit gestern noch offen:"
-NOTHING_MISSED_TEXT: Final = "Von gestern ist für dich nichts offen geblieben."
-NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist für euch beide nichts offen geblieben."
-FREE_TEXT: Final = "Das hat noch niemand übernommen:"
-NOTHING_FREE_TEXT: Final = "Gerade gibt es bei mir nichts zu übernehmen."
+NOTHING_MISSED_TEXT: Final = "Von gestern ist bei dir nichts liegen geblieben."
+NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist bei euch beiden nichts liegen geblieben."
+FREE_TEXT: Final = "Das macht noch niemand:"
+NOTHING_FREE_TEXT: Final = "Gerade ist bei mir nichts frei."
 TAKE_TEXT: Final = "Übernehmen: ich {number}"
 NO_COUNT_TEXT: Final = "Wer was gemacht hat, zähle ich nicht."
 NOTHING_TO_SHARE_TEXT: Final = "Zu verteilen ist gerade nichts."

@@ -58,7 +58,7 @@ _BETWEEN: Final = 10  # added to `misses` in a round: the proposal is about some
 _WROTE: Final = ("self", "answered")
 # In `asked_topic`, about a change of an entry: its yes takes a name out. Nobody can tell once the old entry is gone.
 _TAKES_OUT: Final = ("partner", "answered")
-_NOT_COUNTED_TEXT: Final = "Gut, dann rechne ich {name} nicht mit."
+_NOT_COUNTED_TEXT: Final = "Gut, {name} rechne ich nicht mit."
 _PERSONAL: Final[frozenset[Topic]] = frozenset({"birthday", "shoe", "food"})  # about one person or animal
 _NOUN_TOPICS: Final[dict[str, Topic]] = {
     "animal": "animals",

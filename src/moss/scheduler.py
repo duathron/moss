@@ -138,7 +138,7 @@ def render(text: str, due_at: int, kind: Due, by: str = "") -> str:
 
 
 def render_nudge(text: str) -> str:
-    return f"Noch offen: {text}\nAntworte erledigt oder später."
+    return f"Noch offen: {text}\nSchreib erledigt oder später."
 
 
 def in_quiet_hours(at: int) -> bool:

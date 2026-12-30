@@ -42,7 +42,6 @@ from moss import (
     store,
 )
 from moss.briefing import Line, Part
-from moss.cli_text import BACK_HINT
 from moss.memory import Gathered
 from moss.scheduler import TZ
 
@@ -73,39 +72,37 @@ _AREAS: Final[dict[Topic, str]] = {
 _NEEDS: Final[dict[Topic, store.Topic]] = {"school": "institutions", "animals": "animals", "dates": "children"}
 
 _SKIP: Final = "Oder: Überspringen"
-FAMILY_TEXT: Final = f"Ein paar Fragen zu eurer Familie habe ich noch. Dafür schreib: Fragen. {_SKIP}"
+FAMILY_TEXT: Final = f"Ein paar Fragen zu eurer Familie habe ich noch. Magst du, schreib: Fragen. {_SKIP}"
 HEAD_TEXT: Final = (
     "Was geht dir gerade im Kopf herum? Schreib alles in eine Nachricht, so: Kopf leeren: …, …, … "
     f"Was nach „Kopf leeren:“ steht, liest nur du, auch Claude nicht. {_SKIP}"
 )
-HEAD_ASKS_TEXT: Final = (
-    "Das habe ich nicht an Claude geschickt. Soll ich es als Gedanken festhalten, schreib davor: Kopf leeren: …"
-)
+HEAD_ASKS_TEXT: Final = "Das ging nicht an Claude. Soll ich es als Gedanken festhalten, schreib davor: Kopf leeren: …"
 TIME_TEXT: Final = (
-    "Wann soll dein Morgenbriefing kommen? Es geht von 6 bis 11 Uhr, ohne Antwort kommt es um {time}. "
-    f"Schreib zum Beispiel: um 7:30. {_SKIP}"
+    "Wann soll dein Morgenbriefing kommen? Es geht von 6 bis 11 Uhr, sonst bleibt es bei "
+    f"{{time}}. Zum Beispiel: um 7:30. {_SKIP}"
 )
-NO_SUCH_TIME_TEXT: Final = "Das Morgenbriefing geht nur von 6 bis 11 Uhr. Schreib zum Beispiel: Briefing um 7:30"
+NO_SUCH_TIME_TEXT: Final = "Das Morgenbriefing geht nur von 6 bis 11 Uhr. Zum Beispiel: Briefing um 7:30"
 TIME_SET_TEXT: Final = "Gut, dein Morgenbriefing kommt ab {day} um {time} Uhr."
 TIME_KEPT_TEXT: Final = "Gut, dein Morgenbriefing kommt weiter um {time} Uhr."
 TIME_LATE_TEXT: Final = " Termine vor {time} Uhr am selben Tag stehen dann erst danach im Briefing."
-TIME_CHANGE_TEXT: Final = " Ändern kannst du es immer, zum Beispiel: Briefing um 8"
+TIME_CHANGE_TEXT: Final = " Ändern geht immer, zum Beispiel: Briefing um 8"
 COUNTS_TEXT: Final = (
-    "Darf ich acht Wochen lang mitzählen, wie oft ich euch verstehe, wie oft ich nachfrage und was Claude kostet? "
-    "Nur Summen je Woche für euch beide zusammen, keine Texte und keine Namen. Danach lösche ich sie. "
-    f"Ich zähle erst, wenn ihr beide ja gesagt habt. Antworte ja oder nein. {_SKIP}"
+    "Darf ich acht Wochen lang mitzählen, wie oft ich euch verstehe, wie oft ich nachfrage und "
+    "was Claude kostet? Nur Summen je Woche für euch beide zusammen, keine Texte und keine "
+    f"Namen. Danach lösche ich sie. Ich fange erst an, wenn ihr beide ja gesagt habt. {_SKIP}"
 )
 COUNTS_YES_TEXT: Final = "Danke. Ich zähle, sobald ihr beide ja gesagt habt. Doch nicht? Schreib: Mitzählen nein"
 COUNTS_BEGIN_TEXT: Final = (
     "Danke. Ihr habt beide ja gesagt, ab jetzt zähle ich acht Wochen lang. Doch nicht? Schreib: Mitzählen nein"
 )
 COUNTS_NO_TEXT: Final = (
-    "Gut, dann zähle ich nichts. Falls es schon Summen gab, sind sie gelöscht. Doch mitzählen? Schreib: Mitzählen ja"
+    "Gut, ich zähle nichts. Falls es schon Summen gab, sind sie gelöscht. Doch mitzählen? Schreib: Mitzählen ja"
 )
 COUNTS_OVER_TEXT: Final = "Die acht Wochen sind vorbei, ich zähle nicht mehr."
 COUNTS_UNSURE_TEXT: Final = "Meinst du das Mitzählen? Dann schreib: Mitzählen ja. Oder: Mitzählen nein"
 AREA_TEXT: Final = (
-    "Wer kümmert sich bei euch meistens um {area}? Antworte: ich, {other}, beide oder wechselnd. "
+    "Wer kümmert sich bei euch meistens um {area}? Sag: ich, {other}, beide oder wechselnd. "
     f"Eure Antworten zeige ich euch später beiden. {_SKIP}"
 )
 _NOTED: Final[dict[Who, str]] = {
@@ -116,8 +113,8 @@ _NOTED: Final[dict[Who, str]] = {
 }
 # The questions of the first Sunday, see `sundays`
 SUNDAY_TEXTS: Final[dict[Topic, str]] = {
-    "amount": f"Waren dir meine Vorschläge zu viel oder zu wenig? Antworte: zu viel, zu wenig oder passt. {_SKIP}",
-    "lead": f"Kommen meine Schritte zu früh oder zu spät? Antworte: zu früh, zu spät oder passt. {_SKIP}",
+    "amount": f"Waren dir meine Vorschläge zu viel oder zu wenig? Sag: zu viel, zu wenig oder passt. {_SKIP}",
+    "lead": f"Kommen meine Schritte zu früh oder zu spät? Sag: zu früh, zu spät oder passt. {_SKIP}",
     # the promise is about the command, so it holds whenever it is read (`sundays.missed`)
     "missing": "Was hat dir gefehlt? Schreib es so: Gefehlt: … Was nach „Gefehlt:“ steht, liest nur du, auch Claude "
     f"nicht. Von selbst ändere ich daran nichts. {_SKIP}",
@@ -128,7 +125,7 @@ LATER_TEXT: Final = "Gut, ich frage morgens noch einmal."
 NEXT_SUNDAY_TEXT: Final = "Gut, ich frage nächsten Sonntag noch einmal."
 NOT_AGAIN_TEXT: Final = "Gut, dann frage ich nicht noch einmal."
 LATER_IS_NO_LEAD_TEXT: Final = " Wolltest du sagen, dass ich mich später melden soll? Dann schreib: Vorlauf: später"
-NOTHING_DUE_TEXT: Final = "Guten Morgen. Bei mir steht heute nichts an."
+NOTHING_DUE_TEXT: Final = "Guten Morgen! Heute steht bei mir nichts an."
 
 _MARKS: Final = ("settling-passed", "settling-later", "settling-head")
 SHORT: Final = 6  # words: so short a message can be an answer that moss has not understood
@@ -326,7 +323,7 @@ def asks(reply: str) -> bool:
 
 
 def _bare(reply: str) -> str:
-    return _COMMAND_ASKS.sub("", chat_plans._IN_QUOTES.sub("", reply).replace(BACK_HINT, ""))
+    return _COMMAND_ASKS.sub("", chat_plans.without_hints(reply))
 
 
 def asks_back(reply: str) -> bool:

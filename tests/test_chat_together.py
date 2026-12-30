@@ -81,7 +81,7 @@ def test_f36_a_yes_to_a_fact_after_a_plan_was_shown(t: Talk) -> None:
     """The short question of the facts is the last one, so a bare yes is for it."""
     number = shown(t)
     assert t.say("Filou ist unser Hund").endswith(RIGHT)
-    assert t.say("ja") == "Gemerkt: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
     assert memory.entry(t.conn, M1, number).status == "proposed"
 
 
@@ -100,7 +100,7 @@ def test_t12_the_answer_to_a_question_about_shoes_is_no_step(t: Talk) -> None:
     step = entry.content.steps[0].id
     active(t.conn, child())
     store.set_asking(t.conn, M1, store.Asking("round", "shoe", None, None, NOW + t.now, 0))
-    assert not t.say(f"Mia {step}").startswith("Übergeben kann ich nur")
+    assert not t.say(f"Mia {step}").startswith("Abgeben geht nur an")
 
 
 # ---- a name on its way into a plan -----------------------------------------------------------------------------------
@@ -133,7 +133,7 @@ def test_hold_stands_before_every_text_that_a_plan_keeps(t: Talk, text: str) -> 
     entries = t.conn.execute("SELECT COUNT(*) FROM entry").fetchone()
     reply = t.say(text.format(number))
     assert (
-        reply.startswith("Das habe ich nicht ausgeführt und nichts davon gespeichert.")
+        reply.startswith("Das habe ich nicht gemacht und nichts davon gespeichert.")
         and "die Namen eurer Haustiere" in reply
     )
     assert memory.entry(t.conn, M1, number) == before
@@ -156,7 +156,7 @@ def test_hold_lets_a_plan_have_its_text_once_the_name_is_known(t: Talk, text: st
 
 def test_hold_a_reminder_still_takes_its_own_way(t: Talk) -> None:
     t.until("animals")
-    assert t.say("Erinnere mich morgen um 16 Uhr an Filou").startswith("Erinnerung am ")
+    assert t.say("Erinnere mich morgen um 16 Uhr an Filou").startswith("Soll ich dich am ")
 
 
 def refused_until(reply: str) -> str:
@@ -185,8 +185,7 @@ def test_hold_the_refusal_says_what_moss_waits_for_and_when_it_works(t: Talk, ho
     t.wait(100)
     reply = t.say(f"notiz {number}: Halle war kalt")
     assert (
-        reply.startswith("Das habe ich nicht ausgeführt und nichts davon gespeichert.")
-        and "Frage von eben" not in reply
+        reply.startswith("Das habe ich nicht gemacht und nichts davon gespeichert.") and "Frage von eben" not in reply
     )
     waits = {"question": "die Namen eurer Haustiere"}
     for filou in memory.entries(t.conn, M1, "fact", "proposed"):
@@ -199,7 +198,7 @@ def test_hold_the_refusal_says_what_moss_waits_for_and_when_it_works(t: Talk, ho
     while clock(t) != refused_until(reply):
         t.wait(1)
     assert t.now - before <= 600 - 100 + 60  # trying again does not make the time longer
-    assert t.say(f"notiz {number}: Halle war kalt").startswith("Gemerkt zu „Laternenfest“")
+    assert t.say(f"notiz {number}: Halle war kalt").startswith("Notiert zu „Laternenfest“")
 
 
 def test_hold_leaves_the_commands_without_a_text_alone(t: Talk) -> None:
@@ -218,20 +217,20 @@ def test_a_no_to_a_change_says_that_the_entry_stays(t: Talk, told: str) -> None:
     number = active(t.conn, child())
     assert "Bisher: " in t.say(told)
     reply = t.say("nein")
-    assert reply.startswith("„Mia“ bleibt, wie es war.") and "nicht" not in reply.partition("\n")[0]
+    assert reply.startswith("Gut, „Mia“ bleibt, wie es war.") and "nicht" not in reply.partition("\n")[0]
     assert memory.entry(t.conn, M1, number).content == child()
 
 
 def test_a_no_to_something_new_says_that_it_is_not_kept(t: Talk) -> None:
     t.say("Filou ist unser Hund")
-    assert t.say("nein").startswith("Gut, „Filou“ merke ich mir nicht.")
+    assert t.say("nein").startswith("Gut, „Filou“ lasse ich weg.")
 
 
 def test_the_yes_to_a_plan_and_to_a_fact_each_go_on_with_their_own_part(t: Talk) -> None:
     number = seen(t.conn, add(t.conn, plan()))
     t.until("animals")
     t.say("Filou")
-    assert t.say("ja").startswith("Gemerkt: „Filou“.\n")
+    assert t.say("ja").startswith("Notiert: „Filou“.\n")
     assert "Wer kümmert sich um" in t.say(f"ja {number}")
     assert memory.entry(t.conn, M2, number).status == "active"
 
@@ -262,10 +261,10 @@ def test_no_question_about_a_word_below_an_answer_that_names_a_command(t: Talk) 
 def test_a_finished_plan_is_known_by_its_name_and_its_number(t: Talk) -> None:
     number = add(t.conn, plan())
     set_status(t.conn, number, "done")
-    line = f"{number} „Laternenfest“, bis 11.02.2027. Schon fertig, ansehen: zeig {number}"
+    line = f"{number} „Laternenfest“, bis 11.02.2027. Schon fertig, nachlesen: zeig {number}"
     for about in ("Laternenfest", str(number)):
         assert t.say(f"Was weißt du über {about}?") == line
-    assert t.say(f"zeig {number}").startswith(f"Vorhaben {number}, ")
+    assert t.say(f"zeig {number}").startswith(f"Plan {number}, ")
     assert t.say("Was weißt du?") == cli_text.NOTHING_YET_TEXT
     again = active(t.conn, plan())
     assert t.say("Was weißt du über Laternenfest?") == f"{again} „Laternenfest“, bis 11.02.2027."
@@ -277,11 +276,11 @@ def test_a_finished_plan_of_the_other_parent_alone_stays_unknown(t: Talk) -> Non
 
 
 def test_zeig_names_what_else_waits_for_a_yes(t: Talk) -> None:
-    empty = "Gerade ist nichts geplant, und kein Vorschlag ist offen."
+    empty = "Gerade ist nichts geplant, und offen ist auch nichts."
     assert t.say("zeig") == empty
     add(t.conn, Word("Struppi"), by=M2, private=True)
     assert t.say("zeig") == empty
     t.say("Filou ist unser Hund")
     assert t.say("zeig") == "Gerade ist nichts geplant. Noch nicht bestätigt: 2 „Filou“ (ja 2 oder nein 2)."
-    assert t.say("ja 2") == "Gemerkt: „Filou“."
+    assert t.say("ja 2") == "Notiert: „Filou“."
     assert t.say("zeig") == empty

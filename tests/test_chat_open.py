@@ -56,9 +56,7 @@ def test_7_the_next_three_with_their_numbers(t: Talk) -> None:
         party(t),
         party(t, "Zoo", "03-21"),
     )
-    line = (
-        f"7 offene Fragen zu 4 Vorhaben, ansehen: zeig {first}, zeig {second}, zeig {third}. Alle Vorhaben zeigt: zeig"
-    )
+    line = f"Ich habe noch 7 Fragen zu 4 Plänen: zeig {first}, zeig {second}, zeig {third}. Alle Pläne zeigt: zeig"
     assert f"\n{line}\n" in week(t)
     assert f"zeig {late}," not in week(t, day="02-14") and line in week(t, day="02-21")  # every week
 
@@ -70,15 +68,15 @@ def test_7_what_has_nothing_to_ask_is_not_there(t: Talk) -> None:
     seen(t.conn, add(t.conn, plan("Vorschlag", target_on=d("03-20"), questions=ASKS)))
     assert HEADING not in week(t)
     party(t, "Heute", "02-14")
-    assert "zu „Heute“, " in week(t, day="02-14")
+    assert "Zu Heute habe ich noch " in week(t, day="02-14")
 
 
 def test_8_a_private_plan_shows_only_to_its_owner(t: Talk) -> None:
     party(t, private=True)
-    assert "„Geburtstag Mika“" in week(t)
+    assert "Zu Geburtstag Mika habe" in week(t)
     assert HEADING not in week(t, M2, "02-14")
     shared = party(t, "Zoo", "03-21")
-    assert f"\n2 offene Fragen zu „Zoo“, ansehen: zeig {shared}\n" in week(t, M2, "02-21")
+    assert f"\nZu Zoo habe ich noch 2 Fragen: zeig {shared}\n" in week(t, M2, "02-21")
 
 
 def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,7 +98,7 @@ def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monk
 def test_9_the_number_falls_with_every_answer_until_the_line_is_gone(t: Talk) -> None:
     number = party(t)
     memory.settle_questions(t.conn, M1, [number], ["Wo?"])
-    assert "1 offene Frage zu " in week(t)
+    assert "habe ich noch 1 Frage" in week(t)
     memory.settle_questions(t.conn, M1, [number], ["Wie viele kommen?"])
     assert HEADING not in week(t, day="02-14")
     assert "Noch offen" not in t.say(f"zeig {number}")
@@ -125,7 +123,7 @@ def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, m
     assert say(f"antwort {number}: b) 8 Kinder").startswith("Notiert für")
     say("fertig")
     assert "8 Kinder" in claude.text and "\nNoch offen:\na) „Wo?“\nAntworten: " in say(f"zeig {number}")
-    assert "1 offene Frage zu " in week(t)
+    assert "habe ich noch 1 Frage" in week(t)
 
 
 def test_9_the_question_about_a_day_goes_when_a_step_has_it(t: Talk) -> None:
@@ -133,7 +131,7 @@ def test_9_the_question_about_a_day_goes_when_a_step_has_it(t: Talk) -> None:
     party(t, "Zoo", "03-20", asks)  # its step is on that day
     assert HEADING not in week(t)
     party(t, "Ostern", "03-28", asks.replace("01.03.", "02.03.").replace("Montag", "Dienstag"))
-    assert "1 offene Frage zu „Ostern“, " in week(t, day="02-14")
+    assert "Zu Ostern habe ich noch 1 Frage" in week(t, day="02-14")
 
 
 @pytest.mark.parametrize("changes", [{"target_on": d("01-14")}, {"questions": ()}], ids=["over", "no question"])
@@ -149,13 +147,13 @@ def test_10_off_is_for_this_parent_and_this_plan_until_it_is_on_again(t: Talk) -
     number, other = party(t), party(t, "Zoo", "03-21")
     title = "„Geburtstag Mika“"
     assert t.say(f"Keine Fragen zu {number}") == (
-        f"Gut, nach {title} frage ich dich nicht mehr. Wieder an: Fragen zu {number}"
+        f"Gut, nach {title} frage ich dich nicht mehr. Doch wieder: Fragen zu {number}"
     )
     assert f"zeig {number}" not in week(t) and f"zeig {number}" in week(t, M2, "02-14")
     assert f"zeig {other}" in week(t, day="02-21")
     assert "Noch offen:" in t.say(f"zeig {number}")
     assert t.say(f"Bitte keine Fragen zu {number}") == t.say(f"Keine Fragen zu {number}, bitte!")
-    assert t.say(f"fragen zu {number}?") == f"Gut, offene Fragen zu {title} nenne ich dir wieder am Sonntag."
+    assert t.say(f"fragen zu {number}?") == f"Gut, die Fragen zu {title} nenne ich dir wieder am Sonntag."
     assert f"zeig {number}" in week(t, day="02-28")
 
 
@@ -168,7 +166,7 @@ def test_10_off_stays_when_the_plan_gets_a_new_number(t: Talk) -> None:
     assert HEADING not in week(t) and f"zeig {longer}" in week(t, M2, "02-14")
     t.say(f"Keine Fragen zu {longer}")
     assert t.say(f"Fragen zu {longer}") == (
-        f"Gut, offene Fragen zu {longer} „Geburtstag Mika, Teil 2“ und {number} „Geburtstag Mika“ "
+        f"Gut, die Fragen zu {longer} „Geburtstag Mika, Teil 2“ und {number} „Geburtstag Mika“ "
         "nenne ich dir wieder am Sonntag."
     )
     assert "Teil 2“ nenne ich" in t.say(f"Fragen zu {longer}")  # the other one was on already

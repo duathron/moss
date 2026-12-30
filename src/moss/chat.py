@@ -129,6 +129,7 @@ from moss.cli_text import (
     TWO_REMINDERS_TEXT,
     UNCLEAR_ALARM_TEXT,
     UNDONE_TEXTS,
+    UNKNOWN_AGAIN_TEXT,
     UNKNOWN_TEXT,
     UNSURE_ALARM_TEXT,
     UNSURE_FORGET_TEXT,
@@ -842,7 +843,7 @@ def _new_text(
             return said, None, True
     about_a_word = dropped and answered.about == "word" and not is_ok
     if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
-        # `ok` after "Richtig? Antworte ja oder nein." means yes: never save it, never settle something else
+        # `ok` after "Passt das so?" means yes: never save it, never settle something else
         return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
@@ -877,8 +878,8 @@ def _with_the_mark(conn: sqlite3.Connection, member_id: int, now: int, turn: _Tu
 
 
 def _only_you(question: str) -> str:
-    text, asks, rest = question.partition("\nRichtig?")
-    return f"{text}. {ONLY_YOU_TEXT}{asks}{rest}" if asks else f"{question}\n{ONLY_YOU_TEXT}"
+    text, asks, rest = question.partition("“ erinnern?")
+    return f"{text}{asks} {ONLY_YOU_TEXT}{rest}" if asks else f"{question}\n{ONLY_YOU_TEXT}"
 
 
 def _only_a_wish(conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn) -> str | None:
@@ -1047,6 +1048,26 @@ def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) 
     return turn.asks or (choice is not None and choice.asked_at == now)
 
 
+# Beside the word itself: what somebody types who does not know it.
+_ASKS_FOR_HELP: Final = re.compile(
+    r"\?+|(?:hilfe|help)(?: bitte)?|(?:was|wie) kann ich (?:(?:dir|dich|hier|alles|denn) )*(?:schreiben|sagen|fragen)"
+)
+
+
+def _asks_for_help(text: str) -> bool:
+    said = " ".join(one_form(text).casefold().split())
+    return _ASKS_FOR_HELP.fullmatch(said if {*said} == {"?"} else said.rstrip(" .!?")) is not None
+
+
+def _with_the_help(member_id: int, reply: str, *, is_lost: bool) -> str:
+    """How to see what moss can do stands in the second reply in a row that says it has not understood. Not beside
+    another command: one is enough."""
+    talk = chat_plans._state(member_id)
+    was_lost, talk.is_lost = talk.is_lost, is_lost
+    is_told = was_lost and is_lost and "Schreib: " not in reply
+    return reply.replace(UNKNOWN_TEXT, UNKNOWN_AGAIN_TEXT) if is_told else reply
+
+
 def _count(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> None:
     """For the sums of the pilot. A message that was not taken up has none."""
     if turn.by is None:
@@ -1127,6 +1148,8 @@ def respond(
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
+        if _asks_for_help(msg.text):
+            msg = replace(msg, text="Hilfe")
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
         # "passt" can be the answer to a question of the first weeks that is still open: then only a "ja" reports
@@ -1261,6 +1284,6 @@ def respond(
             reply += "" if again is None else f"\n{again}"
         if has_asked and not turn.is_protocol:
             reply = f"{protocol.PASSED_TEXT}\n{reply}"
-        turn.reply = reply
+        turn.reply = reply = _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply)
         chat_talk.note_said(member_id, reply, now_ts)
         return [Outbound(msg.sender, text) for text in (hello.strip(), reply) if text]

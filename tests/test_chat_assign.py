@@ -142,7 +142,7 @@ def today(h: Home, first: Reading, text: str) -> str:
 def test_a_word_the_code_does_not_know_becomes_a_question_and_only_a_yes_changes_something(home: Any) -> None:
     t = talk(home(), FED, "bestellt", "Katzenfutter")
     said, changed = t.heard(FOOD)
-    assert changed == [] and "Katzenfutter" in said and said.endswith("ja oder nein"), said
+    assert changed == [] and "Katzenfutter" in said and said.endswith("?"), said
     assert t.runs == ["verstehen", "zuordnen"]
     said, changed = t.heard("ja")
     assert changed == ["stock: 1-02-02"], said
@@ -204,7 +204,7 @@ def test_each_kind_is_a_question_and_a_yes_does_it(home: Any, name: str) -> None
     said, changed = t.heard(message)
     assert t.runs == ["verstehen", "zuordnen"]
     assert changed == [] and part in said and BACK not in said, said
-    assert said.rstrip().endswith("ja oder nein"), said
+    assert "?" in said, said
     said, changed = t.heard("ja")
     assert set(wanted) <= set(changed), (said, changed)
 
@@ -273,9 +273,7 @@ def test_the_second_matter_of_a_message_is_named(home: Any) -> None:
     t.claude.script.append(both)
     said, changed = t.heard(text)
     assert changed == [] and "Kostüm" in said
-    assert said.endswith("ja oder nein\nDas schreib mir bitte danach noch einmal allein: „der Raum ist angefragt“"), (
-        said
-    )
+    assert said.endswith("erledigt?\nDas schreib mir bitte danach noch einmal allein: „der Raum ist angefragt“"), said
 
 
 def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
@@ -294,7 +292,7 @@ def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
 
         t.claude.script.append(answer)
         said, changed = t.heard(text)
-        assert changed == [] and "Kostüm für Mika besorgen“ erledigt? ja oder nein\n" in said, said
+        assert changed == [] and "Kostüm für Mika besorgen“ erledigt?\n" in said, said
         assert said.endswith(named) and said.count("noch einmal allein") == 1, said
         assert t.heard("ja")[1] == ["Kostüm: done"]
 
@@ -304,12 +302,12 @@ def test_what_was_done_while_claude_was_reading_is_not_asked(home: Any) -> None:
 
     def answer(text: str) -> str:
         said = t.answer("erledigt", "Kostüm")(text)
-        assert "Erledigt" in t.h.say("Kostüm für Mika ist besorgt", JONAS)
+        assert "erledigt" in t.h.say("Kostüm für Mika ist besorgt", JONAS)
         return str(said)
 
     t.claude.script.append(answer)
     said = t.say("das Outfit hängt im Schrank")
-    assert said.endswith("„Kostüm für Mika besorgen“ ist schon erledigt.") and "ja oder nein" not in said
+    assert said.endswith("„Kostüm für Mika besorgen“ ist schon erledigt.") and "?" not in said
 
 
 def test_a_day_is_counted_from_the_time_after_the_answer(home: Any) -> None:
@@ -336,7 +334,7 @@ def test_a_step_and_a_reminder_about_the_same_are_one_matter(home: Any) -> None:
         h.alarm(9, ANNA, "Kostüm für Mika besorgen", ts(day(2, 6), 9))
         t = talk(h, Reading("erledigt", None, "das Outfit"), art, entry)
         said, changed = t.heard("das Outfit hängt im Schrank")
-        assert changed == [] and "\n2 „" not in said, said
+        assert changed == [] and "\n2 " not in said, said
         said, changed = t.heard("ja")
         assert changed == changes, (entry, art, said)
 
@@ -490,7 +488,7 @@ def test_the_offer_to_keep_a_thought_comes_only_after_a_second_look_without_a_fi
         said = t.say(text)
         assert ("als Gedanken merken" in said, "Papiertonne" in said) == (is_offered, not is_offered)
         assert t.claude.reads == 2
-        assert ("Festgehalten" in t.say("ja")) is is_offered
+        assert ("Notiert" in t.say("ja")) is is_offered
 
 
 def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
@@ -525,7 +523,7 @@ def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
     # the first look of Claude was enough
     for text, when, end in (
         ("Kostüm hängt endlich im Schrank und morgen um 9 ist Friseur", None, "allein: „morgen um 9 ist Friseur“"),
-        ("Kostüm hängt endlich im Schrank, sagen wir Donnerstag", "Donnerstag", "verschieben? ja oder nein"),
+        ("Kostüm hängt endlich im Schrank, sagen wir Donnerstag", "Donnerstag", "verschieben?"),
     ):
         t = Talk(home(), Reading("verschieben" if when else "erledigt", when, "Kostüm"))
         said, changed = t.heard(text)
@@ -559,7 +557,7 @@ def test_the_rules_for_a_question_hold_for_what_claude_has_found(home: Any) -> N
     h = home()
     h.alarm(20, ANNA, "Paket abholen", ts(day(2, 5), 9))
     said, changed = talk(h, first, "erledigt", "Paket", {"piece": text}).heard(text)
-    assert (said, changed) == ("Ist „Paket abholen“ erledigt? ja oder nein", [])
+    assert (said, changed) == ("Ist „Paket abholen“ erledigt?", [])
     assert h.changed_by(lambda: h.say("hab ich"))[1] == ["Paket: done"]
 
     h = home()
@@ -570,18 +568,18 @@ def test_the_rules_for_a_question_hold_for_what_claude_has_found(home: Any) -> N
     h = home()
     h.alarm(20, ANNA, "Gutschein kaufen", ts(day(2, 5), 9))
     said, changed = talk(h, first, "abgeben", "Gutschein", {"piece": text, "who": brain.WHO[1]}).heard(text)
-    assert changed == [] and "Jonas liest dann diesen Text. ja oder nein" in said, said
+    assert changed == [] and "Jonas liest das dann." in said, said
     assert h.changed_by(lambda: h.say("ok"))[1] == [] and h.changed_by(lambda: h.say("ja"))[1] != []
 
     h = home()
     for n, thing_ in enumerate(("Gutschein kaufen", "Überraschung einpacken")):
         h.alarm(20 + n, ANNA, thing_, ts(day(2, 5), 9))
     said = talk(h, first, "abgeben", "Gutschein", "Überraschung", {"piece": text, "who": brain.WHO[1]}).say(text)
-    assert said.startswith("Jonas liest dann diesen Text.\n") and "\n2 „" in said, said
+    assert said.startswith("Jonas liest das dann.\n") and "\n2 „" in said, said
 
     more = {"piece": "der Raum erst am 17.3.", "when": "17.3."}
     said = talk(home(), Reading("erledigt", None, "der Raum"), "später", "Turnhalle", more).say(more["piece"])
-    assert "verschieben? Das ist nach „Kindergeburtstag Mika“" in said and said.endswith("ja oder nein"), said
+    assert "verschieben? Das ist nach „Kindergeburtstag Mika“" in said, said
 
 
 def test_the_run_of_the_week_and_a_sentence_share_the_limit_of_a_day(home: Any, monkeypatch: Any) -> None:
@@ -1129,7 +1127,7 @@ def test_the_right_step_is_among_the_choices_and_an_amount_never_searches(home: 
         steps = [Step(one, day(3, n), False, "open") for n, one in enumerate((list_, sort), 5)]
         h.plan("Flohmarkt", day(3, 13), *steps)
         said = hears(h, text)
-        assert list_ in said and sort in said and said.endswith("beide oder keins."), text
+        assert list_ in said and sort in said and said.endswith("beide oder keins?"), text
         assert Talk(h).heard("keins")[1] == []
 
     def packing() -> Any:
@@ -1149,7 +1147,7 @@ def test_the_number_of_a_step_leads_to_its_plan_but_not_for_a_private_one(home: 
     [plan] = [one.id for one in memory.entries(h.conn, ANNA, "plan", "active") if one.content.title.startswith("Fasch")]
     assert f"vorbereiten {plan}: " in Talk(h).say(f"vorbereiten {step}")
     for command in ("zeig {}", "antwort {}: ja", "notiz {}: Hut", "dazu {}: Hut kaufen"):
-        assert f"hat die Nummer {plan}." in Talk(h).say(command.format(step)), command
+        assert f"Nummer {plan}." in Talk(h).say(command.format(step)), command
     secret = Plan("Feier", "occasion", "x", day(3, 9), None, True, "person", (Step("Torte", day(3, 1), False, "open"),))
     number = memory.propose(h.conn, secret, created_by=ANNA, private=True, health=False, now=int(h.now.timestamp()))
     [one] = memory.entry(h.conn, ANNA, number).content.steps
@@ -1160,7 +1158,7 @@ def test_the_number_of_a_step_leads_to_its_plan_but_not_for_a_private_one(home: 
 
 def test_a_bare_time_after_the_question_is_never_misunderstood(home: Any) -> None:
     remind = Reading("erinnerung", None, None)
-    for text, known in (("morgen um 9", "Richtig?"), ("9", "Richtig?"), ("gegen 9", "Richtig?")):
+    for text, known in (("morgen um 9", "“ erinnern?"), ("9", "“ erinnern?"), ("gegen 9", "“ erinnern?")):
         for asked, wanted in (("erinner mich an Restmüll", known), ("nicht vergessen Restmüll", "Woran")):
             h = home()
             assert "Wann" in Talk(h, remind).say(asked)
@@ -1188,7 +1186,7 @@ def test_hab_ich_is_the_one_reminder_that_was_the_last_message(home: Any) -> Non
         h = home()
         h.last("reminder", 1)
         said, changed = Talk(h).heard(text)
-        assert "Erledigt: „Schuhe für Mika kaufen“" in said and len(changed) == 1, text
+        assert "Danke, „Schuhe für Mika kaufen“ ist erledigt" in said and len(changed) == 1, text
         assert "wieder offen" in Talk(h).say("zurück")
     for text in ("hab ich?", "hab ich vergessen"):
         h = home()
@@ -1208,7 +1206,7 @@ def test_hab_ich_is_the_one_reminder_that_was_the_last_message(home: Any) -> Non
     for number, text in ((21, "Wäsche"), (22, "Müll")):
         h.alarm(number, ANNA, text, at - 60)
         scheduler.tick(h.conn, at - 30 + number, "cli", None, lambda _: None)
-    assert "Erledigt: „Müll“" in Talk(h).say("hab ich")
+    assert "Danke, „Müll“ ist erledigt" in Talk(h).say("hab ich")
 
 
 def test_hab_ich_is_never_about_what_the_last_message_has_not_named(home: Any) -> None:
@@ -1237,10 +1235,10 @@ def test_two_times_in_one_sentence_are_no_single_reminder(home: Any) -> None:
         first, *each = Talk(h, remind).say(text).split("\n")
         assert first.startswith("Das sind zwei") and len(each) == 2, text
         for line, at in zip(each, lines, strict=True):
-            assert f"{at} Uhr" in line and "Richtig?" in Talk(home()).say(line)
+            assert f"{at} Uhr" in line and "“ erinnern?" in Talk(home()).say(line)
         assert Talk(h, UNCLEAR, quoted("unklar")).heard("ja")[1] == []  # there is nothing to say yes to
     for text in ("an den Termin um 17 Uhr", "an Müll und Post", "an den See und um die Ecke zu Oma"):
-        assert "Richtig?" in Talk(home(), remind).say(f"erinner mich morgen um 9 {text}"), text
+        assert "“ erinnern?" in Talk(home(), remind).say(f"erinner mich morgen um 9 {text}"), text
 
 
 def test_no_question_about_a_word_below_a_request_to_write_it_again(home: Any, monkeypatch: Any) -> None:
@@ -1274,7 +1272,9 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
         assert (one.text, one.due_on, one.due_fixed) == (step, due or week, due is not None), text
         assert f"ja {entry.id}" in said and (chat_plans.UNREAD_DAY_TEXT in said) is ("nächste" in text), text
     h = home()
-    assert "Richtig?" in Talk(h, UNCLEAR, quoted("neu")).say("Mika braucht morgen um 8 Turnschuhe") and not proposed(h)
+    assert "“ erinnern?" in Talk(h, UNCLEAR, quoted("neu")).say("Mika braucht morgen um 8 Turnschuhe") and not proposed(
+        h
+    )
     for beside in ("der Wasserhahn im Bad tropft", "Ben hat keine Windeln mehr", "wann ist der Elternabend?"):
         for arts in (("neu", "neu"), ("neu", "unklar")):
             said = Talk(home(), UNCLEAR, quoted(*arts)).say(f"Mika braucht neue Stifte. {beside}")
@@ -1296,12 +1296,12 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
     ):
         h = home()
         said = Talk(h, UNCLEAR, quoted("neu")).say(text)
-        assert proposed(h) == [] and "Richtig?" not in said, text
+        assert proposed(h) == [] and "“ erinnern?" not in said and "Passt das so?" not in said, text
 
 
 def test_a_supply_comes_before_a_project(home: Any) -> None:
     """Whoever has read the message. What else it says is named."""
-    new, more = "habe ich noch nicht als Vorrat", "Das schreib mir bitte noch einmal allein: „{}“"
+    new, more = "steht noch nicht bei euren Vorräten", "Das schreib mir bitte noch einmal allein: „{}“"
     readers = {
         "unclear": (UNCLEAR, quoted("neu")),
         "to remember": (Reading("wissen eintragen", None, None),),
@@ -1374,9 +1374,9 @@ def test_the_other_parent_sees_a_need_after_the_yes_and_a_present_never(home: An
         before = seen(h)
         said = Talk(h, UNCLEAR, quoted(*["neu"] * (text.count(". ") + 1))).say(text)
         [entry] = proposed(h)
-        assert seen(h) == before and ("Nach deinem Ja seht ihr es beide." in said) is is_shared, text
-        assert ("nach deinem Ja" in said) is not is_shared, text
-        assert "Eingeplant" in Talk(h).say(f"ja {entry.id}")
+        assert seen(h) == before and ("nach deinem Ja ihr beide." in said) is is_shared, text
+        assert ("auch nach deinem Ja" in said) is not is_shared, text
+        assert "ist eingeplant" in Talk(h).say(f"ja {entry.id}")
         assert seen(h) - before == ({entry.content.title} if is_shared else set()), text
     for more, is_shared in (("Heft kaufen", True), ("Armband für Jonas kaufen", False), ("privat Heft kaufen", False)):
         h = home()  # what is added later counts too
@@ -1427,7 +1427,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
     for answer in ("ja", "nein"):
         h = home()
         number = party(h)
-        assert hears(h, text, "neu", who=JONAS) == f"Gehört das zu {number} „Kinderfest“? Antworte ja oder nein."
+        assert hears(h, text, "neu", who=JONAS) == f"Gehört das zu {number} „Kinderfest“?"
         said = Talk(h, UNCLEAR, quoted("neu")).say(answer, JONAS)
         assert (said.startswith("Notiert für „Kinderfest“")) is (answer == "ja"), said
     for case in ("two", "private", "yesterday", "need", "report", "mine", "present"):
@@ -1443,7 +1443,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
             "present": "Jonas bekommt 2 Karten zum Geburtstag",
         }.get(case, text)
         assert "Gehört das" not in Talk(h, UNCLEAR, quoted("neu")).say(words, JONAS), case
-        assert "Notiert" not in Talk(h, UNCLEAR, quoted("nichts")).say("ja", JONAS), case
+        assert "Notiert für" not in Talk(h, UNCLEAR, quoted("nichts")).say("ja", JONAS), case
     for case, answer in (("late", "ja"), ("rang", "ok")):  # after the time limit, and right after a reminder
         h = home()
         party(h)
@@ -1452,7 +1452,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
         if case == "rang":
             h.last("reminder", 1)
         said = Talk(h, UNCLEAR, quoted("nichts")).say(answer)
-        assert "Notiert" not in said and ("Erledigt: „Schuhe" in said) is (case == "rang"), case
+        assert "Notiert" not in said and ("Danke, „Schuhe" in said) is (case == "rang"), case
 
 
 # ---- something done that moss does not know, for both parents (part W9-14b) --------------------------------------
@@ -1468,7 +1468,7 @@ def tells(h: Home, text: str, who: int, *arts: str, first: Any = FED) -> str:
 
 
 def keeps(h: Home, text: str, who: int) -> int:
-    assert tells(h, text, who).endswith("Antworte ja oder nein."), text
+    assert "?" in tells(h, text, who), text
     before = {one.number for one in keep.thoughts(h.conn, who)}
     h.say("ja", who)
     [number] = {one.number for one in keep.thoughts(h.conn, who)} - before
@@ -1618,7 +1618,7 @@ def test_what_only_the_writer_may_read_comes_before_the_question_for_both(home: 
         keeps(h, EMIL, me)
         h.say("Erinnere mich morgen um 9 an Hotel buchen, nur für mich", me)
         h.say("ja", me)
-        assert "Erledigt" in tells(h, "Hotel ist gebucht", me)
+        assert "erledigt" in tells(h, "Hotel ist gebucht", me)
         assert "für euch beide" not in tells(h, "Hotel ist bezahlt", me)
         assert "für euch beide" in tells(h, "Hotel ist bezahlt", other)
         h.say("nein", other)
@@ -1646,7 +1646,7 @@ def test_what_only_the_writer_may_read_comes_before_the_question_for_both(home: 
 def test_a_need_that_was_for_both_after_the_yes_is_no_secret(home: Any) -> None:
     def need(h: Home, text: str, who: int, end: str) -> int:
         said = Talk(h, UNCLEAR, quoted("neu")).say(text, who)
-        assert ("Nach deinem Ja seht ihr es beide." in said) is ("Mika" in text), said
+        assert ("nach deinem Ja ihr beide." in said) is ("Mika" in text), said
         [entry] = [one for one in memory.entries(h.conn, who, "plan", "proposed") if one.private]
         if end:
             h.say(f"{end} {entry.id}", who)
@@ -1750,6 +1750,6 @@ def test_what_is_kept_for_both_never_goes_to_claude(home: Any) -> None:
 @pytest.mark.parametrize("intent", ["erledigt", "streichen", "verschieben", "übergeben"])
 def test_something_new_with_a_day_ahead_is_an_offer_to_think_along(home: Any, intent: str) -> None:
     text, first = "Am 27.3. fahren wir an die Ostsee", Reading(intent, None, "die Ostsee")
-    assert "Soll ich dafür mitdenken?" in Talk(home(), first, quoted("neu")).say(text)
+    assert "Soll ich da mitdenken?" in Talk(home(), first, quoted("neu")).say(text)
     if intent != "erledigt":  # Claude does not know what is meant: it may stand there already
         assert "mitdenken" not in Talk(home(), first, quoted("unklar")).say(text)

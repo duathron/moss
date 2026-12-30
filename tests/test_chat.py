@@ -28,14 +28,14 @@ import moss.scheduler
 from moss import chat, cli_text
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.cli_text import HELP_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Erinnerung am {WHEN}: „{TEXT}“\nRichtig? Antworte ja oder nein."
-DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
-NO_TIME = "Wann soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
-NO_TEXT = "Woran soll ich dich erinnern? Schreib zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+ASK = f"Soll ich dich am {WHEN} an „{TEXT}“ erinnern?"
+DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
+NO_TIME = "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
+NO_TEXT = "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 
 
 @pytest.fixture
@@ -53,30 +53,30 @@ def say(w: World, text: str, delay: int = 0, member: int = M1) -> str:
 
 
 def test_texts_are_exact() -> None:
-    assert cli_text.ASK_TEXT == "Erinnerung am {when}: „{text}“\nRichtig? Antworte ja oder nein."
-    assert cli_text.SAVED_TEXT == "Gespeichert: „{text}“. Ich erinnere dich am {when}."
-    assert cli_text.DISCARDED_TEXT == "Verworfen. Es wurde nichts gespeichert."
+    assert cli_text.ASK_TEXT == "Soll ich dich am {when} an „{text}“ erinnern?"
+    assert cli_text.SAVED_TEXT == "Gut, ich erinnere dich am {when}: „{text}“."
+    assert cli_text.DISCARDED_TEXT == "Gut, dann nicht. Gespeichert ist nichts."
     assert cli_text.EXPIRED_TEXT == (
-        "Das ist mehr als 10 Minuten her. Es wurde nichts gespeichert. Bitte schreib die Erinnerung noch einmal."
+        "Das ist mehr als 10 Minuten her, gespeichert ist nichts. Schreib mir die Erinnerung bitte noch einmal."
     )
-    assert cli_text.PAST_TEXT == "Der Zeitpunkt ist schon vorbei. Es wurde nichts gespeichert."
-    assert cli_text.FAILED_TEXT == "Das konnte ich nicht speichern."
+    assert cli_text.PAST_TEXT == "Der Zeitpunkt ist schon vorbei, gespeichert ist nichts."
+    assert cli_text.FAILED_TEXT == "Das Speichern hat nicht geklappt."
     assert cli_text.DROPPED_PREFIX == DROPPED
     assert cli_text.NO_TIME_TEXT == NO_TIME
     assert cli_text.NO_TEXT_TEXT == NO_TEXT
     assert cli_text.FIRST_CONTACT_TEXT == (
         "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-        "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+        "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
         "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-        "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
+        "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
     )
     assert cli_text.PAUSED_TEXT == (
-        "Pause bis {until} Uhr. Bis dahin schicke ich dir keine Erinnerungen. Mit Weiter geht es sofort weiter."
+        "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     )
-    assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr. Die Erinnerung kommt erst dann."
-    assert cli_text.RESUMED_TEXT == "Pause beendet. Wartende Erinnerungen schicke ich dir gleich."
-    assert cli_text.NOT_PAUSED_TEXT == "Es läuft gerade keine Pause."
-    assert cli_text.PAUSE_HINT_TEXT == "Wenn du eine Pause möchtest, schreibe nur: Pause"
+    assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr, die Erinnerung kommt erst dann."
+    assert cli_text.RESUMED_TEXT == "Da bin ich wieder. Was gewartet hat, kommt gleich."
+    assert cli_text.NOT_PAUSED_TEXT == "Gerade ist keine Pause."
+    assert cli_text.PAUSE_HINT_TEXT == "Für eine Pause schreib nur: Pause"
 
 
 # C1
@@ -90,10 +90,7 @@ def test_c1_proposal_shows_weekday_date_time_and_text(w: World) -> None:
 
 @pytest.mark.parametrize("text", ["a“ um 09:00 Uhr: „b"])
 def test_c1b_text_is_shown_verbatim_inside_the_quotes(w: World, text: str) -> None:
-    assert (
-        say(w, "Erinnere mich morgen um 15 Uhr an " + text)
-        == f"Erinnerung am {WHEN}: „{text}“\nRichtig? Antworte ja oder nein."
-    )
+    assert say(w, "Erinnere mich morgen um 15 Uhr an " + text) == f"Soll ich dich am {WHEN} an „{text}“ erinnern?"
     assert w.pending() == [(M1, text, DUE, NOW)]
 
 
@@ -107,7 +104,7 @@ def test_c1_the_offer_time_is_the_clock_of_respond(w: World) -> None:
 
 def test_c2_ja_saves_and_says_what_and_when(w: World) -> None:
     say(w, SENTENCE)
-    assert say(w, "ja", delay=60) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
+    assert say(w, "ja", delay=60) == f"Gut, ich erinnere dich am {WHEN}: „{TEXT}“."
     assert w.reminders() == [(M1, TEXT, DUE)]
     assert w.pending() == []
 
@@ -117,7 +114,7 @@ def test_c2_the_reply_does_not_depend_on_the_process_timezone(w: World, monkeypa
     monkeypatch.setenv("TZ", "Pacific/Auckland")
     time.tzset()
     try:
-        assert say(w, "ja", delay=60) == f"Gespeichert: „{TEXT}“. Ich erinnere dich am {WHEN}."
+        assert say(w, "ja", delay=60) == f"Gut, ich erinnere dich am {WHEN}: „{TEXT}“."
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -129,7 +126,7 @@ def test_c2_the_reply_does_not_depend_on_the_process_timezone(w: World, monkeypa
 @pytest.mark.parametrize("text", ["NEIN!"])
 def test_c4_nein_discards(w: World, text: str) -> None:
     say(w, SENTENCE)
-    assert say(w, text, delay=5) == "Verworfen. Es wurde nichts gespeichert."
+    assert say(w, text, delay=5) == "Gut, dann nicht. Gespeichert ist nichts."
     assert w.pending() == []
     assert w.reminders() == []
 
@@ -149,7 +146,7 @@ def test_c5_expired_reply(w: World) -> None:
 
 def test_c6_second_ja_is_the_unknown_text(w: World) -> None:
     say(w, SENTENCE)
-    assert say(w, "ja", delay=1).startswith("Gespeichert: ")
+    assert say(w, "ja", delay=1).startswith("Gut, ich erinnere dich am ")
     assert say(w, "ja", delay=2) == UNKNOWN_TEXT
     assert len(w.reminders()) == 1
 
@@ -162,18 +159,15 @@ def test_c7_another_word_drops_the_offer(w: World) -> None:
     assert say(w, "jein", delay=1) == DROPPED + UNKNOWN_TEXT
     assert w.pending() == []
     assert w.reminders() == []
-    assert say(w, "ja", delay=2) == UNKNOWN_TEXT
+    assert say(w, "ja", delay=2) == UNKNOWN_AGAIN_TEXT
     assert w.reminders() == []
 
 
 def test_c7b_a_new_sentence_replaces_the_offer(w: World) -> None:
     say(w, SENTENCE)
     new = "Erinnere mich heute um 18 Uhr an X"
-    assert (
-        say(w, new, delay=1)
-        == DROPPED + "Erinnerung am Fr, 15.01.2027 um 18:00 Uhr: „X“\nRichtig? Antworte ja oder nein."
-    )
-    assert say(w, "ja", delay=2) == "Gespeichert: „X“. Ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr."
+    assert say(w, new, delay=1) == DROPPED + "Soll ich dich am Fr, 15.01.2027 um 18:00 Uhr an „X“ erinnern?"
+    assert say(w, "ja", delay=2) == "Gut, ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr: „X“."
     assert len(w.reminders()) == 1
     assert w.reminders()[0][1] == "X"
     assert w.reminders()[0][2] == int(datetime(2027, 1, 15, 18, 0, tzinfo=TZ).timestamp())
@@ -217,7 +211,7 @@ def test_c10_past_reply(w: World) -> None:
 def test_c15b_deactivated_member(w: World) -> None:
     say(w, SENTENCE)
     w.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M1,))
-    assert say(w, "ja", delay=1) == "Das konnte ich nicht speichern."
+    assert say(w, "ja", delay=1) == "Das Speichern hat nicht geklappt."
     assert w.pending() == []
     assert w.reminders() == []
 
@@ -292,7 +286,7 @@ def test_c13_only_an_exact_ja_in_time_ever_saves(w: World) -> None:
         should_save = msg.strip() in YES_ORACLE and 0 <= delay <= 600 and delay < due_in
         got = len(w.reminders())
         assert got == (1 if should_save else 0), (msg, delay)
-        assert out.startswith("Gespeichert: ") == should_save
+        assert out.startswith("Gut, ich erinnere dich am ") == should_save
         assert all(p[1] in ("X", "Y", "Z") for p in w.pending())  # only a fresh offer of a new sentence may remain
         expected += should_save
         saved += got

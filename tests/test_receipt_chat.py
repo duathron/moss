@@ -26,25 +26,25 @@ from moss.parse import Unclear, parse, snooze
 from moss.scheduler import TZ, tick
 
 SRC = Path(moss.__file__).parent
-DROPPED = "Das war kein ja oder nein, also habe ich nichts gespeichert.\n"
+DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
 FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe niemandem außer euch. "
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
     "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Neues gilt erst nach deinem Ja. Damit ich eure Familie kennenlerne, schreib: Fragen\n"
+    "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
-BACK = "\nStimmt das nicht? Schreib: zurück"
-RECEIPT = f"Erledigt: „{MUSTER}“.{BACK}"
-NOTHING = "Es wartet gerade nichts auf deine Antwort."
-FAILED = "Das konnte ich nicht verschieben. Die Erinnerung bleibt offen."
+BACK = "\nDoch nicht? Schreib: zurück"
+RECEIPT = f"Danke, „{MUSTER}“ ist erledigt.{BACK}"
+NOTHING = "Gerade wartet nichts auf dich."
+FAILED = "Das Verschieben hat nicht geklappt, die Erinnerung bleibt offen."
 UNCLEAR = (
-    "Wie lange soll ich warten? Schreib zum Beispiel: später 2 Stunden oder später 20 Minuten. "
-    "Es geht von 5 Minuten bis 24 Stunden. Ohne Angabe sind es 30 Minuten."
+    "Wie lange soll ich warten? Es geht von 5 Minuten bis 24 Stunden, zum Beispiel: später 2 Stunden. "
+    "Sagst du nichts dazu, sind es 30 Minuten."
 )
 
 
 def later(when: str, text: str = MUSTER) -> str:
-    return f"Gut, ich erinnere dich am {when} noch einmal an „{text}“."
+    return f"Gut, ich melde mich am {when} noch einmal: „{text}“."
 
 
 @pytest.fixture(autouse=True)
@@ -377,9 +377,9 @@ def test_b9_the_reply_names_what_is_still_open(w: World) -> None:
     put_row(w.conn, 1, NOW - 100, text="Brot Muster")
     put_row(w.conn, 2, NOW - 50)
     assert say(w, "erledigt") == RECEIPT
-    assert say(w, "erledigt", delay=1) == "Ist „Brot Muster“ erledigt? ja oder nein"  # no longer the last text
+    assert say(w, "erledigt", delay=1) == "Ist „Brot Muster“ erledigt?"  # no longer the last text
     assert receipts(w) == [(2, "done", NOW)]
-    assert say(w, "ja", delay=2) == f"Erledigt: „Brot Muster“.{BACK}"
+    assert say(w, "ja", delay=2) == f"Danke, „Brot Muster“ ist erledigt.{BACK}"
 
 
 @pytest.mark.parametrize("text", ["erledigt", "später"])
@@ -399,8 +399,8 @@ def test_b14_a_copy_that_cannot_be_added_leaves_the_reminder_open(w: World) -> N
     assert say(w, "später") == FAILED
     assert receipts(w) == []
     assert all_reminders(w) == 1
-    assert say(w, "erledigt", delay=1) == "Ist „Zahnarzt\nMuster“ erledigt? ja oder nein"
-    assert say(w, "ja", delay=2) == f"Erledigt: „Zahnarzt\nMuster“.{BACK}"
+    assert say(w, "erledigt", delay=1) == "Ist „Zahnarzt\nMuster“ erledigt?"
+    assert say(w, "ja", delay=2) == f"Danke, „Zahnarzt\nMuster“ ist erledigt.{BACK}"
 
 
 def test_b14_a_failing_settle_propagates_without_a_reply(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -421,7 +421,7 @@ def test_b14_a_failing_settle_propagates_without_a_reply(w: World, monkeypatch: 
 
 def test_b15_two_laters_in_a_row_make_one_copy_and_a_chain_needs_a_sent_copy(w: World) -> None:
     put_row(w.conn, 1, NOW - 10)
-    assert say(w, "später").startswith("Gut, ich erinnere dich")
+    assert say(w, "später").startswith("Gut, ich melde mich")
     assert say(w, "später", delay=1) == NOTHING
     assert [c[0] for c in copies(w)] == [2]
     assert sent_texts(w, NOW + 1800) == [f"Erinnerung: {MUSTER}"]
@@ -437,7 +437,7 @@ def test_b18_a_paused_member_can_answer_and_the_copy_waits_for_the_end(w: World)
     put_row(w.conn, 1, NOW - 10)
     say(w, "Pause")
     assert receipts(w) == []
-    assert say(w, "später 2 h", delay=10).startswith("Gut, ich erinnere dich")
+    assert say(w, "später 2 h", delay=10).startswith("Gut, ich melde mich")
     assert say(w, "erledigt", delay=11) == NOTHING  # R1 is settled with the snooze
     assert w.state() == (NOW, 0)
     assert sent_texts(w, NOW + 7199) == []  # the copy is due at 11:00, but the pause lasts to 11:00
@@ -461,7 +461,7 @@ def test_b18_null_control_the_other_member_gets_the_copy_on_time(w: World) -> No
 @pytest.mark.parametrize("text", ["später 2 h"])
 def test_b19_a_receipt_word_after_an_offer_drops_it_and_does_nothing_else(w: World, text: str) -> None:
     put_row(w.conn, 1, NOW - 10)
-    assert say(w, SENTENCE, delay=1).startswith("Erinnerung am")
+    assert say(w, SENTENCE, delay=1).startswith("Soll ich dich am")
     assert say(w, text, delay=2) == DROPPED + UNKNOWN_TEXT
     assert w.pending() == []
     assert receipts(w) == []
@@ -471,7 +471,7 @@ def test_b19_a_receipt_word_after_an_offer_drops_it_and_does_nothing_else(w: Wor
 def test_b19_ok_is_the_yes_to_the_offer_and_leaves_the_reminder(w: World) -> None:
     put_row(w.conn, 1, NOW - 10)
     say(w, SENTENCE, delay=1)
-    assert say(w, "ok", delay=2).startswith("Gespeichert: ")
+    assert say(w, "ok", delay=2).startswith("Gut, ich erinnere dich am ")
     assert receipts(w) == []
 
 
@@ -480,7 +480,7 @@ def test_b19_an_old_offer_is_dropped_the_same_way(w: World) -> None:
     say(w, SENTENCE)
     assert say(w, "erledigt", delay=601) == DROPPED + UNKNOWN_TEXT
     assert receipts(w) == []
-    assert say(w, "erledigt", delay=602) == f"Ist „{MUSTER}“ erledigt? ja oder nein" and receipts(w) == []
+    assert say(w, "erledigt", delay=602) == f"Ist „{MUSTER}“ erledigt?" and receipts(w) == []
     assert say(w, "ja", delay=603) == RECEIPT
 
 
@@ -563,9 +563,9 @@ def test_b21_a_failing_settle_is_a_failed_handler_in_the_real_loop(
 
 
 def test_b34_the_new_texts_are_exact() -> None:
-    assert cli_text.RECEIPT_TEXT == "Erledigt: „{text}“. Danke."
+    assert cli_text.RECEIPT_TEXT == "Danke, „{text}“ ist erledigt."
     assert cli_text.OPEN_NOTE == " Noch offen: {n}."
-    assert cli_text.LATER_TEXT == "Gut, ich erinnere dich am {when} noch einmal an „{text}“."
+    assert cli_text.LATER_TEXT == "Gut, ich melde mich am {when} noch einmal: „{text}“."
     assert cli_text.SNOOZE_UNCLEAR_TEXT == UNCLEAR
     assert cli_text.NOTHING_OPEN_TEXT == NOTHING
     assert cli_text.LATER_FAILED_TEXT == FAILED
@@ -575,14 +575,17 @@ def test_b34_the_numbers_in_the_texts_come_from_the_constants() -> None:
     minutes = scheduler.SNOOZE_DEFAULT_SECONDS // 60
     low = scheduler.SNOOZE_MIN_SECONDS // 60
     high = scheduler.SNOOZE_MAX_SECONDS // 3600
-    assert f"Ohne Angabe sind es {minutes} Minuten." in cli_text.SNOOZE_UNCLEAR_TEXT
-    assert f"Es geht von {low} Minuten bis {high} Stunden." in cli_text.SNOOZE_UNCLEAR_TEXT
+    assert f"Sagst du nichts dazu, sind es {minutes} Minuten." in cli_text.SNOOZE_UNCLEAR_TEXT
+    assert f"Es geht von {low} Minuten bis {high} Stunden, zum Beispiel" in cli_text.SNOOZE_UNCLEAR_TEXT
     assert f"nach {minutes} Minuten noch einmal" in cli_text.HELP_TEXT
 
 
 def test_b34_null_control_the_derivation_sees_a_changed_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scheduler, "SNOOZE_DEFAULT_SECONDS", 1200)
-    assert f"Ohne Angabe sind es {scheduler.SNOOZE_DEFAULT_SECONDS // 60} Minuten." not in cli_text.SNOOZE_UNCLEAR_TEXT
+    assert (
+        f"Sagst du nichts dazu, sind es {scheduler.SNOOZE_DEFAULT_SECONDS // 60} Minuten."
+        not in cli_text.SNOOZE_UNCLEAR_TEXT
+    )
 
 
 # B36: the guard fixture above works on every test of this file

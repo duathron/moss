@@ -645,10 +645,10 @@ def test_what_is_nearly_a_command_is_no_answer_to_a_plan(say: Chat, claude: Fake
 def test_what_only_sounds_like_a_command_is_answered_as_before(say: Chat, claude: Fake) -> None:
     started(say, claude)
     for text in ORDINARY:
-        assert say(text).startswith("Ist notiert für „Theater“"), text
+        assert say(text).startswith("Notiert für „Theater“"), text
     say.engine = None  # and once the day for the answers is over, a sentence without its colon is no command
     late = say("Beim nächsten Schwimmen Badekappe einpacken", delay=24 * 3600 + 60)
-    assert "Doppelpunkt" not in late and "Ist notiert" not in late
+    assert "Doppelpunkt" not in late and "Notiert" not in late
 
 
 @pytest.mark.parametrize("text", ["37 wartet auf " + "bis " * 2500, "Beim nächsten " + "Schwimmen " * 1000 + ": x"])
@@ -692,7 +692,7 @@ def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude
     before = [say(text, me=M2) for text in seen]
     texts = (f"antwort {number} a: {HALL}", "b: 8", f"antwort {other}: 7 Zelte", f"antwort {number} b: 9")
     for delay, text in enumerate(texts):
-        assert "Ist notiert" in say(text, delay=delay)
+        assert "Notiert" in say(text, delay=delay)
     say = restarted(say)
     assert [say(text, me=M2) for text in seen] == before
     assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."
@@ -732,7 +732,7 @@ def test_notes_go_when_their_plan_goes(say: Chat, claude: Fake) -> None:
 
     def noted(title: str, **more: Any) -> int:
         number = add(say.conn, plan(title, **more))
-        assert "Ist notiert" in say(f"antwort {number}: Zwirbelhalle")
+        assert "Notiert" in say(f"antwort {number}: Zwirbelhalle")
         unmark(say.conn)
         return number
 
@@ -746,7 +746,7 @@ def test_notes_go_when_their_plan_goes(say: Chat, claude: Fake) -> None:
     assert notes_in_file(say.conn) == 0 and is_marked(say.conn)
     number = noted("Basar")
     say(f"Vergiss {number}", me=M2)
-    assert "Ist vergessen" in say("ja", me=M2) and notes_in_file(say.conn) == 0
+    assert "Vergessen" in say("ja", me=M2) and notes_in_file(say.conn) == 0
     noted("Zeltlager")
     running(say.conn, "Fliesen")
     day = plan().target_on
@@ -837,7 +837,7 @@ def silent(say: Chat, claude: Fake, **more: Any) -> str:
 def test_a_long_note_is_kept_and_one_too_long_is_named_so(say: Chat, claude: Fake) -> None:
     number, text = running(say.conn, "Turnfest"), ("Kinder und Kuchen, " * 300)
     for length in (500, 501, memory.MAX_NOTE):
-        assert "Ist notiert" in say(f"antwort {number}: {text[: length - 1]}.")
+        assert "Notiert" in say(f"antwort {number}: {text[: length - 1]}.")
         [[note]] = memory.notes(say.conn, M1).values()
         assert len(note.text) == length
         assert "Gestrichen" in say("zurück")

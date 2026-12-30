@@ -44,7 +44,7 @@ def test_it_is_told_in_the_week_and_on_the_morning_and_then_rests(home: Home) ->
     home.first(familie=(None, SWIMS))
     said, n = home.say(CAP), number(home)
     assert said == (
-        f"Ist notiert, nur für dich: {n} „Badekappe ist zu klein“. Ich achte auf „Schwimmen“, das nächste Mal am "
+        f"Notiert, nur für dich: {n} „Badekappe ist zu klein“. Ich achte auf „Schwimmen“, das nächste Mal am "
         f"Mi 10.02. Teilen: gemeinsam {n}. Weg damit: Vergiss {n}."
     )
     week = home.week(WEEK)

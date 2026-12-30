@@ -117,6 +117,7 @@ _SPOKEN: Final = (
     cli_text.RESUMED_TEXT,
     cli_text.NOT_PAUSED_TEXT,
     cli_text.UNKNOWN_TEXT,
+    cli_text.UNKNOWN_AGAIN_TEXT,
     cli_text.NOT_YET_TEXT,
     cli_text.HOUR_OR_HOUSE_TEXT,
     cli_text.DOWN_TEXT,
@@ -296,13 +297,13 @@ _OWN_WORDS: Final = """
     Dabei Dafür Damit Danke Dann Daran Darf Das Davon Dazu Dein Deine Deinen Dem Den Denkt Der Des Die Diese Dieser
     Doch Du Ein Eine Einen Einer Eingeplant Einplanen Einzelheiten Entwurf Er Erinnerung Erinnerungen Erledigt Erst
     Es Euch Eure Falls Festgehalten Frage Fragen Früher Für Geändert Gedanke Gedanken Gehört Gemerkt Geplant Gestern
-    Gestrichen Gilt Gut Habe Habt Hast Heute Ich Ihr Im In Ist Ja Jetzt Kein Keine Keinen Kommt Kurz Lesen Lies
+    Gestrichen Gilt Gut Habe Habt Hast Heute Ich Ihr Im In Ist Ja Jetzt Kein Keine Keinen Kommt Lesen Lies
     Liste Magst Mehr Mein Meine Meinst Meint Mit Moment Morgen Morgenbriefing Nach Nein Neu Nicht Nichts Niemand
-    Noch Notiert Nummer Nummern Nur Oder Offen Ohne Passt Plan Pläne Plänen Planen Rückgängig Rückwärts Sag Schon
+    Noch Notiert Nummer Nummern Nur Oder Offen Ohne Passt Plan Pläne Plänen Planen Rückgängig Sag Schon
     Schreib Schritt Schritte Seit Sie Sind So Soll Sonst Stand Steht Stimmt Tag Teilen Termin Termine Über
     Überfällig Übergeben Übernimmst Überspringen Um Und Unter Vergessen Verschoben Vom Von Vor Vorhaben Vorschlag
     Vorschläge Wann War Was Weglassen Weiter Welche Welchen Welcher Wenn Wer Wie Willst Wir Wo Wochenbriefing Wofür
-    Womit Zu Zuerst Zum Zur Zurücknehmen"""
+    Womit Zu Zuerst Zum Zur Zurückgenommen Zurücknehmen"""
 _CAPITAL: Final = re.compile(r"(?<![\w-])[A-ZÄÖÜ][^\W\d_]*(?![\w-])")
 _IN_QUOTES: Final = re.compile(r"„[^“]*(?:“|$)|‚[^‘]*(?:‘|$)")
 _NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has more digits or begins with 0

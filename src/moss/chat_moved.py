@@ -22,7 +22,7 @@ from moss import agenda, briefing, chat_forms, chat_known, chat_plans, keep, mem
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
-from moss.cli_text import quote
+from moss.cli_text import NOT_BACK_TEXT, quote
 from moss.memory import Entry, Plan, Step
 from moss.scheduler import TZ
 
@@ -201,7 +201,7 @@ def _answer(conn: sqlite3.Connection, member_id: int, number: int, typed: str | 
             said = [_take(conn, member_id, number, read.day, now), *chat_plans._no_clock(read, now)]
             if old_on is not None and old_on != read.day:
                 back = f"nimm {number} mit auf {chat_plans._typed_day(old_on, now)}"
-                said.append(f"Rückwärts geht das nicht. Doch der alte Tag? Schreib: {back}")
+                said.append(f"{NOT_BACK_TEXT} Doch der alte Tag? Schreib: {back}")
             return " ".join(said)
         if read.options:
             first, second = (f"nimm {number} mit auf {chat_plans._typed_day(day, now)}" for day in read.options)

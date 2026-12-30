@@ -71,7 +71,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     reply = say(w, "Kopf-leeren: Turnbeutel,, 1,5 Liter Milch;\n- [ ] Geschenk für Ben.\n , turnbeutel")
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
-        "Ist notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
+        "Notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
         "Sonntags sage ich dir, wie viele Gedanken warten. Teilen oder planen geht auch: zeig 1"
     )
     assert texts(w) == ["Turnbeutel", "1,5 Liter Milch", "Geschenk für Ben"] and texts(w, M2) == []
@@ -79,7 +79,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
 
 def test_1_1_one_point_alone_without_a_colon(w: World) -> None:
     assert say(w, "Bitte kopf leeren Turnbeutel") == f"{ALL_NEW} „Turnbeutel“.\n{ASKS}"
-    assert say(w, "ja").startswith("Ist notiert: 1 „Turnbeutel“. Nur du siehst das. ")
+    assert say(w, "ja").startswith("Notiert: 1 „Turnbeutel“. Nur du siehst das. ")
 
 
 def test_1_1_without_a_point_moss_says_how(w: World) -> None:
@@ -152,7 +152,7 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
     )
     assert reply.splitlines() == [
         "Acht davon habe ich schon:",
-        f"{lantern} Laterne basteln (Laternenfest), bis Fr 05.02., noch frei",
+        f"{lantern} Laterne basteln (Laternenfest), bis Fr 05.02., macht noch niemand",
         f"{fest} Laternenfest, Mo 01.03.",
         "Katzenfutter reicht noch etwa 22 Tage",
         "„Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
@@ -351,7 +351,7 @@ def test_the_commands_for_a_thought(w: World) -> None:
     say(w, f"streiche {n}")
     assert "Du heißt" not in say(w, "Paula")  # the last question was the one about the thought
     assert say(w, f"streiche {n}").endswith(" vergessen?") and texts(w) == ["Turnbeutel"]
-    assert say(w, "ja") == "Ist vergessen: „Turnbeutel“." and texts(w) == []
+    assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
 
 
 def test_a_number_that_only_counts_something_is_no_thought(w: World) -> None:
@@ -548,7 +548,7 @@ def test_a_yes_does_not_forget_what_the_other_parent_has_kept_meanwhile(w: World
     assert reply.startswith("Nichts vergessen.\nDas hat sich inzwischen geändert") and str(n) in reply
     assert texts(w) == texts(w, M2) == ["Turnbeutel"]
     say(w, f"Vergiss {n}")
-    assert say(w, "ja") == "Ist vergessen: „Turnbeutel“." and texts(w) == []
+    assert say(w, "ja") == "Vergessen: „Turnbeutel“." and texts(w) == []
 
 
 def test_1_11_health_is_noted_and_never_leaves(conn: sqlite3.Connection, claude: Fake) -> None:

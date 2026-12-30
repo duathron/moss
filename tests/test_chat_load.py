@@ -196,7 +196,8 @@ def test_2_4_a_check_up_goes_to_its_last_day_and_names_the_child(w: World) -> No
     add(w, plan(**{**vars(checkup), "steps": (make,), "origin": "code"}), by=None)
     said = say(w, "Land unter")
     assert (
-        "Termin für die U7 machen (Mika), heute, dann Di 19.01., das ist der letzte Tag von „U7“ (noch frei)\n" in said
+        "Termin für die U7 machen (Mika), heute, dann Di 19.01., das ist der letzte Tag von „U7“ (macht noch niemand)\n"
+        in said
     )
 
 
@@ -241,4 +242,4 @@ def test_an_open_question_about_the_family_does_not_take_it(w: World, text: str)
     say(w, "Fragen")
     number = one(w, "Kuchenform suchen", "01-16", **MINE)
     assert f"{number} Kuchenform suchen" in say(w, text)
-    assert say(w, "ja").startswith(("Verschoben: ", "Ist notiert."))
+    assert say(w, "ja").startswith(("Verschoben: ", "Notiert."))

@@ -500,7 +500,7 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
             return ""  # the appointment itself is not there any more
         day, today = _now_on(conn, member_id, there[0]), datetime.fromtimestamp(now, TZ).date()
         says = chat_known.who_goes(conn, member_id, there[0].title, there[0].day, today, moved_to=day)
-        return f"Ist notiert: {_ended(f'{_place(conn, member_id, there[0], now)}: {says or NOBODY_TEXT}')}"
+        return f"Notiert: {_ended(f'{_place(conn, member_id, there[0], now)}: {says or NOBODY_TEXT}')}"
     return _changed(conn, member_id, Appointment(done.days[0], done.texts[0]), now)
 
 

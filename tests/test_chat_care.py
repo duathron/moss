@@ -41,14 +41,14 @@ def kept(w: World, *texts: str, when: str = MARCH, member: int = M1) -> None:
     for text in texts:
         assert ASK in say(w, text, when, member)
         reply = say(w, "ja", when, member)
-        assert reply.startswith("Ist notiert.") and "Das hat sich inzwischen geändert" not in reply
+        assert reply.startswith("Notiert.") and "Das hat sich inzwischen geändert" not in reply
 
 
 def named(w: World) -> None:
     """Anna, Jonas and Mika are known."""
     for member, line in ((M1, "Ich bin Anna"), (M2, "Ich bin Jonas"), (M1, "Unser Sohn heißt Mika")):
         say(w, line, member=member)
-        assert say(w, "ja", member=member).startswith("Ist notiert")
+        assert say(w, "ja", member=member).startswith("Notiert")
 
 
 def stored(w: World) -> list[tuple[str, str]]:
@@ -81,7 +81,7 @@ def test_1_the_example_of_the_plan(w: World) -> None:
         "Die längste Lücke: Mo 09.08. bis Fr 20.08., 10 Tage.\n"
         "In deinen und den gemeinsamen Kalendern steht dann: Fr 07.05. 19:00 „Elternabend“\n" + ASK
     )
-    assert say(w, "ja") == "Ist notiert. Offen sind noch 11 Tage, zuerst Fr 07.05.\nDie ganze Karte zeigt: Betreuung"
+    assert say(w, "ja") == "Notiert. Offen sind noch 11 Tage, zuerst Fr 07.05.\nDie ganze Karte zeigt: Betreuung"
     assert stored(w) == [("2027-05-07", "2027-05-07"), ("2027-08-02", "2027-08-06"), ("2027-08-09", "2027-08-20")]
     assert who(w) == {f"2027-08-0{n}": "Opa" for n in range(2, 7)}
 
@@ -141,7 +141,7 @@ def test_4_a_day_that_is_over_or_too_far(w: World) -> None:
     assert say(w, "Kita zu 2027: 4.1., 5.1.") == "Schon vorbei: „4.1.“, „5.1.“. Übernommen habe ich nichts."
     assert dump(w.conn) == before
     assert "\nSchon vorbei, zählt nicht: „4.1.2027“\n" in say(w, "Kita zu: 3.5., 4.1.2027")
-    assert say(w, "ja").startswith("Ist notiert.") and stored(w) == [("2027-05-03", "2027-05-03")]
+    assert say(w, "ja").startswith("Notiert.") and stored(w) == [("2027-05-03", "2027-05-03")]
 
 
 # ---- whole letters, and who is somebody --------------------------------------------------------------------------
@@ -296,7 +296,7 @@ def test_3_a_day_counts_once_for_each_institution(w: World) -> None:
     part = chat_care.weekly(w.conn, M1, date(2027, 6, 27), 0)
     assert part is not None and part.lines[0].text.startswith("Betreuung (Kita und Schule): Von Do 05.08. bis Di")
     assert say(w, "Betreuung 9.8. bis 10.8.: Opa") and say(w, "ja").startswith(
-        "Ist notiert. Offen sind noch 2 Tage, zuerst Do 05.08. (Schule).\n"
+        "Notiert. Offen sind noch 2 Tage, zuerst Do 05.08. (Schule).\n"
     )
 
 
@@ -432,9 +432,9 @@ def test_8_who_is_there_for_every_institution_and_open_again(w: World) -> None:
         "Kita und Hort zu, Fr 07.05. bis Mo 10.05.: „Oma“ ist da.\n"
         "An den anderen Tagen steht bei mir keine Schließzeit.\n" + ASK
     )
-    assert say(w, "ja") == "Ist notiert. Für alle Tage steht jemand da."
+    assert say(w, "ja") == "Notiert. Für alle Tage steht jemand da."
     assert say(w, "Betreuung 10.5.: offen") == f"Hort zu, Mo 10.05.: offen.\nBisher steht da: Mo 10.05. „Oma“\n{ASK}"
-    assert say(w, "ja").startswith("Ist notiert. Offen ist noch 1 Tag: Mo 10.05.")
+    assert say(w, "ja").startswith("Notiert. Offen ist noch 1 Tag: Mo 10.05.")
     assert say(w, "Betreuung 10.5.: offen") == "Das steht schon so bei mir."
     assert say(w, "Betreuung 11.5.: Oma") == "An dem Tag steht bei mir keine Schließzeit."
 
@@ -442,7 +442,7 @@ def test_8_who_is_there_for_every_institution_and_open_again(w: World) -> None:
 def test_8_the_line_of_the_briefing_as_it_stands_stores_nothing(w: World) -> None:
     kept(w, KITA)
     assert say(w, NOTICE.partition("Eintragen: ")[2]).startswith("Wer ist dann da?")
-    assert say(w, "ja").startswith("Ist notiert") is False
+    assert say(w, "ja").startswith("Notiert") is False
 
 
 def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:

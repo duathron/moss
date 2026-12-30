@@ -59,7 +59,7 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                     "dem anderen", "den anderen"
                 )
                 lines[n] = f"Die Erinnerung für {other} entfällt, falls sie noch nicht draußen war."
-        lines.insert(0, "Ist zurückgenommen.")
+        lines.insert(0, "Zurückgenommen.")
         pilot.add(conn, now, "taken_back")
     return " ".join([*lines, *_still_off(conn, member_id, done)])
 
@@ -85,7 +85,7 @@ def thing(number: int | None, text: str | None) -> str:
 def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: date) -> str:
     was, name = one.was, thing(one.was.step_id, one.text)
     if one.outcome == "maybe":
-        return "Ist zurückgenommen, falls sie noch nicht draußen war."
+        return "Zurückgenommen, falls sie noch nicht draußen war."
     if one.outcome == "gone":
         return f"Die neue Erinnerung an {name} war schon draußen, ich lasse es so."
     if one.outcome == "changed":

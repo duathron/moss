@@ -36,6 +36,16 @@ _YES_WORDS: Final = frozenset("ja jo jep jup passt genau richtig stimmt ok okay 
 _NO_WORDS: Final = frozenset(("nein", "nee", "ne", "nö", "doch nicht", "lieber nicht", "👎", "❌"))
 _BESIDE_JA: Final = frozenset("bitte gern gerne genau klar passt danke".split())
 _BESIDE_NO: Final = frozenset(("danke",))
+# What "Passt das so?" invites. A "nicht" never stands in a yes: the message has to be one of these from end to end.
+_FITS: Final = r"(?:das |es |so )?(?:passt|stimmt)"
+_ALSO_YES: Final = re.compile(
+    rf"(?:ja (?:(?:bitte|gern|gerne|genau|klar) )?)?(?:{_FITS}(?: so| alles| alles so| so alles| gut| mir)?"
+    r"|genau so|so machen wir es|(?:bitte )?mache? (?:das|es)(?: so)?)(?: bitte| danke)?"
+)
+_ALSO_NO: Final = re.compile(
+    rf"(?:(?:nein|nee|ne|nö) )?(?:{_FITS}(?: so| mir| leider| gar)* nicht(?: so)?|nicht so|so nicht|bitte nicht"
+    r"|(?:bitte )?mache? (?:das|es)(?: bitte)? nicht(?: so)?)(?: bitte| danke)?"
+)
 _LOOKS: Final = re.compile("[\ufe0f\U0001f3fb-\U0001f3ff]")  # the coloured picture and the tone of the skin
 _AROUND: Final = re.compile(r"[\s.!,]+")
 # `ja 14`: the word, one space, 1 to 9 ASCII digits without a leading zero, at most one closing mark
@@ -132,10 +142,10 @@ def read_answer(text: str) -> Said | None:
     words = _AROUND.sub(" ", _LOOKS.sub("", one_form(text)).casefold()).split()
     if not words:
         return None
-    first, rest = words[0], {*words[1:]}
-    if first == "ja" and rest <= _BESIDE_JA or (first in _YES_WORDS and not rest):
+    first, rest, whole = words[0], {*words[1:]}, " ".join(words)
+    if first == "ja" and rest <= _BESIDE_JA or (first in _YES_WORDS and not rest) or _ALSO_YES.fullmatch(whole):
         return Said(True, first == "ja")
-    if first in _NO_WORDS and rest <= _BESIDE_NO or " ".join(words) in _NO_WORDS:
+    if first in _NO_WORDS and rest <= _BESIDE_NO or whole in _NO_WORDS or _ALSO_NO.fullmatch(whole):
         return Said(False, first == "nein")
     return None
 

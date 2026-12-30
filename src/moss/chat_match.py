@@ -1372,7 +1372,7 @@ class _Desk:
                 if thing.owner is not None:
                     whose = ", bei dir" if thing.owner == self.me else f", bei {self.who('dem')}"
                 elif thing.is_open:
-                    whose = ", frei"
+                    whose = f", {briefing.NOBODY_TEXT}"
                 whose += chat_plans.wait_text(keep.waits(self.conn, self.me).get(thing.number), self.today)
             until = "" if thing.kind == "alarm" else f", bis {day_words(thing.day, self.today)}"
             lines.append(ended(f"Noch offen: {thing.name}{whose}{until}"))
@@ -2019,8 +2019,8 @@ def _remind_other(desk: _Desk, text: str) -> str | None:
     chat_plans.end_talk(desk.me)
     at = read.proposal.at.astimezone(TZ)
     return (
-        f"Ich erinnere {who} am {day_words(at.date(), desk.today)} um {at:%H:%M} Uhr: "
-        f"{quote(read.proposal.text)}. {who} sieht, dass es von dir kommt. Passt das so?"
+        f"Soll ich {who} am {day_words(at.date(), desk.today)} um {at:%H:%M} Uhr an {quote(read.proposal.text)} "
+        f"erinnern? {who} sieht dann, dass es von dir kommt."
     )
 
 

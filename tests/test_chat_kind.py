@@ -23,7 +23,7 @@ from moss.scheduler import TZ
 
 type Make = Callable[..., Family]
 PARTY = "„Kindergeburtstag bei Emil“: morgen, Sa 16.01., 15:00 Uhr"
-PRESENT = "5 Geschenk besorgen (Kindergeburtstag bei Emil), bis Sa 16.01., offen, noch frei"
+PRESENT = "5 Geschenk besorgen (Kindergeburtstag bei Emil), bis Sa 16.01., macht noch niemand"
 CARD = "6 Karte schreiben (Kindergeburtstag bei Emil), offen seit Do 14.01., für Jonas"
 CAKE = "7 Kuchen backen (Kindergeburtstag bei Emil), offen seit Do 14.01., für dich"
 FORM = "9 Zettel abgeben (Elternabend Kita), bis Mi 20.01., offen, für dich"
@@ -88,7 +88,7 @@ def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) ->
         "ist für emil schon was geplant": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
         "brauchen wir noch was für emil": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
         "ist der geburtstag von lina schon geplant?": nothing_ready,
-        "ist das geschenk für emil da?": "Noch offen: 5 „Geschenk besorgen“, frei, bis Sa 16.01.",
+        "ist das geschenk für emil da?": "Noch offen: 5 „Geschenk besorgen“, macht noch niemand, bis Sa 16.01.",
         "ist der ballon für emil da?": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}\nZu „ballon“ steht dabei bei mir nichts.",
         "wann hat lina geburtstag und haben wir da schon was": nothing_ready,
         "haben wir was für den geburtstag von lina": nothing_ready,
@@ -136,7 +136,7 @@ def test_50_four_questions_are_answered_without_claude(make: Make) -> None:
     first = f"Das ist jetzt am dringendsten:\n„Papiertonne“: heute, Fr 15.01.\n{CAKE}\n{PARTY}"
     today = f"Fr 15.01.: „Papiertonne“\n{MORE}"
     missed = f"Seit gestern noch offen:\n{CAKE}\nErinnerung „Paket“: Do 14.01., 18:00 Uhr\n{today}"
-    free = f"Das ist noch frei:\n{PRESENT.removesuffix(', noch frei')}\nÜbernehmen: ich 5"
+    free = f"Das macht noch niemand:\n{PRESENT.removesuffix(', macht noch niemand')}\nÜbernehmen: ich 5"
     shared = (
         "Wer was gemacht hat, zähle ich nicht. Ab jetzt ist es so verteilt:\n"
         "Du: 7 Kuchen backen, 9 Zettel abgeben\nJonas: 6 Karte schreiben\nNoch niemand: 5 Geschenk besorgen\n"
@@ -246,11 +246,11 @@ def test_49_a_kind_word_gets_a_kind_word(make: Make, monkeypatch: pytest.MonkeyP
     assert "Schreib nur den Namen" in new.say("was kannst du")  # null control: this one is read as an answer
     for text in ("danke", "schönen tag noch", "gute nacht"):  # no school is called so, and the question stays
         assert new.say(text).endswith(f" {cli_text.STILL_ASKED_TEXT}")
-    assert "„Kita Sonnenschein“ ist eure Kita oder Schule" in new.say("Kita Sonnenschein")
+    assert "„Kita Sonnenschein“ ist eure Kita." in new.say("Kita Sonnenschein")
     assert new.say("danke").startswith(
-        f"{chat_kind.THANKS_TEXT}\nKurz ja oder nein: „Kita Sonnenschein“ ist eure Kita oder Schule"
+        f"{chat_kind.THANKS_TEXT}\nSag kurz ja oder nein: „Kita Sonnenschein“ ist eure Kita."
     )
-    assert "Ist notiert: „Kita Sonnenschein“" in new.say("ja")
+    assert "Notiert: „Kita Sonnenschein“" in new.say("ja")
     monkeypatch.setattr(chat_family, "BASE", ())
     for text, answer in table.items():
         family = make()
@@ -297,8 +297,8 @@ def test_w9_8_a_running_plan_keeps_no_kind_word_and_no_question_as_an_answer(
         number = add(family.conn, content)
         family.say(f"zeig {number}")
         assert chat_plans.in_talk(M1, int(family.at.timestamp()))
-        assert ("Ist notiert" in family.say(text)) == (text == "8 Kinder")  # null control: an answer is one
-        assert family.say("Zu Hause").startswith("Ist notiert für „Laternenfest“")  # and the talk goes on
+        assert ("Notiert" in family.say(text)) == (text == "8 Kinder")  # null control: an answer is one
+        assert family.say("Zu Hause").startswith("Notiert für „Laternenfest“")  # and the talk goes on
 
 
 def test_51_a_name_both_can_read_is_not_asked_about(make: Make) -> None:

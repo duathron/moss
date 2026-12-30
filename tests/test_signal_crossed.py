@@ -117,7 +117,7 @@ def test_a_note_written_twice_is_no_answer_to_the_warning(chat: Chat, sent: str)
     assert "Ist das ein Geschenk" in chat.say("01-15 09:10", typed, sent="01-15 09:09")
     second = chat.say("01-15 09:12", typed, sent=f"01-15 {sent}")
     counts = sent == "09:11"
-    assert ("Gemerkt" in second) is counts and ("Ist das ein Geschenk" in second) is not counts
+    assert ("Notiert" in second) is counts and ("Ist das ein Geschenk" in second) is not counts
     assert ("Fahrrad" in chat.say("01-15 09:13", f"zeig {number}", JONAS)) is counts
 
 
@@ -132,7 +132,7 @@ def test_an_answer_written_twice_is_no_answer_to_the_warning(chat: Chat, sent: s
     typed = f"antwort {proposed(chat)}: {GIFT}"
     assert "Ist das ein Geschenk" in chat.say("01-15 09:10", typed, sent="01-15 09:09")
     second = chat.say("01-15 09:12", typed, sent=f"01-15 {sent}")
-    assert ("Ist notiert" in second) is (sent == "09:11")
+    assert ("Notiert" in second) is (sent == "09:11")
 
 
 @pytest.mark.parametrize("sent", ["09:10", "09:11"])
@@ -174,7 +174,7 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
 def test_a_plan_that_a_briefing_only_names_is_shown_before_a_yes_counts(chat: Chat) -> None:
     number = proposed(chat, now=int(at("02-01 12:00").timestamp()))
     chat.go("02-07 18:00", "02-07 18:01")
-    assert f"\n{number} Fest" in chat.to(MIKA)[-1]
+    assert f"\n{number} „Fest“" in chat.to(MIKA)[-1]
     assert "Laterne basteln" in chat.say("02-07 18:02", f"ja {number}")
     assert chat.say("02-07 18:04", f"ja {number}", sent="02-07 18:01") == f"„ja {number}“ {UNREAD}"
     assert "ist eingeplant" in chat.say("02-07 18:05", f"ja {number}")
@@ -197,9 +197,9 @@ def test_what_is_written_while_moss_thinks_is_no_answer_to_the_plan(
     chat.tick, chat.respond = entry.connect(chat.conn, chat.channel, engine, "signal", None)
     assert "Karten kaufen" in chat.get("01-15 09:00", text_of("plane Theater am 20.2."))[-1]
     second = chat.say("01-15 09:02", typed, sent=f"01-15 {sent}")
-    assert ("Ist notiert für „Theater“" in second) is (sent == "09:01")
+    assert ("Notiert für „Theater“" in second) is (sent == "09:01")
     if sent == "09:01":  # a second answer, written before moss has noted the first one, still knows the question
-        assert "Ist notiert für „Theater“" in chat.say("01-15 09:02", "Wir sind zu acht", sent="01-15 09:01")
+        assert "Notiert für „Theater“" in chat.say("01-15 09:02", "Wir sind zu acht", sent="01-15 09:01")
 
 
 def text_of(typed: str) -> dict[str, Any]:
@@ -216,13 +216,13 @@ def wish(about: str) -> str:
 
 
 def test_three_wishes_written_while_moss_was_off(chat: Chat) -> None:
-    assert "Passt das so?" in chat.say("01-15 09:30", wish("Milch"), sent="01-15 09:00")
+    assert "“ erinnern?" in chat.say("01-15 09:30", wish("Milch"), sent="01-15 09:00")
     for sent, about in (("09:01", "Brot"), ("09:02", "Kuchen")):
         said = chat.say("01-15 09:30", wish(about), sent=f"01-15 {sent}")
         assert said == f"Zu deiner Nachricht von {sent}:\n„{wish(about)}“ {CROSSED}"
     assert "„Milch“" in chat.say("01-15 09:31", "ja")
     assert chat.rows(SAVED_ROWS) == [(M, "Milch")]
-    assert "Passt das so?" in chat.say("01-15 09:32", wish("Brot"))
+    assert "“ erinnern?" in chat.say("01-15 09:32", wish("Brot"))
     assert "„Brot“" in chat.say("01-15 09:33", "ja")
 
 

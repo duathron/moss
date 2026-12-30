@@ -374,8 +374,8 @@ def test_c20_smoke_ja_saves_through_the_real_entry(tmp_path: Path) -> None:
     r, rows = ask_and_answer(tmp_path, b"ja\n")
     out = r.stdout.decode()
     assert (r.returncode, r.stderr) == (0, b"")
-    assert "Ich erinnere dich am " in out
-    assert "Passt das so?" in out
+    assert "Soll ich dich am " in out
+    assert "“ erinnern?" in out
     assert "Gut, ich erinnere dich am " in out
     assert rows == [("den Zahnarzt",)]
 
@@ -384,7 +384,7 @@ def test_c20_null_control_nein_saves_nothing(tmp_path: Path) -> None:
     r, rows = ask_and_answer(tmp_path, b"nein\n")
     out = r.stdout.decode()
     assert (r.returncode, r.stderr) == (0, b"")
-    assert "Passt das so?" in out
+    assert "“ erinnern?" in out
     assert "Gut, dann nicht. Gespeichert ist nichts." in out
     assert "Gut, ich erinnere" not in out
     assert rows == []
@@ -513,7 +513,7 @@ def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path:
         assert line in known
     asked = says("Vergiss Filou", "nein", "Vergiss Filou", "ja", "Was weißt du?")
     assert "Danach kann wieder an Claude gehen: „Filou“." in asked and "Nichts vergessen." in asked
-    assert "Ist vergessen und gelöscht.\n" in asked and "Tiere:" not in asked
+    assert "Vergessen und gelöscht.\n" in asked and "Tiere:" not in asked
     assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
     assert says("Hilfe") == HELP_TEXT + "\n"
 
@@ -537,7 +537,7 @@ def test_the_demo_refuses_an_unknown_member_and_a_missing_store(tmp_path: Path) 
 
 PAUSED_RE = re.compile(
     r"Gut, bis (\d\d):(\d\d) Uhr ist Ruhe, auch keine Erinnerungen\. "
-    r"Früher zurück geht mit: Weiter\n"
+    r"Früher weiter geht es mit: Weiter\n"
 )
 
 

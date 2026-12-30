@@ -172,7 +172,9 @@ def test_z4_a_morning_and_a_sunday_through_the_real_entry(tmp_path: Path) -> Non
     assert "Gut, „Laternenfest“ ist eingeplant." in start(path, f"{today} 12:00", f"zeig {number}", f"ja {number}")
     assert start(path, f"{first} 06:44") == ""
     morning = start(path, f"{first} 06:45")
-    assert morning.startswith("Guten Morgen. Heute, ") and "Laterne basteln (Laternenfest), noch frei" in morning
+    assert (
+        morning.startswith("Guten Morgen. Heute, ") and "Laterne basteln (Laternenfest), macht noch niemand" in morning
+    )
     assert start(path, f"{first} 06:50") == ""  # once
 
 

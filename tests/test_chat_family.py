@@ -133,18 +133,18 @@ def test_g1_g2_g5_a_whole_round(t: Talk) -> None:
     hello = t.say("Hallo")
     assert hello == f"{cli_text.HELLO_TEXT}\n{Q['self']}"
     assert t.say("Anna Muster") == "Du heißt Anna Muster." + RIGHT
-    assert t.say("ja") == f"Ist notiert: „Anna Muster“.\n{Q['partner']}"
+    assert t.say("ja") == f"Notiert: „Anna Muster“.\n{Q['partner']}"
     assert t.say("Jonas Muster") == "Jonas Muster ist der andere Elternteil." + RIGHT
-    assert t.say("ja") == f"Ist notiert: „Jonas Muster“.\n{Q['children']}"
+    assert t.say("ja") == f"Notiert: „Jonas Muster“.\n{Q['children']}"
     assert t.say("Mia 5.1.2022 und Ben 12.8.2024") == "Mia ist euer Kind, geboren am 05.01.2022." + RIGHT
-    assert t.say("ja") == "Ist notiert: „Mia“.\nBen ist euer Kind, geboren am 12.08.2024." + RIGHT
-    assert t.say("ja") == f"Ist notiert: „Ben“.\n{Q['institutions']}"
-    assert t.say("Kita Sonnenschein").endswith("„Kita Sonnenschein“ ist eure Kita oder Schule." + RIGHT)
+    assert t.say("ja") == "Notiert: „Mia“.\nBen ist euer Kind, geboren am 12.08.2024." + RIGHT
+    assert t.say("ja") == f"Notiert: „Ben“.\n{Q['institutions']}"
+    assert t.say("Kita Sonnenschein").endswith("„Kita Sonnenschein“ ist eure Kita." + RIGHT)
     assert t.say("ja").endswith(Q["animals"])
     assert t.say("Filou") == "„Filou“ ist ein Tier von euch." + RIGHT
     assert t.say("ja").endswith(Q["address"])
     assert t.say("Lange Reihe 12, 12345 Musterstadt") == "„Lange Reihe“ gehört zu eurer Adresse." + RIGHT
-    assert t.say("ja") == "Ist notiert: „Lange Reihe“.\n„Musterstadt“ gehört zu eurer Adresse." + RIGHT
+    assert t.say("ja") == "Notiert: „Lange Reihe“.\n„Musterstadt“ gehört zu eurer Adresse." + RIGHT
     assert t.say("ja").endswith(Q["paper"])
     asked = t.say("mittwochs")
     assert asked.startswith(
@@ -152,7 +152,7 @@ def test_g1_g2_g5_a_whole_round(t: Talk) -> None:
     )
     # two shoe sizes, food, relatives, circumstances
     assert t.say("ja") == (
-        "Ist notiert: „Papiermüll“.\nDas Wichtigste weiß ich jetzt. Ich hätte noch 5 Fragen, zum Beispiel "
+        "Notiert: „Papiermüll“.\nDas Wichtigste weiß ich jetzt. Ich hätte noch 5 Fragen, zum Beispiel "
         "zu Schuhgrößen. Wenn du magst, schreib: Fragen"
     )
     assert t.stored() == [] and t.asked == 0
@@ -170,10 +170,10 @@ def test_g5_the_other_questions_come_with_fragen_only(t: Talk) -> None:
         "Mia ist euer Kind, geboren am 05.01.2022, Schuhgröße 27 (gemessen am 15.01.2027). "
         "Bisher: Mia ist euer Kind, geboren am 05.01.2022." + RIGHT
     )
-    assert t.say("ja") == f"Ist notiert: „Mia“.\n{Q['food'].format(name='„Filou“')}"
+    assert t.say("ja") == f"Notiert: „Mia“.\n{Q['food'].format(name='„Filou“')}"
     assert t.say("Katzenfutter: 40 Dosen, 2 am Tag").startswith("„Katzenfutter (Dosen)“: heute 40, 2 am Tag.")
     assert t.say("ja").endswith(Q["relatives"])
-    assert t.say("Oma Erna 13.02.1955") == "Erna, Oma, geboren am 13.02.1955." + RIGHT
+    assert t.say("Oma Erna 13.02.1955") == "Erna ist eure Oma, geboren am 13.02.1955." + RIGHT
     assert t.say("ja").endswith(Q["circumstances"])
     assert t.say("Bei uns springt selten jemand ein").startswith(
         "„Bei uns springt selten jemand ein“, daran denke ich beim Planen."
@@ -187,7 +187,7 @@ def test_g3_a_name_corrected_and_refused(t: Talk) -> None:
     t.until("animals")
     t.say("Filu")
     assert t.say("Soso") == (
-        "Kurz ja oder nein: „Filu“ ist ein Tier von euch. Passt das so? Heißt es anders, schreib: Nein, …"
+        "Sag kurz ja oder nein: „Filu“ ist ein Tier von euch. Passt das so? Heißt es anders, schreib: Nein, …"
     )
     assert t.say("Nein, Filou") == "„Filou“ ist ein Tier von euch." + RIGHT
     assert t.stored() == ["Filou"]
@@ -218,7 +218,7 @@ def test_g7_late_answers(t: Talk) -> None:
         "Das ist mehr als 10 Minuten her. Der Vorschlag bleibt offen.\n„Filou“ ist ein Tier von euch." + RIGHT
     )
     assert t.stored() == ["Filou"]
-    assert t.say("ja") == "Ist notiert: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
 
 
 @pytest.mark.parametrize(
@@ -572,7 +572,7 @@ def test_m5_the_birthday_of_an_animal_is_shown(t: Talk) -> None:
 def test_n2_a_known_animal_is_not_unknown(t: Talk) -> None:
     active(t.conn, Fact("animal", "Filou"))
     assert t.say("Filou hat am 3.4.2020 Geburtstag").startswith("„Filou“ ist ein Tier von euch, geboren am 03.04.2020.")
-    assert t.say("ja") == "Ist notiert: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
     assert t.say("Filou hat Schuhgröße 28") == (
         "Das kann ich mir dazu nicht merken. Ich weiß: „Filou“ ist ein Tier von euch, geboren am 03.04.2020."
     )
@@ -595,7 +595,7 @@ def test_two_parents_a_no_never_reaches_what_the_other_one_told(t: Talk) -> None
     t.say("Danke")
     assert t.say("nein") == "Gut, „Bello“ lasse ich weg."
     assert t.stored() == ["Struppi"]
-    assert t.say("ja", member=M2) == "Ist notiert: „Struppi“."
+    assert t.say("ja", member=M2) == "Notiert: „Struppi“."
 
 
 def test_two_parents_the_row_of_one_message_survives_a_no(t: Talk) -> None:
@@ -618,7 +618,7 @@ def test_two_parents_the_other_one_confirms_the_next_name_first(t: Talk, first: 
     t.until("animals")
     t.say(f"{first}. {second}")
     [one, two] = memory.entries(t.conn, M1, "fact", "proposed")
-    assert t.say(f"ja {two.id}", member=M2).startswith("Ist notiert")
+    assert t.say(f"ja {two.id}", member=M2).startswith("Notiert")
     left = t.say("nein")
     assert left.startswith(f"Gut, „{memory.label(one.content)}“ lasse ich weg.\n")
     assert "noch jemand" not in left and any(ask in left for ask in ASKS)
@@ -668,11 +668,11 @@ def test_two_parents_a_yes_does_not_lead_to_what_the_other_one_told(t: Talk) -> 
     t.say("Unser Hund heißt Bello")
     t.now -= 1  # in the same second
     t.say("Unser Hund heißt Struppi", member=M2)
-    assert t.say("ja") == "Ist notiert: „Bello“."
+    assert t.say("ja") == "Notiert: „Bello“."
     t.wait(700)
     t.say("Unser Hund heißt Filou")
     t.say("Mia hat Schuhgröße 28", member=M2)  # a change: only the time tells that it is another message
-    assert t.say("ja") == "Ist notiert: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
 
 
 @pytest.mark.parametrize(
@@ -727,7 +727,7 @@ def test_two_parents_who_only_says_the_same_again_has_not_written_it(t: Talk) ->
 def test_two_parents_no_other_name_for_what_the_other_one_told(t: Talk) -> None:
     t.say("Unser Hund heißt Struppi", member=M2)
     t.say("Unser Hund heißt Struppi")
-    asked = "Kurz ja oder nein: Vom anderen Elternteil: „Struppi“ ist ein Tier von euch. Passt das so?"
+    asked = "Sag kurz ja oder nein: Vom anderen Elternteil: „Struppi“ ist ein Tier von euch. Passt das so?"
     assert t.say("Nein, Bello") == asked
     assert t.stored() == ["Struppi"]
 
@@ -805,7 +805,7 @@ def test_a_second_child_with_a_longer_name(t: Talk) -> None:
     assert (
         t.say("nein") == "Gut, „Mia“ bleibt, wie es war.\nOder ist das noch jemand? Mia Sophie ist euer Kind." + RIGHT
     )
-    assert t.say("ja") == "Ist notiert: „Mia Sophie“."
+    assert t.say("ja") == "Notiert: „Mia Sophie“."
     assert sorted(t.stored("active")) == ["Mia", "Mia Sophie"]
 
 
@@ -839,12 +839,12 @@ def test_a_change_that_takes_a_name_out_says_so_and_the_ten_minutes_begin_with_t
     member = M2 if how == "number of the other parent" else M1
     if how == "asked":
         t.wait(500)
-        assert t.say("ja") == "Ist notiert: „Mia Sophie“."
+        assert t.say("ja") == "Notiert: „Mia Sophie“."
     else:
         t.wait(DAY)
         [entry] = memory.entries(t.conn, M1, "fact", "proposed")
         said = t.say(f"ja {entry.id}", member=member)
-        assert said == f"Ist notiert: „Mia Sophie“.\n{cli_text.OLD_NAME_TEXT}"
+        assert said == f"Notiert: „Mia Sophie“.\n{cli_text.OLD_NAME_TEXT}"
     t.wait(500)
     for text in ("Mia", LONG):
         t.say(text, member=member)
@@ -892,7 +892,7 @@ def test_a_change_that_is_corrected_back_takes_no_name_out(t: Talk) -> None:
         entry = memory.entry(t.conn, M1, number)
         assert entry is not None
         number = chat_family._change(t.conn, M1, entry, content, "", NOW)
-    assert t.say(f"ja {number}") == "Ist notiert: „Lena“."
+    assert t.say(f"ja {number}") == "Notiert: „Lena“."
     t.say(LONG, UNCLEAR)
 
 
@@ -966,7 +966,7 @@ def test_a_second_child_with_its_own_birthday(t: Talk) -> None:
 def test_nein_with_the_name_of_another_entry_changes_nothing(t: Talk) -> None:
     active(t.conn, Fact("animal", "Minka"))
     t.say("Unser Hund heißt Filou")
-    assert t.say("Nein, Minka").startswith("Kurz ja oder nein: „Filou“")
+    assert t.say("Nein, Minka").startswith("Sag kurz ja oder nein: „Filou“")
     assert t.stored() == ["Filou"] and t.stored("active") == ["Minka"]
 
 
@@ -1149,7 +1149,7 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
                 is_open = o is not None and o.mode == "round" and 0 <= NOW + t.now - o.asked_at <= 600
                 assert not (o and is_open and text != "Überspringen" and key == (o.topic, about, None)), story
         if any(ask in out.text for ask in ASKS) or (
-            out.text.startswith("Ist vergessen und gelöscht.") and member in last_name
+            out.text.startswith("Vergessen und gelöscht.") and member in last_name
         ):
             last_name[member], let_go[member] = t.now, False
         elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:
@@ -1190,7 +1190,7 @@ def test_f4_a_message_moss_knows_runs_and_the_question_stays(t: Talk, message: s
 def test_f4_the_yes_to_a_rhythm_does_not_go_on(t: Talk) -> None:
     t.until("animals")
     t.say("Papiermüll jeden Mittwoch")
-    assert t.say("ja") == "Ist notiert: „Papiermüll“."
+    assert t.say("ja") == "Notiert: „Papiermüll“."
     assert t.say("Filou").startswith("„Filou“ ist ein Tier von euch.")
 
 
@@ -1202,9 +1202,9 @@ def test_f4_a_command_about_a_plan_goes_to_its_owner(t: Talk) -> None:
 
 def test_f4_another_name_in_the_round_comes_back_to_the_question(t: Talk) -> None:
     t.until("animals")
-    assert t.say("Erna ist unsere Oma") == "Erna, Oma." + RIGHT
-    assert t.say("Soso").startswith("Kurz ja oder nein: Erna, Oma.")
-    assert t.say("ja") == f"Ist notiert: „Erna“.\n{Q['animals']}"
+    assert t.say("Erna ist unsere Oma") == "Erna ist eure Oma." + RIGHT
+    assert t.say("Soso").startswith("Sag kurz ja oder nein: Erna ist eure Oma.")
+    assert t.say("ja") == f"Notiert: „Erna“.\n{Q['animals']}"
 
 
 @pytest.mark.parametrize("word", ["ja"])
@@ -1266,7 +1266,7 @@ def test_f9_the_second_parent_gets_only_the_first_question_and_the_gaps(t: Talk)
     settle_base(t)
     assert t.say("Fragen", member=M2) == Q["self"]
     assert t.say("Jonas Muster", member=M2) == "Du heißt Jonas Muster." + RIGHT
-    assert t.say("ja", member=M2).startswith("Ist notiert: „Jonas Muster“.\nDas Wichtigste weiß ich jetzt.")
+    assert t.say("ja", member=M2).startswith("Notiert: „Jonas Muster“.\nDas Wichtigste weiß ich jetzt.")
     assert t.stored("active").count("Jonas Muster") == 1
     assert store.person_of(t.conn, M2) is not None
 
@@ -1350,7 +1350,7 @@ def test_f16_the_answer_to_the_return_ends_there(t: Talk) -> None:
     t.now = 15 * DAY
     t.say(FREE, UNCLEAR)
     assert t.say("Filou") == "„Filou“ ist ein Tier von euch." + RIGHT
-    assert t.say("ja") == "Ist notiert: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
     t.say(FREE, UNCLEAR)
 
 
@@ -1475,7 +1475,7 @@ def test_the_person_of_the_other_parent_is_refused(t: Talk) -> None:
 
 def test_a_new_name_of_oneself_replaces_the_old_person(t: Talk) -> None:
     t.all("Ich heiße Ana Muster", "ja", "Ich heiße Anna Muster")
-    assert t.say("ja") == "Ist notiert: „Anna Muster“."
+    assert t.say("ja") == "Notiert: „Anna Muster“."
     assert t.stored("active") == ["Anna Muster"]
     assert store.member_of(t.conn, store.person_of(t.conn, M1) or 0) == M1
 
@@ -1508,13 +1508,13 @@ def test_f33_the_name_stays_protected(t: Talk, text: str, in_round: bool) -> Non
     else:
         t.say("Filou ist unser Hund")
     first = t.say(text)
-    assert first.startswith("Kurz ja oder nein: „Filou“ ist ein Tier von euch.")
+    assert first.startswith("Sag kurz ja oder nein: „Filou“ ist ein Tier von euch.")
     second = t.say(text)
     assert "„Filou“ ist noch nicht bestätigt. Das geht auch später: ja 1" in second
     assert (Q["address"] in second) is in_round
     assert cli_text.UNDONE_TEXTS["activate"] not in first + second
     assert t.stored() == ["Filou"] and t.names() == {"Filou"} and t.asked == 0
-    assert t.say("ja 1").startswith("Ist notiert: „Filou“.")
+    assert t.say("ja 1").startswith("Notiert: „Filou“.")
 
 
 @pytest.mark.parametrize(
@@ -1534,7 +1534,7 @@ def test_f33_only_no_and_a_name_replaces_it(t: Talk, message: str, correction: s
     assert is_.name == now
     assert (was.kind, was.role, was.born_on) == (is_.kind, is_.role, is_.born_on)
     assert store.member_of(t.conn, before.id) is None
-    assert t.say("ja") == f"Ist notiert: „{now}“."
+    assert t.say("ja") == f"Notiert: „{now}“."
     assert (store.person_of(t.conn, M1) is not None) is message.startswith("Ich")
 
 
@@ -1543,7 +1543,7 @@ def test_f33_a_bare_yes_never_hits_a_proposal_that_was_let_go(t: Talk) -> None:
     t.all("Filou", "Hilfe")
     assert t.say("ja") == "„Filou“ ist ein Tier von euch." + RIGHT
     assert t.stored() == ["Filou"]
-    assert t.say("ja").startswith("Ist notiert: „Filou“.")
+    assert t.say("ja").startswith("Notiert: „Filou“.")
 
 
 @pytest.mark.parametrize(
@@ -1553,7 +1553,7 @@ def test_f33_a_bare_yes_never_hits_a_proposal_that_was_let_go(t: Talk) -> None:
 def test_f33_an_everyday_word_is_no_correction(t: Talk, told: str, said: str, stays: str, sentence: str) -> None:
     t.say(told)
     reply = t.say(said)
-    assert reply.startswith("Kurz ja oder nein: ") and reply.endswith(f"schreib danach: {sentence}")
+    assert reply.startswith("Sag kurz ja oder nein: ") and reply.endswith(f"schreib danach: {sentence}")
     assert len(t.stored()) == 1 and stays in t.stored()[0]
     # what moss says there works as it stands
     t.say("nein")
@@ -1566,7 +1566,7 @@ def test_f33_an_everyday_word_is_no_correction(t: Talk, told: str, said: str, st
 
 def test_f35_a_yes_without_a_round(t: Talk) -> None:
     t.say("Katzenfutter: 40 Dosen, 2 am Tag")
-    assert t.say("ja") == "Ist notiert: „Katzenfutter (Dosen)“."
+    assert t.say("ja") == "Notiert: „Katzenfutter (Dosen)“."
 
 
 def test_f35_a_yes_after_the_end(t: Talk) -> None:
@@ -1574,7 +1574,7 @@ def test_f35_a_yes_after_the_end(t: Talk) -> None:
     t.say("Filou")
     [filou] = memory.entries(t.conn, M1, "fact", "proposed")
     assert t.say("Schluss").endswith(cli_text.ENDED_TEXT)
-    assert t.say(f"ja {filou.id}") == "Ist notiert: „Filou“."
+    assert t.say(f"ja {filou.id}") == "Notiert: „Filou“."
 
 
 def test_f35_a_yes_to_something_else_in_a_round(t: Talk) -> None:
@@ -1582,7 +1582,7 @@ def test_f35_a_yes_to_something_else_in_a_round(t: Talk) -> None:
     festival = seen(t.conn, add(t.conn, plan()))
     t.until("address")
     assert t.say(f"ja {festival}").startswith("Gut, „Laternenfest“ ist eingeplant.\nWer kümmert sich um „")
-    assert t.say(f"ja {older}") == "Ist notiert: „Struppi“."
+    assert t.say(f"ja {older}") == "Notiert: „Struppi“."
 
 
 # ---- F36: one talk at a time -----------------------------------------------------------------------------------------
@@ -1681,7 +1681,7 @@ def test_f29_an_error_after_the_yes_does_not_hide_it(
 
     monkeypatch.setattr(chat_family, "_go_on", fails)
     with caplog.at_level(logging.DEBUG):
-        assert t.say("ja") == "Ist notiert: „Filou“."
+        assert t.say("ja") == "Notiert: „Filou“."
     assert t.stored("active") == ["Filou"]
     assert "RuntimeError" in caplog.text and "Filou" not in caplog.text
 

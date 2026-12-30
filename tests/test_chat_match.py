@@ -395,7 +395,7 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
         ("Kostüm ist fertig", ["Kostüm: done"], "ist erledigt"),
     ),
     "a reminder and other commands": (
-        ("Erinnere mich morgen um 8 Uhr an die gekauften Schuhe", [], "Passt das so?"),
+        ("Erinnere mich morgen um 8 Uhr an die gekauften Schuhe", [], "“ erinnern?"),
         ("merke dir: Schuhe sind gekauft", [], ""),
         ("Schuhe sind gekauft", ["Schuhe: done"], "ist erledigt"),
     ),
@@ -625,7 +625,7 @@ def test_a_parent_says_that_it_is_wrong(home: Any) -> None:
         h = home()
         was = h.things()
         h.say("Kostüm ist besorgt")
-        assert h.say(text).startswith("Ist zurückgenommen.") and h.things() == was, text
+        assert h.say(text).startswith("Zurückgenommen.") and h.things() == was, text
         assert h.changed_by(lambda h=h, text=text: h.say(text))[1] == []  # there is nothing left to take back
     h = home()
     assert "bleibt offen" in h.say("Kostüm ist noch nicht besorgt")
@@ -871,11 +871,13 @@ def test_nothing_private_of_the_other_can_be_heard(home: Any) -> None:
     heard = []
     for one in (plain, secret):
         receipt.begin(0)  # both are the same parents, and moss remembers its last answers by them
+        one.say("Hilfe")
         heard.append([one.say(text) for text in texts])
     assert heard[0] == heard[1]
     # Jonas has them, and giving his own away is as if there were none: the answer would show it on her side
     assert secret.changed_by(lambda: secret.say("Kette ist bestellt", JONAS))[1] == ["Kette: done"]
     said, changed = secret.changed_by(lambda: secret.say("Anna macht das Geschenk", JONAS))
+    plain.say("Hilfe", JONAS)
     assert (said, changed) == (plain.say("Anna macht das Geschenk", JONAS), [])
 
 
@@ -989,7 +991,7 @@ def test_a_reminder_goes_to_the_other_at_the_time_that_was_asked(home: Any) -> N
         assert f"{when} Uhr. Dich erinnere ich nicht mehr." in said
         assert news == sorted([new, f"{new.split(':')[0]}: done"])
         back = h.say("zurück")
-        assert back.count("Ist zurückgenommen") == 1 and "ist wieder offen" in back
+        assert back.count("Zurückgenommen") == 1 and "ist wieder offen" in back
         assert "Die Erinnerung für Jonas entfällt, falls" in back
 
 
@@ -1043,7 +1045,7 @@ def test_a_date_that_the_workshop_has_free_is_not_the_day_for_the_call(home: Cal
             continue
         assert changed == [] and "verschieben" not in said
         way = said.split("wenn du schreibst: ")[1].splitlines()[0]
-        assert way.endswith("an Werkstatt") and "Passt das so?" in h.say(way), said
+        assert way.endswith("an Werkstatt") and "“ erinnern?" in h.say(way), said
         h = home()
         h.alarm(77, ANNA, "die werkstatt anrufen wegen der reifen", ts(day(2, 2), 18))
         h.say(text)

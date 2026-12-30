@@ -49,6 +49,7 @@ _ENTRY_MARKERS: Final = {
     # what became of a stock, "<state>-<day>": 1 ordered, 2 there again, 3 used up. A new count of it begins anew
     "stock-{}": False,
     "did-{}": False,  # the last day of this rhythm that is done
+    "foreign-{}": True,  # its text came from a letter or a calendar, although a parent has changed it since
     "over-*-{}": True,  # this parent was asked what is still open after the day of the plan
 }
 WAITS: Final = "2"  # private only until Claude has judged the order
@@ -136,6 +137,13 @@ class Plan:
     about: int | None = None
     questions: tuple[str, ...] = ()
     note: str | None = None
+    was_foreign: bool = field(default=False, compare=False)  # an earlier version of it was, see `is_foreign`
+
+    @property
+    def is_foreign(self) -> bool:
+        """Does its text come from a letter or a calendar? Then it never stands without quotation marks, whoever has
+        changed a day of it since: `origin` is about the days, this is about the words."""
+        return self.was_foreign or self.origin in ("text", "outlook")
 
 
 @dataclass(frozen=True, repr=False)
@@ -760,6 +768,8 @@ def _insert_plan(
             None if plan.note is None else _text(plan.note, 500),
         ),
     )
+    if plan.is_foreign:  # a parent who changes it makes it `person`, and the words stay those of somebody else
+        set_marker(conn, f"foreign-{number}", "1")
     for step in plan.steps:
         if step.status != "open" or not _may_own(conn, step.owner, step.member_id, private, created_by):
             raise EntryError from None
@@ -1935,6 +1945,7 @@ def _content(conn: sqlite3.Connection, entry_id: int, kind: Kind) -> Content:
             about,
             _to_lines(questions),
             note,
+            was_foreign=marker(conn, f"foreign-{entry_id}") is not None,
         )
     if kind == "rhythm":
         text, first_on, every, unit, lead_days, at = conn.execute(

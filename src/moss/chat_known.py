@@ -42,7 +42,7 @@ HISTORY_TEXT: Final = (
 # Always the same, whatever the journey has changed: the other parent may ask as well, and a step can be private.
 SEEN_DAYS: Final = 366  # so far back and ahead a title counts as read by both
 ABSENCE_GOES_TEXT: Final = "Notiz und Angebote gehen mit. Verschobene Tage bleiben, wie sie sind."
-GONE_TEXT: Final = "Ist vergessen: {name}."
+GONE_TEXT: Final = "Vergessen: {name}."
 ANSWERS_TEXT: Final = "Zu {plans} habe ich {whose} Antworten aufgehoben. Ansehen: zeig {number}."
 WAITING_TEXT: Final = "Wartet auf andere: {n}."
 ANSWERS_STAY_TEXT: Final = "Antworten dazu bleiben bei {number}."

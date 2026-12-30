@@ -879,7 +879,7 @@ def test_a_day_on_which_the_bridge_goes_and_comes_back(chat: Chat, home: Path) -
         if now == "09:28":  # the bridge goes away between a message and its answer
             fails(chat, "02-07 09:28", SENTENCE, home)
         elif now == "12:30":
-            assert "Passt das so?" in chat.say("02-07 12:30", SENTENCE)
+            assert "“ erinnern?" in chat.say("02-07 12:30", SENTENCE)
             assert SAVED in chat.say("02-07 12:30", "ja", sent="02-07 12:31")
         chat.clock = at(f"02-07 {now}") + timedelta(minutes=1)
     for who, name in ((MIKA, "Mika"), (JONAS, "Jonas")):

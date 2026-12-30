@@ -273,9 +273,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
     ):
         h = home()
         said = Talk(h).say(f"antwort {h.plan(title, day(3, 21), step('Karte schreiben', day(3, 18)))}: {text}")
-        assert (said.startswith("Ist notiert für")) is is_noted and ("Ist das ein Geschenk" in said) is not is_noted, (
-            text
-        )
+        assert (said.startswith("Notiert für")) is is_noted and ("Ist das ein Geschenk" in said) is not is_noted, text
     h = home()  # asked once for each plan, but always for "ihn"
     number = h.plan("Geburtstag von Lina", day(3, 21), step("Karte schreiben", day(3, 18)))
     for text, is_noted in (
@@ -287,7 +285,7 @@ def test_a_need_and_a_present_go_where_they_belong(home: Any) -> None:  # noqa: 
         ("geschenk ist da, soll keiner wissen", False),
         ("gutschein kriegt er auch", False),
     ):
-        assert Talk(h).say(f"antwort {number}: {text}").startswith("Ist notiert für") is is_noted, text
+        assert Talk(h).say(f"antwort {number}: {text}").startswith("Notiert für") is is_noted, text
 
 
 def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
@@ -323,7 +321,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
         said = hears(h := party(*more), text)
         assert (where in said) is is_asked and chat_plans._answers(h.conn, ANNA) == {}, (text, said)
         if is_asked:
-            assert "Ist notiert für „Feier von Mika“" in Talk(h).say("ja"), text
+            assert "Notiert für „Feier von Mika“" in Talk(h).say("ja"), text
 
     def feasts(*titles: str, first: int = 20) -> Home:
         steps = (step("Ort klären", day(2, 10)),)
@@ -347,11 +345,10 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
             assert "Gut, dann nicht." in said and chat_plans._answers(h.conn, ANNA) == {}, (answer, said)
         else:
             assert (
-                said.startswith(f"Ist notiert für {noted}: „{news[:30]}")
-                and len(chat_plans._answers(h.conn, ANNA)) == 1
+                said.startswith(f"Notiert für {noted}: „{news[:30]}") and len(chat_plans._answers(h.conn, ANNA)) == 1
             ), said
     t = Talk(feasts("Kitafest"), UNCLEAR, new)  # only the very next message answers it
-    assert "Wozu" in t.say(news) and t.say("danke") and "Ist notiert" not in t.say("1")
+    assert "Wozu" in t.say(news) and t.say("danke") and "Notiert" not in t.say("1")
     four = ("Kitafest", "Grillparty", "Omas Geburtstag")
     assert "4 „Omas Geburtstag“" in hears(feasts(*four), news)
     assert "Wozu" not in hears(h := feasts(*four, "Taufe"), news) and chat_plans._answers(h.conn, ANNA) == {}
@@ -371,12 +368,12 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
     h = party()  # right after a proposal, which waits for its number
     assert ONLY_ME in Talk(h).say("nächster zahnarzt in 6 monaten")
     assert where in hears(h, "paul kommt doch nicht, sind jetzt 7 kinder")
-    assert "Ist notiert für „Feier von Mika“" in Talk(h).say("ja") and len(proposals(h)) == 1
+    assert "Notiert für „Feier von Mika“" in Talk(h).say("ja") and len(proposals(h)) == 1
     h = party()  # and the yes is never for the question before it
-    assert "Passt das so?" in Talk(h).say("Erinnere mich morgen um 15 Uhr an das Paket")
+    assert "“ erinnern?" in Talk(h).say("Erinnere mich morgen um 15 Uhr an das Paket")
     assert "nichts gespeichert" in (said := hears(h, "paul kommt doch nicht, sind jetzt 7 kinder")) and where in said
     said, changed = Talk(h).heard("ja")
-    assert "Ist notiert für „Feier von Mika“" in said and changed == []
+    assert "Notiert für „Feier von Mika“" in said and changed == []
 
     for text, title, on, due in (
         ("nächster zahnarzt in 6 monaten, merk dir das", "nächster zahnarzt", day(8, 2), day(7, 5)),
@@ -424,7 +421,7 @@ def test_a_reminder_without_a_time_takes_the_one_day_and_the_one_time_of_its_sen
         ("sag jonas morgen um 9 bescheid dass die tonne raus muss", "die tonne raus", None),
     ):  # fmt: skip
         said = Talk(home(), Reading("erinnerung", None, thing)).say(text)
-        assert thing in said and ("Passt das so?" in said) is (when is not None), said
+        assert thing in said and ("“ erinnern?" in said) is (when is not None), said
         assert when in said if when else said.startswith("Wann soll ich"), said
 
 

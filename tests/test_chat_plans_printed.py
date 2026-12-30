@@ -243,7 +243,7 @@ def check(f: Family, command: str) -> None:
     if word in ("antwort", "denk", "vorbereiten"):  # only noted, or there is no access to Claude here
         [n] = named
         title = plans[n][1].title
-        said = f"Ist notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
+        said = f"Notiert für „{title}“: „{rest}“." if word == "antwort" else chat_plans.CANNOT_THINK
         noted = [line for line in dump(f.conn) if line not in whole]
         assert reply.startswith(said) and len(noted) == (word == "antwort"), why
         assert all(line.startswith(f'INSERT INTO "plan_note" VALUES(1,{n},{f.me},NULL,') for line in noted), why
@@ -261,7 +261,7 @@ def check(f: Family, command: str) -> None:
         if word == "notiz":
             old = plans[n][1].note
             assert found.content.note == (rest if old is None else f"{old}; {rest}") and after == before, why
-            assert reply.startswith(f"Ist notiert zu „{found.content.title}“: "), why
+            assert reply.startswith(f"Notiert zu „{found.content.title}“: "), why
             assert reply.endswith(" Das lest ihr beide.") is not found.private, why
         else:
             assert f" {n}, " in reply.partition(":")[0] and after == before, why
@@ -520,7 +520,7 @@ def test_a_bare_note_goes_where_the_question_was(w: World, me: int) -> None:
             continue
         asked += 1
         here = f.saved()
-        assert f.say("notiz Mehr Eis", delay=1).startswith(f"Ist notiert zu „{title}“: „Mehr Eis“.")
+        assert f.say("notiz Mehr Eis", delay=1).startswith(f"Notiert zu „{title}“: „Mehr Eis“.")
         f.back(here)
         reply = f.say("notiz Mehr Eis", delay=3601)
         check_text(f, "", reply)

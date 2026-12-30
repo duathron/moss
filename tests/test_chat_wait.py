@@ -245,6 +245,7 @@ def test_a_present_is_no_reason_that_both_may_read(w: World) -> None:
     reason = "wartet auf das Geschenk für Jonas, bis Dienstag"
     said = say(w, f"{shared} {reason}")
     assert said.startswith("Das klingt nach einem Geschenk") and said.endswith(f"{shared} wartet bis 19.01.")
+    assert "Gespeichert ist nichts." in said
     assert "nur für mich" not in (said := say(w, f"{shared} wartet auf Post nur für mich, bis Dienstag"))
     assert "nichts gespeichert" in said and keep.waits(w.conn, M1) == {}
     said = say(w, f"{own} {reason}")

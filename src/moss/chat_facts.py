@@ -157,6 +157,13 @@ _OTHERS: Final = _set(
     erzieher erzieherin lehrer lehrerin trainer trainerin kinderfrau aupair"""
 )
 _INSTITUTION: Final = re.compile(r"kitas?|krippe|hort|gymnasium|\w*(?:krippe|kita|kindergarten|staette|schule|verein)")
+_YOUR_PLACE: Final = (  # as it calls itself, by the end of a word of its name
+    *((end, "eure Schule") for end in ("schule", "gymnasium")),
+    *(("kindergarten", "euer Kindergarten"), ("krippe", "eure Krippe"), ("hort", "euer Hort")),
+    *(("verein", "euer Verein"), ("kita", "eure Kita"), ("staette", "eure Kita")),
+)
+# of the words in `_RELATIVES`, `_OTHERS` and `_CHILDREN`: the word says it, nobody has to guess
+_YOURS_FEMALE: Final = re.compile(r".*(?:om[ai]|mutter|mama|tante|schwester|cousine|nichte|tochter|frau|(?<!cous)in)")
 _PRACTICE: Final = re.compile(r"\w*(?:arzt|aerztin|praxis)|hebamme")
 _STREET: Final = _set("strasse")
 _TOWN: Final = _set("ort stadt dorf wohnort gemeinde")
@@ -2239,7 +2246,11 @@ def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: 
     elif content.kind == "person":
         text = _describe_person(content, own)
     else:
-        text = cli_text.FACT_TEXTS[content.kind].format(name=cli_text.quote(content.name))
+        words = [_key(word) for word in content.name.split()]
+        kind = next(
+            (your for end, your in _YOUR_PLACE for word in words if word.endswith(end)), "eure Kita oder Schule"
+        )
+        text = cli_text.FACT_TEXTS[content.kind].format(name=cli_text.quote(content.name), kind=kind)
         # the parts of the name that the reader adds by itself follow from what is shown
         others = () if content.nicknames == _second_names(content.name) else content.nicknames
         if details := _details(content, others):
@@ -2275,7 +2286,8 @@ def _describe_person(person: Fact, own: bool | None) -> str:
     else:
         said = cli_text.OWN_PERSON_TEXT if own else cli_text.OTHER_PARENT_TEXT
     # a name stands without quotation marks: the reader of names lets nothing else through
-    return ", ".join([said.format(name=person.name, called=called), *_details(person, others)]) + "."
+    your = "eure" if _YOURS_FEMALE.fullmatch(_key(called)) else "euer"
+    return ", ".join([said.format(name=person.name, your=your, called=called), *_details(person, others)]) + "."
 
 
 def _details(fact: Fact, others: Sequence[str]) -> list[str]:

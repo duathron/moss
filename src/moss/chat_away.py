@@ -590,7 +590,7 @@ def _entered(conn: sqlite3.Connection, member_id: int, entered: Sequence[Absence
 
 
 def _noted(conn: sqlite3.Connection, member_id: int, done: Done, number: int, journey: Absence | None, now: int) -> str:
-    said = ["Ist notiert."]
+    said = ["Notiert."]
     if done.offered:
         him = called(conn, member_id, done.offered[0][1], "dem")
         steps = numbers((step for step, _ in done.offered[:-1]))
@@ -639,7 +639,7 @@ def _about_a_journey(conn: sqlite3.Connection, member_id: int, text: str, now: i
     kept = _journey(conn, member_id, number)
     if not is_kept or kept is None or kept.note is None:
         return ENTRY_FAILED_TEXT
-    said, other = f"Ist notiert: {quote(kept.note)}.", _other(conn, member_id)
+    said, other = f"Notiert: {quote(kept.note)}.", _other(conn, member_id)
     if other is None:
         return said
     day = _reads_on(kept.first_on, kept.last_on, now)

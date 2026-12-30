@@ -371,7 +371,7 @@ def test_06_forgetting_takes_everything_and_leaves_no_byte(t: Talk, make: Callab
     number = make(t.conn)
     assert in_file(t.w, "Quastenflosser")
     assert "vergessen?" in t.say(f"Vergiss {number}")
-    assert t.say("ja").startswith("Ist vergessen")
+    assert t.say("ja").startswith("Vergessen")
     assert not in_file(t.w, "Quastenflosser")
     counters = ('INTO "sqlite_sequence"', "UPDATE", 'INTO "asking"', 'INTO "app_meta"', "BEGIN", "COMMIT")
     left = [line for line in dump(t.conn) if not any(word in line for word in counters)]
@@ -1028,7 +1028,7 @@ def test_25_rather_not_is_no_answer_to_a_plan(t: Talk, monkeypatch: pytest.Monke
     assert t.say("Kopf leeren") == "Festhalten?"
     assert not chat_plans.in_talk(M1, NOW + t.now)
     said = t.say("lieber nicht")
-    assert "Davon ist nichts festgehalten." in said and "Ist notiert" not in said
+    assert "Davon ist nichts festgehalten." in said and "Notiert" not in said
 
 
 # ---- the rule a parent tells, the calendar, and what must not show -----------------------------------------------
@@ -1117,5 +1117,5 @@ def test_word_and_fact_are_still_forgotten_as_before(t: Talk) -> None:
     number = active(t.conn, Word("Halma"), private=True)
     active(t.conn, Fact("animal", "Filou"))
     t.say("Vergiss Filou")
-    assert t.say("ja").startswith("Ist vergessen und gelöscht.")
+    assert t.say("ja").startswith("Vergessen und gelöscht.")
     assert memory.entry(t.conn, M1, number) is None

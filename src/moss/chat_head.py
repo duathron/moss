@@ -620,4 +620,4 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
         plan = f". Planen: plane {first} am Freitag" if is_open else ""
         return f"{FOR_BOTH_TEXT.format(names=names, n=first)}{plan}"
     where = f"Nur du siehst {'das' if len(done.numbers) == 1 else 'sie'}. {SUNDAY_TEXT}"
-    return f"Ist notiert: {names}. {where} Teilen oder planen geht auch: zeig {first}"
+    return f"Notiert: {names}. {where} Teilen oder planen geht auch: zeig {first}"

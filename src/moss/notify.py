@@ -548,6 +548,7 @@ class Round:
                 last=extra.last,
                 knows=knows,
                 evening={item.number for item in singles if item.block == "followup"},
+                read_on=min(last or date.min, since),
                 beside=self._beside(member),
                 usually=self._usually(member, today),
             )

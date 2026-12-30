@@ -120,7 +120,7 @@ def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, m
     claude.answers = [lambda sent: answer(schritte=[], fragen=[], geklaert=[sent.texts.index(ASKS[1]) + 1])]
     say = Chat(t.conn)
     assert "\nb) „Wie viele kommen?“\n" in say(f"zeig {number}")
-    assert say(f"antwort {number}: b) 8 Kinder").startswith("Ist notiert für")
+    assert say(f"antwort {number}: b) 8 Kinder").startswith("Notiert für")
     say("fertig")
     assert "8 Kinder" in claude.text and "\nNoch offen:\na) „Wo?“\nAntworten: " in say(f"zeig {number}")
     assert "habe ich noch 1 Frage" in week(t)

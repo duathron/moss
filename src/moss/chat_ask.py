@@ -62,7 +62,7 @@ NO_MORE_TEXT: Final = "Mehr weiß ich dazu nicht."
 MORE_TEXT: Final = "und {n} weitere"
 NO_CALENDAR_TEXT: Final = "Einen Kalender lese ich noch nicht."
 CALENDAR_DAYS_TEXT: Final = "Den Kalender kenne ich nur von {first} bis {last}."
-NOBODY_TEXT: Final = "noch frei"
+NOBODY_TEXT: Final = briefing.NOBODY_TEXT
 UNKNOWN_DAY_TEXT: Final = "erledigt, den Tag weiß ich nicht"
 
 type Days = tuple[date, date]
@@ -446,7 +446,10 @@ class _Reader:
 
     def _open(self, step: Step, offer: keep.Offered | None) -> str:
         since = f" seit {self.day(step.due_on)}" if step.due_on < self.today else ""
-        who = chat_plans._owner(step, self.me, self.first_names) or f", {NOBODY_TEXT}"
+        who = chat_plans._owner(step, self.me, self.first_names)
+        if not who and not since and offer is None:  # that it is open goes without saying
+            return NOBODY_TEXT
+        who = who or f", {NOBODY_TEXT}"
         if offer is not None:
             to = briefing._name(self.conn, self.me, offer.to).replace("der andere", "dem anderen")
             who += f", {'dir' if offer.to == self.me else to} angeboten"
@@ -1051,7 +1054,7 @@ MORE_TODAY_TEXTS: Final = (
 MISSED_TEXT: Final = "Seit gestern noch offen:"
 NOTHING_MISSED_TEXT: Final = "Von gestern ist bei dir nichts liegen geblieben."
 NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist bei euch beiden nichts liegen geblieben."
-FREE_TEXT: Final = "Das ist noch frei:"
+FREE_TEXT: Final = "Das macht noch niemand:"
 NOTHING_FREE_TEXT: Final = "Gerade ist bei mir nichts frei."
 TAKE_TEXT: Final = "Übernehmen: ich {number}"
 NO_COUNT_TEXT: Final = "Wer was gemacht hat, zähle ich nicht."

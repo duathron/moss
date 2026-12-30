@@ -68,7 +68,7 @@ NOTHING_TEXT: Final = f"Bei mir steht noch keine Schließzeit. Schreib zum Beisp
 SAME_TEXT: Final = "Das steht schon so bei mir."
 ASK_TEXT: Final = "Soll ich das so festhalten?"
 ALL_CLEAR_TEXT: Final = "Für alle Tage steht jemand da."
-KEPT_TEXT: Final = "Ist notiert."
+KEPT_TEXT: Final = "Notiert."
 DATES_TEXT: Final = "In deinen und den gemeinsamen Kalendern steht dann:"
 NUMBERS_TEXT: Final = "Alle Nummern: Was weißt du über Betreuung?"
 

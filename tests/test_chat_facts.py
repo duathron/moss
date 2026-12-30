@@ -439,11 +439,11 @@ def test_what_the_questions_say() -> None:
     assert shown(food) == f"„Katzenfutter (Dosen)“: heute 40, 2 am Tag. {rest}"
     assert shown(food, TODAY + timedelta(3)) == f"„Katzenfutter (Dosen)“: am 15.01.2027 noch 40, 2 am Tag. {rest}"
     assert shown("Futter: 2,5 kg, 0,15 kg am Tag").startswith("„Futter (kg)“: heute 2,5, 0,15 am Tag.")
-    assert shown("Erna ist unsere Oma, geboren am 13.2.1955") == "Erna, Oma, geboren am 13.02.1955."
+    assert shown("Erna ist unsere Oma, geboren am 13.2.1955") == "Erna ist eure Oma, geboren am 13.02.1955."
     assert shown("Mia ist unser Kind") == "Mia ist euer Kind."
-    assert shown("Unsere Kita heißt Sonnenschein") == "„Kita Sonnenschein“ ist eure Kita oder Schule."
-    assert shown("Unser Kindergarten heißt Sonnenschein") == "„Kindergarten Sonnenschein“ ist eure Kita oder Schule."
-    assert shown("Unsere Schule heißt Goethe Grundschule") == "„Goethe Grundschule“ ist eure Kita oder Schule."
+    assert shown("Unsere Kita heißt Sonnenschein") == "„Kita Sonnenschein“ ist eure Kita."
+    assert shown("Unser Kindergarten heißt Sonnenschein") == "„Kindergarten Sonnenschein“ ist euer Kindergarten."
+    assert shown("Unsere Schule heißt Goethe Grundschule") == "„Goethe Grundschule“ ist eure Schule."
     assert shown("Unser Kinderarzt heißt Dr. Fuchs") == "Eure Praxis heißt „Dr. Fuchs“."
     assert shown("Wir wohnen in Musterstadt") == "„Musterstadt“ gehört zu eurer Adresse."
     assert shown("Merke dir: Bei uns springt selten jemand ein") == (
@@ -1317,7 +1317,7 @@ def test_the_longest_name_is_stored_with_all_its_pairs(w: World) -> None:
 def test_the_parent_reads_only_the_name_as_typed() -> None:
     (kita,) = got(answer_to("institutions", "Kita Haus für Kinder in Neustadt", TODAY))
     assert isinstance(kita, Fact) and kita.nicknames
-    assert describe(kita, health=False, today=TODAY) == "„Kita Haus für Kinder in Neustadt“ ist eure Kita oder Schule."
+    assert describe(kita, health=False, today=TODAY) == "„Kita Haus für Kinder in Neustadt“ ist eure Kita."
 
 
 # ---- a question shows everything that its yes stores ----------------------------------------------------------------
@@ -1383,7 +1383,7 @@ def test_m5_only_the_parts_of_the_name_are_not_shown() -> None:
     """They follow from the name. Every other second name stands in the question."""
     (kita,) = got(answer_to("institutions", "Kita Sonnenschein", TODAY))
     assert isinstance(kita, Fact) and kita.nicknames == ("Sonnenschein",)
-    plain = "„Kita Sonnenschein“ ist eure Kita oder Schule."
+    plain = "„Kita Sonnenschein“ ist eure Kita."
     assert describe(kita, health=False, today=TODAY) == plain
     more = replace(kita, nicknames=("Sonnenschein", "Sonne"))
     assert describe(more, health=False, today=TODAY) == f"{plain[:-1]}, auch „Sonnenschein“ und „Sonne“."

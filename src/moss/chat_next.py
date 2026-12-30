@@ -127,7 +127,7 @@ def _note(conn: sqlite3.Connection, member_id: int, form: chat_forms.Form, now: 
         filter(
             None,
             (
-                f"Ist notiert, nur für dich: {number} {quote(thought.text)}.",
+                f"Notiert, nur für dich: {number} {quote(thought.text)}.",
                 f"{says.removesuffix('.')}.",
                 unread,
                 f"Teilen: gemeinsam {number}. Weg damit: Vergiss {number}.",

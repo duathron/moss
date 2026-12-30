@@ -195,7 +195,7 @@ def test_the_first_real_talk_works_word_for_word(kind: str, request: pytest.Fixt
     second = talk(SECOND, after=9)
     [two] = talk.open()  # the same feast, no second proposal
     assert two != one and talk.asked == [FIRST]
-    assert second.startswith("Ist notiert für „Geburtstag“: ") and "Einladungen erstellen" in second
+    assert second.startswith("Notiert für „Geburtstag“: ") and "Einladungen erstellen" in second
     assert " weitere Antworten" in second and not any(word in second for word in SECRET_WORDS)
     assert "fällt dieses Jahr aus" in talk("alles", after=9)
     assert QUESTIONS[7] not in second  # answered with "H", so not asked again
@@ -346,7 +346,7 @@ def test_an_answer_is_read_as_it_is_typed(talk: Talk, text: str, noted: list[str
     number = started(talk)
     talk.engine = None  # type: ignore[assignment]  # nothing is thought through, so the notes can be read
     said = talk(text, after=5)
-    assert talk.noted() == noted and said.startswith("Ist notiert für „Geburtstag“")
+    assert talk.noted() == noted and said.startswith("Notiert für „Geburtstag“")
     assert talk.open() == [number] and talk.asked == [FIRST]
 
 
@@ -371,7 +371,7 @@ def test_numbers_of_steps_stand_there_as_their_texts(talk: Talk) -> None:
 )
 def test_something_else_stays_something_else(talk: Talk, text: str, after: int) -> None:
     started(talk)
-    assert "Ist notiert für" not in talk(text, after=after)
+    assert "Notiert für" not in talk(text, after=after)
     assert talk.noted() == []
 
 
@@ -614,7 +614,7 @@ def test_a_yes_makes_it_an_answer_and_numbers_can_mean_letters(talk: Talk) -> No
     started(talk)
     talk("bis 17 uhr\noma und opa helfen", after=15)
     talk.claude.answers = [party(), party()]
-    assert "Ist notiert für „Geburtstag“" in talk("ja", after=16) and "helfen" in talk.claude.text
+    assert "Notiert für „Geburtstag“" in talk("ja", after=16) and "helfen" in talk.claude.text
     assert "Meinst du mit 1 bis 2 die Fragen a) bis b)?" in talk("1. garten\n2. am 20.", after=17)
     talk("ja", after=18)
     assert f"{QUESTIONS[1]}\nAntwort der Eltern:\nam 20." in talk.claude.text
@@ -678,7 +678,7 @@ def test_a_late_answer_is_asked_for_exactly_once_more(talk: Talk, answers: list[
     talk.claude.answers = list(answers)
     said = talk("a. Im Garten\nc. acht", after=1)
     assert len(talk.claude.sent) == calls and talk.at_once.count(chat_plans.ONCE_MORE) == calls - 2
-    is_planned = "Ist notiert für" in said and "mit: fertig" not in said
+    is_planned = "Notiert für" in said and "mit: fertig" not in said
     assert is_planned is (answers[-1] not in ("timeout", "net"))
     assert talk.noted() == ([] if is_planned else ["Im Garten", "acht"]) and (is_planned or "mit: fertig" in said)
 

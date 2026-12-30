@@ -73,7 +73,7 @@ def test_f27_the_word_belongs_to_the_parent_who_wrote_it(t: Talk) -> None:
 def test_f27_a_word_that_was_collected_from_a_text_is_asked_once(t: Talk) -> None:
     number = add(t.conn, Word("struppi"), by=M1, private=True)
     assert t.say(PLAY, UNCLEAR).endswith(ASKED.format("struppi"))
-    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_TEXT
+    assert t.say(PLAY, UNCLEAR) == cli_text.UNKNOWN_AGAIN_TEXT
     assert [n for n, *_ in words(t)] == [number]
 
 
@@ -81,7 +81,7 @@ def test_f27_a_shared_word_is_asked_once_for_each_parent(t: Talk) -> None:
     number = add(t.conn, Word("Struppi"), by=None)
     for member in (M1, M2):
         assert t.say(PLAY, UNCLEAR, member=member).endswith(ASKED.format("Struppi"))
-        assert t.say(PLAY, UNCLEAR, member=member) == cli_text.UNKNOWN_TEXT
+        assert t.say(PLAY, UNCLEAR, member=member) == cli_text.UNKNOWN_AGAIN_TEXT
     assert [n for n, *_ in words(t)] == [number]
 
 
@@ -144,7 +144,7 @@ def test_f27_no_question_about_a_letter_or_a_word_moss_knows(t: Talk, word: str)
 def test_f27_not_while_an_offer_or_a_question_waits(t: Talk) -> None:
     text = "Kannst du mich morgen um 15 Uhr an das Paket erinnern? Struppi holt es."
     offered = t.say(text, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"))
-    assert offered.startswith("Ich erinnere dich am ") and offered.endswith("Passt das so?")
+    assert offered.startswith("Soll ich dich am ") and offered.endswith("“ erinnern?")
     assert t.w.pending() and words(t) == []
     t.say("nein")
     asked = t.say("Erinnere mich bald an Struppi", UNCLEAR)
@@ -207,7 +207,7 @@ def test_f27_a_late_yes_decides_nothing_and_moss_says_how(t: Talk) -> None:
 
 def test_f27_the_ten_minutes_do_not_begin_with_the_word_but_with_who_is_it(t: Talk) -> None:
     t.say(PLAY, UNCLEAR)
-    assert t.say("Und am Sonntag?", UNCLEAR) == cli_text.UNKNOWN_TEXT  # it may go to Claude
+    assert t.say("Und am Sonntag?", UNCLEAR) == cli_text.UNKNOWN_AGAIN_TEXT  # it may go to Claude
     [(number, *_)] = words(t)
     t.say(f"nein {number}")
     assert "ganzen Satz" in t.say("Der von Wolke")  # moss has asked who it is: that can be a name
@@ -416,7 +416,7 @@ COMMANDS = {
     "ich 37": "Unter 37 finde ich keinen offenen Schritt.",
     "37 wartet": "Unter 37 finde ich keinen offenen Schritt.",
     "vorbereiten 14: Einladung": "Unter 14 finde ich keinen offenen Plan.",
-    "Erinnere mich morgen um 15 Uhr an das Paket": "Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“",
+    "Erinnere mich morgen um 15 Uhr an das Paket": "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „das Paket“ ",
     "erledigt": cli_text.NOTHING_OPEN_TEXT,
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
@@ -426,7 +426,7 @@ COMMANDS = {
     "Fragen": Q["self"],
     "Protokoll an": "Dein Protokoll ist an.",
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
-    "Beim nächsten Schwimmen: Badekappe einpacken": "Ist notiert, nur für dich: ",
+    "Beim nächsten Schwimmen: Badekappe einpacken": "Notiert, nur für dich: ",
     "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
@@ -492,7 +492,7 @@ def test_g1_another_first_message_gets_its_answer_and_no_question(new: Talk) -> 
     reply = new.say(PLAY, UNCLEAR)
     assert reply == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
     assert words(new) == []
-    assert new.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_TEXT}\n{ASKED.format('Struppi')}"
+    assert new.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_AGAIN_TEXT}\n{ASKED.format('Struppi')}"
 
 
 def test_g1_the_example_of_the_first_message_is_a_command() -> None:

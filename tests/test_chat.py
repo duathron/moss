@@ -28,11 +28,11 @@ import moss.scheduler
 from moss import chat, cli_text
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.cli_text import HELP_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Ich erinnere dich am {WHEN}: „{TEXT}“\nPasst das so?"
+ASK = f"Soll ich dich am {WHEN} an „{TEXT}“ erinnern?"
 DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
 NO_TIME = "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 NO_TEXT = "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
@@ -53,7 +53,7 @@ def say(w: World, text: str, delay: int = 0, member: int = M1) -> str:
 
 
 def test_texts_are_exact() -> None:
-    assert cli_text.ASK_TEXT == "Ich erinnere dich am {when}: „{text}“\nPasst das so?"
+    assert cli_text.ASK_TEXT == "Soll ich dich am {when} an „{text}“ erinnern?"
     assert cli_text.SAVED_TEXT == "Gut, ich erinnere dich am {when}: „{text}“."
     assert cli_text.DISCARDED_TEXT == "Gut, dann nicht. Gespeichert ist nichts."
     assert cli_text.EXPIRED_TEXT == (
@@ -71,7 +71,7 @@ def test_texts_are_exact() -> None:
         "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
     )
     assert cli_text.PAUSED_TEXT == (
-        "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher zurück geht mit: Weiter"
+        "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
     )
     assert cli_text.PAUSE_NOTE == "Du hast Pause bis {until} Uhr, die Erinnerung kommt erst dann."
     assert cli_text.RESUMED_TEXT == "Da bin ich wieder. Was gewartet hat, kommt gleich."
@@ -90,9 +90,7 @@ def test_c1_proposal_shows_weekday_date_time_and_text(w: World) -> None:
 
 @pytest.mark.parametrize("text", ["a“ um 09:00 Uhr: „b"])
 def test_c1b_text_is_shown_verbatim_inside_the_quotes(w: World, text: str) -> None:
-    assert (
-        say(w, "Erinnere mich morgen um 15 Uhr an " + text) == f"Ich erinnere dich am {WHEN}: „{text}“\nPasst das so?"
-    )
+    assert say(w, "Erinnere mich morgen um 15 Uhr an " + text) == f"Soll ich dich am {WHEN} an „{text}“ erinnern?"
     assert w.pending() == [(M1, text, DUE, NOW)]
 
 
@@ -161,14 +159,14 @@ def test_c7_another_word_drops_the_offer(w: World) -> None:
     assert say(w, "jein", delay=1) == DROPPED + UNKNOWN_TEXT
     assert w.pending() == []
     assert w.reminders() == []
-    assert say(w, "ja", delay=2) == UNKNOWN_TEXT
+    assert say(w, "ja", delay=2) == UNKNOWN_AGAIN_TEXT
     assert w.reminders() == []
 
 
 def test_c7b_a_new_sentence_replaces_the_offer(w: World) -> None:
     say(w, SENTENCE)
     new = "Erinnere mich heute um 18 Uhr an X"
-    assert say(w, new, delay=1) == DROPPED + "Ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr: „X“\nPasst das so?"
+    assert say(w, new, delay=1) == DROPPED + "Soll ich dich am Fr, 15.01.2027 um 18:00 Uhr an „X“ erinnern?"
     assert say(w, "ja", delay=2) == "Gut, ich erinnere dich am Fr, 15.01.2027 um 18:00 Uhr: „X“."
     assert len(w.reminders()) == 1
     assert w.reminders()[0][1] == "X"

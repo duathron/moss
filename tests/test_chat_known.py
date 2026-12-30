@@ -21,7 +21,7 @@ from moss.memory import Fact, Plan, Word
 NOTHING = "Dazu weiß ich nichts."
 YES_NO = "\nJa oder nein?"
 WORDS = " Welche Wörter für euch normal sind, vergesse ich dann auch und frage bei Bedarf neu."
-FORGOTTEN = "Ist vergessen und gelöscht."
+FORGOTTEN = "Vergessen und gelöscht."
 
 
 @pytest.fixture
@@ -221,7 +221,7 @@ def test_an_open_change_is_shown_with_its_numbers(t: Talk) -> None:
     assert f"{change.id} Änderung an „Mia“ (ja {change.id} oder nein {change.id})" in t.say("Was weißt du?")
     last = t.say("Was weißt du über Mia?").splitlines()[-1]
     assert "Schuhgröße 28" in last and last.endswith(f"Noch nicht bestätigt: ja {change.id} oder nein {change.id}")
-    assert t.say(f"ja {change.id}") == "Ist notiert: „Mia“."
+    assert t.say(f"ja {change.id}") == "Notiert: „Mia“."
 
 
 def test_at_most_fifteen_lines(t: Talk) -> None:

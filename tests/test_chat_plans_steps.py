@@ -21,7 +21,7 @@ from moss import auth, chat, chat_plans, checkups, memory, parse, thinking
 from moss.brain import Reading
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import LAPSED_TEXT, UNDONE_TEXTS, UNKNOWN_TEXT
+from moss.cli_text import LAPSED_TEXT, UNDONE_TEXTS, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.memory import Plan, Step
 from moss.store import Asking, link_person, set_asking
 
@@ -233,7 +233,7 @@ def test_t8_a_command_instead_of_a_yes_does_not_say_that_nothing_changed(w: Worl
     a, b = ids(w, active(w.conn, party()))
     say(w, f"streiche {a}")
     assert say(w, f"verschiebe {b} auf 12.3.", delay=1) == (
-        "Die Frage von eben hat sich erledigt.\nGut, verschoben auf Fr 12.03.: „Kuchen backen“ („Geburtstag Mika“)."
+        "Die Frage von eben gilt nicht mehr.\nGut, verschoben auf Fr 12.03.: „Kuchen backen“ („Geburtstag Mika“)."
     )
 
 
@@ -499,8 +499,8 @@ def test_t11_after_a_change_no_day_of_a_letter_is_called_named(w: World) -> None
     number = add(w.conn, party(*fixed, origin="text"))
     assert "laut Text bis" in say(w, f"zeig {number}")
     reply = say(w, f"verschiebe {ids(w, number)[0]} auf 12.3.")
-    assert "Kostüm abgeben, bis Fr 12.03." in reply and "Krapfen bestellen, bis Mo 01.02." in reply
-    assert "Schminke, etwa bis" in reply and "fest" not in reply and "laut Text" not in reply
+    assert "„Kostüm abgeben“, bis Fr 12.03." in reply and "„Krapfen bestellen“, bis Mo 01.02." in reply
+    assert "„Schminke“, etwa bis" in reply and "fest" not in reply and "laut Text" not in reply
 
 
 OWNERS: dict[str, tuple[str, int | None]] = {
@@ -553,8 +553,8 @@ def test_t12_a_name_with_the_number_of_a_step_nobody_may_change_is_no_command(w:
     secret = active(w.conn, party(), by=M2, private=True)
     done = active(w.conn, party(step(), step()))
     w.conn.execute("UPDATE step SET status = 'done' WHERE id = ?", (ids(w, done)[0],))
-    for number in (ids(w, secret, M2)[0], ids(w, done)[0]):
-        assert say(w, f"Oma {number}") == UNKNOWN_TEXT
+    for number, said in ((ids(w, secret, M2)[0], UNKNOWN_TEXT), (ids(w, done)[0], UNKNOWN_AGAIN_TEXT)):
+        assert say(w, f"Oma {number}") == said
 
 
 @pytest.mark.parametrize(("ago", "mode", "ours"), [(5, "round", False), (601, "round", True), (5, "stopped", True)])
@@ -662,6 +662,7 @@ def test_t13_a_private_step_of_the_other_parent_is_like_no_step(w: World, comman
     before = dump(w.conn)
     unknown = say(w, command.format(999)).replace("999", "N")
     for number in (secret, a):  # `zeig` and `notiz` ask for a plan, the others for a step
+        say(w, "Hilfe")  # so that it is again the first one moss does not understand
         assert re.sub(rf"\b{number}\b", "N", say(w, command.format(number))) == unknown
     assert dump(w.conn) == before
 
@@ -835,7 +836,7 @@ def test_t14_the_number_may_be_missing_for_an_hour(w: World, minutes: int, store
     number = finish(w)
     reply = say(w, "notiz Ort schon im\nDezember buchen", delay=minutes * 60)
     if stored:
-        assert reply == "Ist notiert zu „Geburtstag Mika“: „Ort schon im Dezember buchen“. Das lest ihr beide."
+        assert reply == "Notiert zu „Geburtstag Mika“: „Ort schon im Dezember buchen“. Das lest ihr beide."
         assert note(w, number) == "Ort schon im Dezember buchen"
         return
     assert reply == f"Zu „Geburtstag Mika“? Dann schreib: notiz {number}: Ort schon im Dezember buchen"
@@ -906,7 +907,7 @@ def test_t14_a_second_note_is_added_and_nothing_is_lost(w: World) -> None:
     number = finish(w)
     say(w, "notiz Mehr Saft", delay=1)
     assert say(w, f"notiz {number}: Weniger „Saft“", delay=2) == (
-        f"Ist notiert zu „Geburtstag Mika“: „{note(w, number)}“. Das lest ihr beide."
+        f"Notiert zu „Geburtstag Mika“: „{note(w, number)}“. Das lest ihr beide."
     )
     assert (note(w, number) or "").startswith("Mehr Saft; Weniger ") and "„" not in (note(w, number) or "")
 
@@ -925,7 +926,7 @@ def test_t14_two_notes_that_are_too_long_together_are_said(w: World) -> None:
 
 def test_t14_a_note_on_a_private_plan_is_read_by_nobody_else(w: World) -> None:
     finish(w, private=True)
-    assert say(w, "notiz Mehr Saft", delay=1) == "Ist notiert zu „Geburtstag Mika“: „Mehr Saft“."
+    assert say(w, "notiz Mehr Saft", delay=1) == "Notiert zu „Geburtstag Mika“: „Mehr Saft“."
 
 
 @pytest.mark.parametrize(("text", "health"), [("Impfung vorher machen", True), ("Mehr Saft", False)])
@@ -1350,6 +1351,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.is_birthday",
         "thinking.is_about_a_present",
         "thinking._fold",  # only the spelling of a text
+        "thinking.step_text",
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()

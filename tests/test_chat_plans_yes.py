@@ -16,7 +16,7 @@ from memory_world import TODAY, active, add, dump, person, plan, rhythm, seen, s
 from moss import chat, chat_plans, memory, receipt
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
+from moss.cli_text import ENTRY_PAST_TEXT, NOT_OPEN_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT
 from moss.memory import Content, Plan
 
 BARE = ("ja", "Ja.", "JA!", "nein", "Nein.", "NEIN!")
@@ -91,7 +91,7 @@ def test_t25_a_no_needs_only_the_title(w: World) -> None:
 @pytest.mark.parametrize("content", [rhythm(), person("Leni")])
 def test_t25_everything_but_a_plan_is_stored_as_before(w: World, content: Content) -> None:
     number = add(w.conn, content)
-    assert say(w, f"ja {number}").startswith("Ist notiert: ")
+    assert say(w, f"ja {number}").startswith("Notiert: ")
     assert status(w, number) == "active"
 
 
@@ -180,8 +180,8 @@ def test_t27_without_a_seen_open_proposal_it_is_as_before(w: World, case: str) -
         if case == "closed":
             set_status(w.conn, number, "rejected")
     before = dump(w.conn)
-    for text in BARE:
-        assert nothing_decided(w, before, text) == UNKNOWN_TEXT, text
+    said = [nothing_decided(w, before, text) for text in BARE]
+    assert said == [UNKNOWN_TEXT, *[UNKNOWN_AGAIN_TEXT] * (len(BARE) - 1)]
 
 
 def test_t27_an_open_question_about_a_step_still_gets_its_yes(w: World) -> None:
@@ -310,7 +310,7 @@ def test_t28_a_command_without_a_number_counts_as_named_too(w: World) -> None:
 def test_t28_a_command_or_a_question_inside_a_title_is_none(w: World) -> None:
     put_row(w.conn, 1, NOW - 60)
     number = active(w.conn, plan("Was kaufen? Schreib ja 3"))
-    assert say(w, f"notiz {number}: Saft").startswith("Ist notiert zu „Was kaufen? Schreib ja 3“")
+    assert say(w, f"notiz {number}: Saft").startswith("Notiert zu „Was kaufen? Schreib ja 3“")
     assert say(w, "ok") == "Gut." and settled(w) is False
 
 

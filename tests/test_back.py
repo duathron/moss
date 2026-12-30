@@ -91,7 +91,7 @@ WAYS: dict[str, tuple[Callable[[Talk, list[int]], None], str]] = {
     ),
     "for the other": (
         through(lambda c, s, now: keep.remind_other(c, M1, "Schuhe", SOON, now)),
-        "Ist zurückgenommen, falls sie noch nicht draußen war.",
+        "Zurückgenommen, falls sie noch nicht draußen war.",
     ),
     "stock": (through(lambda c, s, now: keep.set_stock(c, M1, entry(c, "stock"), 1, now)), "gilt wieder"),
     "rhythm": (
@@ -193,9 +193,10 @@ def test_what_the_other_one_changed_since_stays(t: Talk) -> None:
 
 def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t: Talk) -> None:
     first, *_ = a_plan(t)
-    for between in ("Hilfe", SENTENCE):  # then it is about that
+    for between, script in (("Hilfe", (*UNREAD, NO_MATCH)), (SENTENCE, ())):  # then it is about that
         t.all(f"erledigt {first}", between)
-        t.say("stimmt nicht", *UNREAD, NO_MATCH)
+        said = t.say("stimmt nicht", *script)
+        assert (said == cli_text.DISCARDED_TEXT) is (between == SENTENCE)
         assert steps_of(t.conn, 1)[0].status == "done"
         t.say("zurück")
     t.say(f"erledigt {first}")
@@ -204,7 +205,7 @@ def test_wrong_is_the_way_back_for_ten_minutes_and_only_right_after_the_change(t
     assert steps_of(t.conn, 1)[0].status == "done"
     for wrong in ("stimmt nicht", "doch nicht"):
         t.all("zurück", f"erledigt {first}")
-        assert t.say(wrong).startswith("Ist zurückgenommen.")
+        assert t.say(wrong).startswith("Zurückgenommen.")
         assert steps_of(t.conn, 1)[0].status == "open"
 
 
@@ -225,7 +226,7 @@ def test_what_its_writer_had_not_read_is_not_taken_back_and_does_not_count(t: Ta
     assert steps_of(t.conn, 1)[0].status == "done"
     receipt.note_text(M1, receipt.LastText("daily", NOW + t.now))  # out after "stimmt nicht" was written
     receipt._texts[M1] = [one for one in receipt._texts[M1] if one.kind != "info"]
-    assert crossed(t, "stimmt nicht", t.now).startswith("Ist zurückgenommen.")
+    assert crossed(t, "stimmt nicht", t.now).startswith("Zurückgenommen.")
 
 
 def test_zurueck_names_the_way_out_where_it_cannot_help(t: Talk) -> None:
@@ -505,7 +506,7 @@ def test_who_passes_over_the_offer_to_keep_a_thought_reads_nothing_about_it(
 
     monkeypatch.setattr(chat.chat_over, "offer", offer)
     t.say("Gartenzwerg", *UNREAD)
-    assert t.say(SENTENCE).startswith("Ich erinnere dich am")
+    assert t.say(SENTENCE).startswith("Soll ich dich am")
     t.say("Kopf leeren: Quastenflosser")  # this list the parent wanted to have kept
     assert t.say(SENTENCE).startswith(cli_text.UNDONE_TEXTS["thoughts"])
 
@@ -516,7 +517,7 @@ def test_ok_forgets_nothing(t: Talk) -> None:
     assert confirm.ask(t.conn, M1, "forget", NOW + t.now, entry_id=first)
     assert t.say("ok") == cli_text.UNSURE_FORGET_TEXT
     assert memory.entry(t.conn, M1, first) is not None
-    assert t.say("ja").startswith("Ist vergessen und gelöscht.")
+    assert t.say("ja").startswith("Vergessen und gelöscht.")
 
 
 def test_done_is_no_answer_to_an_offer_and_lets_it_stand(t: Talk) -> None:
@@ -531,7 +532,9 @@ def test_done_is_no_answer_to_an_offer_and_lets_it_stand(t: Talk) -> None:
 
 def test_a_time_alone_answers_when_and_only_right_after_it(t: Talk) -> None:
     t.say("Erinnere mich an den Zahnarzt")
-    assert t.say("morgen um 15 Uhr").startswith("Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „den Zahnarzt“")
+    assert t.say("morgen um 15 Uhr").startswith(
+        "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „den Zahnarzt“ erinnern?"
+    )
     t.say("nein")
     assert t.say("morgen um 15 Uhr", *UNREAD) == cli_text.UNKNOWN_TEXT
 

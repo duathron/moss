@@ -182,7 +182,7 @@ def _said(conn: sqlite3.Connection, member_id: int, one: keep.Chosen, today: dat
             "wait": f"{name} wartet, am {day} frage ich nach",
             "take": f"{name} machst jetzt du",
             "give": f"{name} übernimmt {other}",
-            "forget": f"Ist vergessen: {name}",
+            "forget": f"Vergessen: {name}",
             "stock": f"{name} {stock}",
             "did": f"Danke, {name} ist erledigt, {day}",
         }[option.action]

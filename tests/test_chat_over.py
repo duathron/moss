@@ -28,7 +28,7 @@ from moss.cli_text import CLAUDE_NOTICE
 from moss.memory import Gathered
 
 UNCLEAR = Reading("unklar", None, None)
-KEPT, LAPSED, PARTY = "Ist notiert", "„das Bastelgeld“", "„Fasching in der Kita“ war"
+KEPT, LAPSED, PARTY = "Notiert", "„das Bastelgeld“", "„Fasching in der Kita“ war"
 
 
 @pytest.fixture

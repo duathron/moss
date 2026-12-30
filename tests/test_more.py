@@ -103,7 +103,7 @@ def test_13_a_claim_that_fails_leaves_no_question(t: Talk, monkeypatch: pytest.M
     assert not confirm.gathers(t.conn, M1)
 
 
-@pytest.mark.parametrize("answer", ["Ist notiert.", None])
+@pytest.mark.parametrize("answer", ["Notiert.", None])
 def test_13_the_yes_is_answered_by_its_file_and_an_error_hides_nothing(
     t: Talk, monkeypatch: pytest.MonkeyPatch, answer: str | None
 ) -> None:

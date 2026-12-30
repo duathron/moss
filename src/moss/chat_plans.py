@@ -235,7 +235,7 @@ def plan_text(conn: sqlite3.Connection, member_id: int, number: int, now: int) -
 def _guesses(conn: sqlite3.Connection, member_id: int, number: int) -> dict[str, str]:
     """What moss has told that it assumes, behind the question it stands for."""
     return {
-        question: f", ich plane mit: {quote(one.assumption)}"
+        question: f", ich plane erst mal so: {quote(one.assumption)}"
         for (entry, question), one in keep.plan_questions(conn, member_id).items()
         if entry == number and one.told_on is not None and one.assumption is not None
     }
@@ -269,7 +269,7 @@ _FAR_AWAY: Final = 7 * 13
 def _until(day: date, today: date) -> str:
     days = (day - today).days
     if days < 2:
-        return "Das ist ja schon morgen." if days == 1 else "Das ist ja schon heute."
+        return "Das ist schon morgen." if days == 1 else "Das ist schon heute."
     if days < 14:
         return f"Bis dahin sind es {_count(days)} Tage."
     if days >= _FAR_AWAY:
@@ -285,22 +285,30 @@ def _around(day: date) -> str:
 _LIKE_MOSS: Final = re.compile(r"\b(?:schreibt?|antworte[nt]?|ja|nein|passt|moss|claude)\b")
 
 
+# The commands that `_NAMES_A_COMMAND` leaves out, and those of one word.
+_ALSO_A_COMMAND: Final = re.compile(
+    r"\bvergiss\b|\bnimm \d|\A\W*(?:pause|weiter|zurueck|hilfe|fertig|erledigt|plane das)\W*\Z"
+)
+
+
 def sounds_like_moss(text: str) -> bool:
     """Would it be taken for a question or a command of moss if it stood there without quotation marks?"""
-    names = _NAMES_A_COMMAND.search(text.casefold().replace("…", ""))  # the end of a cut one is no command
-    return names is not None or _LIKE_MOSS.search(thinking._fold(text)) is not None
+    if _NAMES_A_COMMAND.search(text.casefold().replace("…", "")) is not None:  # the end of a cut one is no command
+        return True
+    return any(one.search(thinking._fold(text)) is not None for one in (_LIKE_MOSS, _ALSO_A_COMMAND))
 
 
 def _spoken(text: str, plan: Plan) -> str:
-    """A stored text without quotation marks, so that it reads like a talk. Not one out of a letter, and none that
+    """A stored text without quotation marks, so that it reads like a talk. Not one from outside, and none that
     sounds as if moss told somebody what to write: these must never speak as moss."""
-    is_strange = plan.origin == "text" or _LIKE_MOSS.search(thinking._fold(text)) is not None
-    return quote(text) if is_strange else text
+    return quote(text) if plan.is_foreign or _LIKE_MOSS.search(thinking._fold(text)) is not None else text
 
 
 def in_a_list(text: str, plan: Plan) -> str:
-    """The same for a step behind its number. One that asks something keeps the marks: moss must not seem to ask it."""
-    return quote(text) if plan.origin == "text" or sounds_like_moss(text) else text
+    """The same for a step or a title in a list. One that asks something keeps the marks: moss must not seem to ask it.
+    Then every step of this plan has them, so that a list looks the same from its first line to its last."""
+    needs_marks = plan.is_foreign or any(map(sounds_like_moss, (text, *(step.text for step in plan.steps))))
+    return quote(text) if needs_marks else text
 
 
 def _bullets(steps: Iterable[Step], plan: Plan, today: date) -> list[str]:
@@ -308,7 +316,7 @@ def _bullets(steps: Iterable[Step], plan: Plan, today: date) -> list[str]:
     said = {True: ", laut Text bis ", False: ", bis "}
     is_letter = plan.origin == "text"
     return [
-        f"• {_spoken(step.text, plan)}{said[is_letter and step.due_fixed]}{_long_day(step.due_on, today)}"
+        f"• {in_a_list(step.text, plan)}{said[is_letter and step.due_fixed]}{_long_day(step.due_on, today)}"
         for step in steps
     ]
 
@@ -474,15 +482,17 @@ def told_assumptions(conn: sqlite3.Connection, member_id: int, now: int, *, talk
     for one in found:
         keep.note_told(conn, member_id, talk.id, one.question, today)
     _shown_now(member_id, talk.id, {one.letter: one.question for one in found}, now, runs=True)
-    return f"Ich plane erst mal so: {_assumptions(found)}. {IF_WRONG}"
+    return f"Ich plane erst mal so: {_assumptions(found)} {IF_WRONG}"
 
 
 IF_WRONG: Final = "Passt was nicht, sag Bescheid."
 
 
 def _assumptions(found: Sequence[portions.Next]) -> str:
+    """Not with commas between them, for a guess can have its own. The last one can end with a day, "bis zum 29.3."."""
     said = [(one.assumption or "", one.entry.content) for one in found]
-    return ", ".join(_spoken(guess, plan) for guess, plan in said if isinstance(plan, Plan))
+    text = "; ".join(_spoken(guess, plan) for guess, plan in said if isinstance(plan, Plan))
+    return text if text.endswith(".") else f"{text}."
 
 
 def morning_text(found: portions.Morning) -> str:
@@ -493,7 +503,7 @@ def morning_text(found: portions.Morning) -> str:
         return ""
     named, lines = quote(plan.title), []
     if found.guesses:
-        lines.append(f"Bei {named} plane ich erst mal so: {_assumptions(found.guesses)}. {IF_WRONG}")
+        lines.append(f"Bei {named} plane ich erst mal so: {_assumptions(found.guesses)} {IF_WRONG}")
     if one is not None and one.question.startswith(NOT_PLANNED):
         lines.append(f"Zu {named}: {_days_text([one.question])[0]}")
     elif one is not None:
@@ -1642,6 +1652,7 @@ class _State:
     `thought`: the proposal that came at once of answers, for `zurück`.
     `waits_since`: when moss has said last, below another reply, that an order still waits for the names.
     `no_present`: the plans of which this parent has said that a present there is for none of the parents.
+    `is_lost`: moss has not understood the last message.
     `short`: the proposal of which moss has shown only a part, and the steps in it. `mentioned`: the questions that moss
     has put before their time. `taken`: the answer without a mark in this message, for `chat_talk.at_once`."""
 
@@ -1663,6 +1674,7 @@ class _State:
     about: About | None = None
     no_present: set[int] = field(default_factory=set)
     is_new: bool = True
+    is_lost: bool = False
     told: tuple[int, ...] = ()
     belongs: Belongs | None = None
     thinks_on: bool = False
@@ -2692,7 +2704,7 @@ def _note(conn: sqlite3.Connection, member_id: int, got: Command, now: int, name
     _, stored = _for_note(conn, member_id, found.id, now)
     if stored.note is None:
         raise _No(ENTRY_FAILED_TEXT)
-    said = f"Ist notiert zu {quote(stored.title)}: {quote(stored.note)}."
+    said = f"Notiert zu {quote(stored.title)}: {quote(stored.note)}."
     return said if found.private else f"{said} Das lest ihr beide."
 
 
@@ -3176,7 +3188,7 @@ def _storable(text: str) -> str:
 
 
 def _step_text(text: str) -> str:
-    text = _storable(text)
+    text = thinking.step_text(_storable(text))
     if len(text) > MAX_STEP:
         raise _too_long_a_step(text)
     return text
@@ -4087,7 +4099,7 @@ def _with_step(conn: sqlite3.Connection, member_id: int, more: _More, now: int) 
     )
     if gift or (more.private and not entry.private):
         title = thinking.entry_title(step.text)
-        own = replace(alone, title=title, occasion=title, kind="occasion", about=None)
+        own = replace(alone, title=title, occasion=title, kind="occasion", about=None, was_foreign=False)
         shown = _suggest(conn, member_id, own, now, private=more.private, health=entry.health, gift=bool(gift))
         what = "Du willst es für dich behalten" if more.private else "Das klingt nach einem Geschenk"
         why = f"{what}, und {entry.id} könnt ihr beide lesen. Darum ein eigener Vorschlag:"
@@ -4166,6 +4178,7 @@ def _plan_visit(conn: sqlite3.Connection, member_id: int, got: Command, now: int
     title = thinking.entry_title(f"Folgetermin: {before.title}")
     steps = (Step("zum Folgetermin gehen", day.day, True, "open"),)
     plan = Plan(title, "occasion", title, day.day, None, True, "person", steps, about=before.about)
+    plan = replace(plan, was_foreign=before.is_foreign)  # its title stands in this one
     shown = _suggest(conn, member_id, plan, now, private=entry.private, health=True)
     return "\n".join([*_no_clock(day, now), shown])
 
@@ -4345,7 +4358,18 @@ def _who_does_it(conn: sqlite3.Connection, member_id: int, entry: memory.Entry, 
     _state(member_id).here = _Last(now, free=(step.id,))
     _talk_about(member_id, now, who=True)
     other = others[0].name or "der andere Elternteil"
-    return f"Wer kümmert sich um {quote(step.text)}, du oder {other}? Sonst erinnere ich euch beide."
+    name = quote(_beginning(step.text))
+    return f"Wer kümmert sich um {name}, du oder {other}? Sonst erinnere ich euch beide."
+
+
+MOST_IN_A_QUESTION: Final = 60
+
+
+def _beginning(text: str) -> str:
+    """Enough of a step to know which one is meant, inside of a sentence. The whole one stands in the plan."""
+    if len(text) <= MOST_IN_A_QUESTION:
+        return text
+    return f"{text[:MOST_IN_A_QUESTION].rpartition(' ')[0].rstrip(' ,;:.(') or text[:MOST_IN_A_QUESTION]}…"
 
 
 _TAKES: Final = _set(
@@ -5734,7 +5758,7 @@ def _noted_text(conn: sqlite3.Connection, taken: _Taken) -> str:
             return f"Gut, das bleibt so in {quote(plan.title)}. Einplanen: {_cmd('ja', entry.id)}"
         return f"{taken.left_out}{' Deine anderen Antworten bleiben.' if before else ''}"
     noted = [*map(_answer_of, before), *taken.kept]
-    said = f"Ist notiert für {quote(plan.title)}: {_quoted(map(_short, noted))}."
+    said = f"Notiert für {quote(plan.title)}: {_quoted(map(_short, noted))}."
     ways = f"Mit {_cmd('fertig')} denke ich neu nach, mit {_cmd('zurück')} fällt die letzte Antwort weg."
     is_first = not before and _will_be_for_both(conn, entry)  # once for all that is noted together
     return " ".join(filter(None, (taken.left_out, said, ways, BOTH_WILL_READ if is_first else "")))

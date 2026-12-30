@@ -461,7 +461,7 @@ def test_b18_null_control_the_other_member_gets_the_copy_on_time(w: World) -> No
 @pytest.mark.parametrize("text", ["später 2 h"])
 def test_b19_a_receipt_word_after_an_offer_drops_it_and_does_nothing_else(w: World, text: str) -> None:
     put_row(w.conn, 1, NOW - 10)
-    assert say(w, SENTENCE, delay=1).startswith("Ich erinnere dich am")
+    assert say(w, SENTENCE, delay=1).startswith("Soll ich dich am")
     assert say(w, text, delay=2) == DROPPED + UNKNOWN_TEXT
     assert w.pending() == []
     assert receipts(w) == []

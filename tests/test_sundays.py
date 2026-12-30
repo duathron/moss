@@ -84,7 +84,7 @@ def test_the_first_sunday_is_from_the_fourth_day_on(home: Home, begun: str, sund
         home.go("02-14 18:00", "02-14 18:15")
     assert home.to(M1, FIRST) == [f"{sunday} 18:00"] and home.to(M2, FIRST) == []
     assert texts(home)[-1].startswith(FIRST)  # below the briefing and what it has announced
-    assert " Idee 0," in texts(home)[-2]
+    assert " „Idee 0“," in texts(home)[-2]
 
 
 def test_the_next_question_comes_only_after_the_answer(home: Home) -> None:
@@ -322,7 +322,7 @@ def test_less_means_one_by_name_and_no_deadline_is_missing(home: Home) -> None:
     assert "Ab dem nächsten Wochenbriefing" in home.say("Vorschläge: weniger")
     home.go("02-07 18:00", "02-07 18:15", "02-08 09:00")
     week, other = (next(text for text in texts(home, one) if text.startswith(WEEK)) for one in (M1, M2))
-    assert (week.count(" Idee "), other.count(" Idee ")) == (1, 3) and "Reisepass abholen" in week
+    assert (week.count(" „Idee "), other.count(" „Idee ")) == (1, 3) and "Reisepass abholen" in week
     assert "und 3 weitere, alle zeigt: zeig" in week and "und 1 weitere, alle zeigt: zeig" in other
     assert any("Zahnarzt" in text for text in texts(home)[-2:])
 
@@ -338,7 +338,7 @@ def test_a_proposal_for_this_week_is_always_named(home: Home) -> None:
     home.say("Vorschläge: weniger", "02-06 12:00")
     home.go("02-07 18:00", "02-07 18:15")
     [week] = [text for text in texts(home) if text.startswith(WEEK)]
-    assert [week.count(f" {name}") for name in ("Anmeldung", "Elternabend", "Idee")] == [1, 1, 0]
+    assert [week.count(f" „{name}") for name in ("Anmeldung", "Elternabend", "Idee")] == [1, 1, 0]
     assert "und 3 weitere, alle zeigt: zeig" in week
 
 
@@ -484,7 +484,7 @@ def test_the_table_of_the_answers(fresh: Callable[[], Home]) -> None:
         for member, word in zip((M1, M2), seen, strict=True):
             [week] = [text for text in texts(home, member) if text.startswith(WEEK)]
             [line] = [one for one in week.splitlines() if "Einkauf erledigen" in one]
-            assert line.endswith(f", noch frei{word}")
+            assert line.endswith(f", macht noch niemand{word}")
         shown, other = (home.say("Einspielen", "02-07 20:00", member=member) for member in (M1, M2))
         is_apart = {first, second} in ({"me"}, {"other"})
         for text in (shown, other):
@@ -532,7 +532,7 @@ def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(
         [line] = [one for one in week if f" {text} (" in one]
         assert "meist" not in line, line
     assert "Papiermüll rausstellen, meist Jonas" in home.morning("02-09")
-    assert "packen), noch frei, meist Jonas\n" in home.morning("02-10")
+    assert "packen), macht noch niemand, meist Jonas\n" in home.morning("02-10")
     assert "meist" not in "\n".join(text for _, _, text in home.sent if text.startswith(FOLLOWUP))
 
 
@@ -666,7 +666,7 @@ def test_an_error_costs_no_briefing_and_no_peace(fresh: Callable[[], Home], monk
             m.setattr(module, name, broken)
             home.go("02-07 18:00", "02-07 18:15")
         [week] = [text for text in texts(home) if text.startswith(WEEK)]
-        assert week.count(" Idee ") == 3, name
+        assert week.count(" „Idee ") == 3, name
     home = fresh()
     begin(home, "02-01")
     monkeypatch.setattr(settling, "_put", broken)  # the note after it is out
@@ -750,7 +750,7 @@ def test_a_full_week_is_one_message_and_leaves_nothing_out_in_silence(home: Home
     small = len(re.findall(r"\d Eine Kleinigkeit", week)) + int(
         re.findall(r"und (\d+) weitere, alle zeigt: Was steht", week)[0]
     )
-    assert small == 20 and week.count(" Idee ") == 3 and "und 2 weitere, alle zeigt: zeig" in week
+    assert small == 20 and week.count(" „Idee ") == 3 and "und 2 weitere, alle zeigt: zeig" in week
     assert "9 Gedanken warten, ansehen: zeig Gedanken" in week and not re.search(r"Gedanke \d", week)
 
 
@@ -927,7 +927,7 @@ def test_a_proposal_that_was_only_counted_was_not_announced(
             m.setattr(briefing, "appointments", lambda *a, dates=dates: dates)
             home.go("02-07 18:00")
         [week] = [text for text in texts(home) if text.startswith(WEEK)]
-        assert (" Idee 0," in week) is is_named and bool(memory.marks(home.conn, M1, "announced")) is is_named
+        assert (" „Idee 0“," in week) is is_named and bool(memory.marks(home.conn, M1, "announced")) is is_named
         assert ("Zusammenhang 2. Wer?" in week) is is_named
         assert ("Zusammenhang 1. Zusammenhang 2." in keep.later(home.conn, M1, d("02-07"))) is not is_named
 

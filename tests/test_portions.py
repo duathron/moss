@@ -128,7 +128,7 @@ def test_what_nobody_may_miss_is_shown_in_full_and_passt_accepts_nothing(talk: T
     if kind == "private":  # also without a word for a present in it
         entry = memory.entry(talk.conn, M1, number)
         assert entry is not None and not portions.may_be_short(talk.conn, M1, entry, plan("Kinderfest"))
-    assert "Eingeplant" not in talk("passt", after=2) and talk.running() == []
+    assert "eingeplant" not in talk("passt", after=2) and talk.running() == []
 
 
 A_YES_OR_NO = ("Wollt ihr drinnen feiern?", "Feiert ihr am Wochenende?", "Gibt es etwas, was ein Kind nicht mag?")
@@ -169,6 +169,14 @@ def test_passt_counts_only_for_the_plan_moss_has_spoken_of_last(talk: Talk, betw
     assert talk.running() == [] and len(talk.open()) == 1
     if between == "ja":
         assert talk("passt", after=3).startswith("Gut, eingeplant.")
+
+
+def test_two_guesses_stay_apart_and_a_day_at_the_end_has_one_full_stop(talk: Talk) -> None:
+    asked = [ask("Wo feiert ihr?", None, "ihr feiert zu Hause, drinnen"), ask("Wie lange?", None, "Besuch bis 22.2.")]
+    talk.claude.answers = [feast(schritte=[step("Eins holen.", "2027-02-16")], fragen=asked)]
+    assert "• Eins holen, bis" in talk(FIRST)
+    said = talk("passt", after=1)
+    assert "Ich plane erst mal so: ihr feiert zu Hause, drinnen; Besuch bis 22.2. Passt was" in said
 
 
 def test_passt_names_what_no_briefing_would_say_in_time_and_the_guesses(talk: Talk) -> None:
@@ -398,11 +406,11 @@ def _a_question(talk: Talk, kind: str) -> tuple[str, str]:
     talk.claude.answers = [feast(asks=ASKS[:3]), feast(asks=ASKS[:3])]
     asks, text, yes, told = {
         "think": ("Soll ich da mitdenken?", SEA, "ja", "Schritte im Kopf"),
-        "belongs": ("Gehört das zu", "Am Spielplatz", "ja", "Ist notiert für"),
-        "second": ("Gehört das zu", "Ja, wir feiern im Garten", "ja", "Ist notiert für"),
+        "belongs": ("Gehört das zu", "Am Spielplatz", "ja", "Notiert für"),
+        "second": ("Gehört das zu", "Ja, wir feiern im Garten", "ja", "Notiert für"),
         "plan": ("Mit „passt“ plane ich es ein", FIRST, "passt", "Gut, eingeplant."),
         "ja": ("Mit „passt“ plane ich es ein", FIRST, "ja", "Gut, eingeplant."),
-        "thought": ("als Gedanken merken?", "Das mit dem Keller und dem Dings", "ja", "Ist notiert"),
+        "thought": ("als Gedanken merken?", "Das mit dem Keller und dem Dings", "ja", "Notiert"),
     }[kind]
     if kind in ("belongs", "second"):
         takes, rings, talk.takes, talk.rings, talk.claude.answers = talk.takes, talk.rings, 0, False, []
@@ -446,9 +454,9 @@ def test_the_names_come_first_here_too(tmp_path: Path, monkeypatch: pytest.Monke
 def test_a_guess_stands_beside_its_question_as_a_guess(talk: Talk) -> None:
     talk.claude.answers = [feast(fragen=[ASKS[0]])]
     talk(FIRST)
-    assert "ich plane mit" not in talk("alles", after=1)  # moss has not said it yet
+    assert "ich plane erst mal so" not in talk("alles", after=1)  # moss has not said it yet
     talk("passt", after=2)
-    assert "„Wo wollt ihr feiern?“, ich plane mit: „zu Hause“" in talk("alles", after=3)
+    assert "„Wo wollt ihr feiern?“, ich plane erst mal so: „zu Hause“" in talk("alles", after=3)
 
 
 # ---- after an answer ----
@@ -547,7 +555,7 @@ def test_a_question_nobody_answers_becomes_one_guess(home: Home) -> None:
     guess = "Bei „Fasching“ plane ich erst mal so: Schminke wie immer. Passt was nicht, sag Bescheid."
     assert "Zu „Fasching“: Was ist mit Schminke?" in home.morning("02-02")
     assert guess in home.morning("02-03") and guess not in home.morning("02-04")
-    assert "ich plane mit: „Schminke wie immer“" in home.say(f"zeig {number}")
+    assert "ich plane erst mal so: „Schminke wie immer“" in home.say(f"zeig {number}")
     asked = keep.plan_questions(home.conn, M1)
     assert [one.asked_on for (_, q), one in asked.items() if "Kisten" in q] == [None]
 
@@ -562,7 +570,7 @@ def test_an_answer_at_noon_belongs_to_the_question_of_the_morning(home: Home, is
         assert "Gehört das zu „Fasching“?" in home.say("Oma bringt welche", "02-02 12:10")
         home.say("ja")
     else:
-        assert "Ist notiert für „Fasching“: „Oma bringt welche“" in home.say("Oma bringt welche", "02-02 12:10")
+        assert "Notiert für „Fasching“: „Oma bringt welche“" in home.say("Oma bringt welche", "02-02 12:10")
     assert [note.text for note in memory.notes(home.conn, M1)[number]] == ["Oma bringt welche"]
     assert "plane ich erst mal so" not in home.morning("02-03")
 

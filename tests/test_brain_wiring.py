@@ -32,13 +32,14 @@ from moss.channels.cli import CLI_LOCAL
 from moss.claude import Failed
 from moss.cli_text import (
     DROPPED_PREFIX,
+    UNKNOWN_AGAIN_TEXT,
     UNKNOWN_TEXT,
 )
 from moss.memory import Fact, Plan, Step
 from moss.scheduler import TZ
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Ich erinnere dich am {WHEN}: „den Kuchen“\nPasst das so?"
+ASK = f"Soll ich dich am {WHEN} an „den Kuchen“ erinnern?"
 QUESTION = "Kannst du mich morgen um 15 Uhr an den Kuchen erinnern?"  # the code finds no trigger here
 READ_OFFER = Reading("erinnerung", "morgen um 15 Uhr", "den Kuchen")
 READ_UNCLEAR = Reading("unklar", None, None)
@@ -171,7 +172,7 @@ def test_e2b_yes_and_no_without_an_offer_go_to_the_model(w: World) -> None:
     script = ScriptedClaude(READ_UNCLEAR, READ_UNCLEAR)
     eng = engine_for(script)
     assert say(w, "ja", eng) == UNKNOWN_TEXT
-    assert say(w, "nein", eng, delay=1) == UNKNOWN_TEXT
+    assert say(w, "nein", eng, delay=1) == UNKNOWN_AGAIN_TEXT
     assert [c.text for c in script.calls] == ["ja", "nein"]
 
 
@@ -226,7 +227,7 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
     script = ScriptedClaude()
     eng = engine_for(script)
     assert say(w, QUESTION, eng) == cli_text.DAMAGED_TEXT
-    assert say(w, SENTENCE, eng, delay=1).startswith("Ich erinnere dich am ")
+    assert say(w, SENTENCE, eng, delay=1).startswith("Soll ich dich am ")
     assert script.reads == 0 and eng.health.counts["family"] == 1 and eng.health.fails == 0
 
 
@@ -276,7 +277,7 @@ def test_e4_the_offer_is_worked_out_against_the_time_after_the_model(w: World) -
     world = make_engine(script, wall_start=NOW_DT)
     script.wall = world.wall
     reply = say(w, sentence, world.engine)
-    assert reply.startswith("Ich erinnere dich am Fr, 15.01.2027 um 09:02 Uhr")
+    assert reply.startswith("Soll ich dich am Fr, 15.01.2027 um 09:02 Uhr")
     (row,) = w.pending()
     assert row[3] == NOW  # created_at: the time of the message, as its reply has it
     assert row[2] == NOW + 120  # one minute after the fresh time, cut to the minute
@@ -404,7 +405,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
         assert say(world, "nein", eng, delay=1) == "Gut, dann nicht. Gespeichert ist nichts."
         assert say(world, "Pause", eng, delay=2).startswith("Gut, bis ")
         assert say(world, "Kannst du mich in 1 Minute an die Wäsche erinnern?", eng, delay=3).startswith(
-            "Ich erinnere dich am"
+            "Soll ich dich am"
         )
         saved = say(world, "ja", eng, delay=4)
         assert saved.startswith("Gut, ich erinnere dich am ")
@@ -453,14 +454,14 @@ def test_e15_a_grounded_yes_in_the_message_is_only_an_offer(w: World) -> None:
     )
     eng = engine_for(script)
     reply = say(w, sentence, eng)
-    assert reply == f"Ich erinnere dich am {WHEN}: „ja“\nPasst das so?"
+    assert reply == f"Soll ich dich am {WHEN} an „ja“ erinnern?"
     assert [p[1] for p in w.pending()] == ["ja"]
     assert w.reminders() == []
     assert say(w, "ja", eng, delay=1, member=M2) == UNKNOWN_TEXT  # another member's ja saves nothing
     assert w.reminders() == []
     assert say(w, "Ja, aber", eng, delay=2).startswith(DROPPED_PREFIX)  # more than a yes: dropped
     assert w.reminders() == []
-    assert say(w, "ja", eng, delay=3) == UNKNOWN_TEXT  # a ja after another message saves nothing
+    assert say(w, "ja", eng, delay=3) == UNKNOWN_AGAIN_TEXT  # a ja after another message saves nothing
     assert w.reminders() == []
     assert say(w, QUESTION, eng, delay=4) == ASK
     assert w.reminders() == []
@@ -477,7 +478,7 @@ def test_c7_braces_percent_and_quotes_render_once(w: World) -> None:
 
     eng = engine_for(ScriptedClaude(copied))
     reply = say(w, message, eng)
-    assert reply == f"Ich erinnere dich am {WHEN}: „{text}“\nPasst das so?"
+    assert reply == f"Soll ich dich am {WHEN} an „{text}“ erinnern?"
     assert reply.count(text) == 1
 
 
@@ -486,7 +487,7 @@ def test_c7_the_code_path_renders_the_same_text_once(w: World) -> None:
     reply = say(
         w, f"Erinnere mich morgen um 15 Uhr an {text}", engine_for(ScriptedClaude(Reading("unklar", None, None)))
     )
-    assert reply == f"Ich erinnere dich am {WHEN}: „{text}“\nPasst das so?"
+    assert reply == f"Soll ich dich am {WHEN} an „{text}“ erinnern?"
 
 
 # ---- E5 and E9 in process ----

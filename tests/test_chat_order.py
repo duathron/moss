@@ -512,7 +512,7 @@ def test_word_an_error_costs_only_the_question(
 ) -> None:
     seams.answers[name] = RuntimeError(INSIDE)
     with caplog.at_level(logging.DEBUG):
-        assert say(w, OPEN, PARCEL).endswith("Passt das so?")
+        assert say(w, OPEN, PARCEL).endswith("“ erinnern?")
     assert len(w.pending()) == 1
     assert "RuntimeError" in caplog.text and INSIDE not in caplog.text
 
@@ -600,6 +600,9 @@ def test_a_locked_database_costs_no_reply_that_stores_nothing(
 ) -> None:
     """Another process begins to write right after `answer`: whether something waits is only read."""
     [free] = chat.respond(w.conn, M1, Inbound(CLI_LOCAL, text), NOW_DT)
+    chat.respond(
+        w.conn, M1, Inbound(CLI_LOCAL, "Hilfe"), NOW_DT
+    )  # so that it is again the first one moss does not understand
     real = confirm.answer
 
     def then_locked(*args: Any) -> confirm.Answer:

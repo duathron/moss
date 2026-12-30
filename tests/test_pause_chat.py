@@ -12,11 +12,11 @@ from confirm_world import DUE, M1, M2, NOW, NOW_DT, SENTENCE, TEXT, World, propo
 from moss import brain, chat, confirm, state
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import HELP_TEXT, UNKNOWN_TEXT
+from moss.cli_text import HELP_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.scheduler import Tick, tick
 
 WHEN = "Sa, 16.01.2027 um 15:00 Uhr"
-ASK = f"Ich erinnere dich am {WHEN}: „{TEXT}“\nPasst das so?"
+ASK = f"Soll ich dich am {WHEN} an „{TEXT}“ erinnern?"
 SAVED = f"Gut, ich erinnere dich am {WHEN}: „{TEXT}“."
 DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
 FIRST = (
@@ -30,7 +30,7 @@ NOT_PAUSED = "Gerade ist keine Pause."
 
 
 def paused(until: str) -> str:
-    return f"Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher zurück geht mit: Weiter"
+    return f"Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
 
 
 def note(until: str) -> str:
@@ -92,7 +92,7 @@ def test_p1b_not_a_command_runs_the_old_path(w: World, text: str) -> None:
 
 def test_p1b_a_sentence_with_pause_inside_is_proposed(w: World) -> None:
     assert say(w, "Erinnere mich morgen um 15 Uhr an die Pause") == (
-        f"Ich erinnere dich am {WHEN}: „die Pause“\nPasst das so?"
+        f"Soll ich dich am {WHEN} an „die Pause“ erinnern?"
     )
     assert w.state() == (None, 0)
 
@@ -200,7 +200,7 @@ def test_p7b_the_note_time_is_the_end_of_the_pause_not_the_due_time(w: World) ->
 def test_p8_a_paused_member_can_still_propose_and_save_and_the_new_row_is_held(w: World) -> None:
     say(w, "Pause")
     assert say(w, "Erinnere mich heute um 10 Uhr an den Zahnarzt", delay=1) == (
-        "Ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr: „den Zahnarzt“\nPasst das so?"
+        "Soll ich dich am Fr, 15.01.2027 um 10:00 Uhr an „den Zahnarzt“ erinnern?"
     )
     assert say(w, "ja", delay=2) == (
         f"Gut, ich erinnere dich am Fr, 15.01.2027 um 10:00 Uhr: „{TEXT}“.\n" + note("11:00")
@@ -240,7 +240,7 @@ def test_p9b_the_second_message_has_no_notice(fresh: World) -> None:
 def test_p9c_a_second_member_is_greeted_once_on_their_own(fresh: World) -> None:
     say(fresh, "xyz", member=M1)
     assert say(fresh, "xyz", delay=5, member=M2) == FIRST + UNKNOWN_TEXT
-    assert say(fresh, "xyz", delay=9, member=M2) == UNKNOWN_TEXT
+    assert say(fresh, "xyz", delay=9, member=M2) == UNKNOWN_AGAIN_TEXT
     assert fresh.state(M1) == (None, NOW)
     assert fresh.state(M2) == (None, NOW + 5)
 

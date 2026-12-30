@@ -81,7 +81,7 @@ def test_f36_a_yes_to_a_fact_after_a_plan_was_shown(t: Talk) -> None:
     """The short question of the facts is the last one, so a bare yes is for it."""
     number = shown(t)
     assert t.say("Filou ist unser Hund").endswith(RIGHT)
-    assert t.say("ja") == "Ist notiert: „Filou“."
+    assert t.say("ja") == "Notiert: „Filou“."
     assert memory.entry(t.conn, M1, number).status == "proposed"
 
 
@@ -156,7 +156,7 @@ def test_hold_lets_a_plan_have_its_text_once_the_name_is_known(t: Talk, text: st
 
 def test_hold_a_reminder_still_takes_its_own_way(t: Talk) -> None:
     t.until("animals")
-    assert t.say("Erinnere mich morgen um 16 Uhr an Filou").startswith("Ich erinnere dich am ")
+    assert t.say("Erinnere mich morgen um 16 Uhr an Filou").startswith("Soll ich dich am ")
 
 
 def refused_until(reply: str) -> str:
@@ -198,7 +198,7 @@ def test_hold_the_refusal_says_what_moss_waits_for_and_when_it_works(t: Talk, ho
     while clock(t) != refused_until(reply):
         t.wait(1)
     assert t.now - before <= 600 - 100 + 60  # trying again does not make the time longer
-    assert t.say(f"notiz {number}: Halle war kalt").startswith("Ist notiert zu „Laternenfest“")
+    assert t.say(f"notiz {number}: Halle war kalt").startswith("Notiert zu „Laternenfest“")
 
 
 def test_hold_leaves_the_commands_without_a_text_alone(t: Talk) -> None:
@@ -230,7 +230,7 @@ def test_the_yes_to_a_plan_and_to_a_fact_each_go_on_with_their_own_part(t: Talk)
     number = seen(t.conn, add(t.conn, plan()))
     t.until("animals")
     t.say("Filou")
-    assert t.say("ja").startswith("Ist notiert: „Filou“.\n")
+    assert t.say("ja").startswith("Notiert: „Filou“.\n")
     assert "Wer kümmert sich um" in t.say(f"ja {number}")
     assert memory.entry(t.conn, M2, number).status == "active"
 
@@ -282,5 +282,5 @@ def test_zeig_names_what_else_waits_for_a_yes(t: Talk) -> None:
     assert t.say("zeig") == empty
     t.say("Filou ist unser Hund")
     assert t.say("zeig") == "Gerade ist nichts geplant. Noch nicht bestätigt: 2 „Filou“ (ja 2 oder nein 2)."
-    assert t.say("ja 2") == "Ist notiert: „Filou“."
+    assert t.say("ja 2") == "Notiert: „Filou“."
     assert t.say("zeig") == empty

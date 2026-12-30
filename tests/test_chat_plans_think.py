@@ -224,7 +224,7 @@ def test_an_answer_about_a_present_never_comes_to_a_plan_for_both(say: Chat, cla
     [number] = open_plans(say.conn, M2)
     sent = len(claude.sent)
     reply = say(way.format(number, text))
-    assert "Geschenk" in reply and "könnt ihr beide lesen" in reply and "Ist notiert" not in reply
+    assert "Geschenk" in reply and "könnt ihr beide lesen" in reply and "Notiert" not in reply
     assert chat_plans._answers(say.conn, M1) == {}
     assert say("fertig").startswith("Du hast noch nichts geantwortet.") and len(claude.sent) == sent
 
@@ -234,21 +234,21 @@ def test_an_answer_that_only_may_be_about_a_present_is_noted_the_second_time(say
     again = f"antwort {number}: Wir schenken ihm ein Fahrrad"
     assert say("Wir schenken ihm ein Fahrrad").endswith(f"Soll es trotzdem hinein, schreib: {again}")
     say("Hilfe")
-    assert "Ist notiert" not in say(again)  # only right after the question
-    assert say(again).startswith("Ist notiert für „Theater“")
+    assert "Notiert" not in say(again)  # only right after the question
+    assert say(again).startswith("Notiert für „Theater“")
 
 
 @pytest.mark.parametrize("text", ["8 Kinder", "Papa holt den Kuchen", "Das Geschenk für Mika ist ein Roller"])
 def test_an_everyday_answer_is_noted_at_once(say: Chat, claude: Fake, text: str) -> None:
     number = started(say, claude)
-    assert say(f"antwort {number}: {text}").startswith("Ist notiert für „Theater“")
+    assert say(f"antwort {number}: {text}").startswith("Notiert für „Theater“")
 
 
 def test_an_answer_to_a_private_plan_may_be_about_a_present(say: Chat, claude: Fake) -> None:
     claude.answers.append(answer(fragen=[]))
     say("plane privat Theater am 20.2.")
     [number] = open_plans(say.conn)
-    assert say(f"antwort {number}: {PRESENTS[0]}").startswith("Ist notiert für „Theater“")
+    assert say(f"antwort {number}: {PRESENTS[0]}").startswith("Notiert für „Theater“")
 
 
 def test_answers_to_a_private_plan_do_not_go_along_when_it_is_shared(say: Chat, claude: Fake) -> None:
@@ -436,9 +436,9 @@ def test_a_new_long_text_takes_the_place_of_the_letter(say: Chat, claude: Fake) 
 
 def test_after_another_question_of_moss_nothing_is_an_answer_to_the_plan(say: Chat, claude: Fake) -> None:
     started(say, claude)
-    assert say("im Garten").startswith("Ist notiert")
+    assert say("im Garten").startswith("Notiert")
     chat_plans.end_talk(M1)
-    assert not chat_plans.in_talk(M1, NOW) and "Ist notiert" not in say("mit acht Kindern")
+    assert not chat_plans.in_talk(M1, NOW) and "Notiert" not in say("mit acht Kindern")
 
 
 # ---- `plane das` ----
@@ -491,7 +491,7 @@ def test_a_failed_letter_can_be_tried_again_and_a_planned_one_not_twice(say: Cha
 def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -> None:
     number = started(say, claude)
     assert say("b: 8") == (
-        "Ist notiert für „Theater“: „8“. Mit fertig denke ich neu nach, mit zurück fällt die letzte Antwort weg. "
+        "Notiert für „Theater“: „8“. Mit fertig denke ich neu nach, mit zurück fällt die letzte Antwort weg. "
         "Nach fertig lest ihr das beide."
     )
     assert "„8“, „im Garten“" in say("A) im Garten")
@@ -518,14 +518,14 @@ def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -
 def test_t32_forms_of_an_answer(say: Chat, claude: Fake, text: str, noted: str) -> None:
     started(say, claude)
     before = dump(say.conn)
-    assert say(text).startswith(f"Ist notiert für „Theater“: {noted}.")
+    assert say(text).startswith(f"Notiert für „Theater“: {noted}.")
     left = [line for line in dump(say.conn) if not line.startswith('INSERT INTO "plan_note"')]
     assert left == before and len(claude.sent) == 1
 
 
 def test_t32_a_letter_without_a_question_is_part_of_the_answer(say: Chat, claude: Fake) -> None:
     started(say, claude)
-    assert say("z: 8").startswith("Ist notiert für „Theater“: „z: 8“.")
+    assert say("z: 8").startswith("Notiert für „Theater“: „z: 8“.")
     assert chat_plans._answers(say.conn, M1).popitem()[1] == ["z: 8"]
 
 
@@ -550,11 +550,11 @@ def test_zurueck_takes_the_last_answer_away(say: Chat, claude: Fake) -> None:
 @pytest.mark.parametrize(("delay", "is_answer"), [(9 * 60, True), (24 * 3600 + 1, False)])
 def test_t30_free_answers_end_after_a_day(say: Chat, claude: Fake, delay: int, is_answer: bool) -> None:
     number = started(say, claude)
-    assert say("Zu Hause mit acht Kindern", delay=delay).startswith("Ist notiert für") is is_answer
+    assert say("Zu Hause mit acht Kindern", delay=delay).startswith("Notiert für") is is_answer
     if not is_answer:
         say("nein", delay=delay)  # to the thought that is offered now
-    assert say(f"antwort {number}: Zu Hause", delay=delay).startswith("Ist notiert für")
-    assert say("b: 8", delay=delay).startswith("Ist notiert für")
+    assert say(f"antwort {number}: Zu Hause", delay=delay).startswith("Notiert für")
+    assert say("b: 8", delay=delay).startswith("Notiert für")
 
 
 @pytest.mark.parametrize(
@@ -571,7 +571,7 @@ def test_t30_another_message_is_no_answer(say: Chat, claude: Fake, text: str) ->
     brought = memory.Step("Brot besorgen", date(2027, 2, 1), False, "open")
     active(say.conn, plan("Frumselfest", steps=(brought,)))
     started(say, claude)
-    assert "Ist notiert für" not in say(text)
+    assert "Notiert für" not in say(text)
     assert chat_plans._answers(say.conn, M1) == {}
 
 
@@ -579,14 +579,14 @@ def test_t30_another_message_is_no_answer(say: Chat, claude: Fake, text: str) ->
 def test_t30_after_the_decision_nothing_is_an_answer(say: Chat, claude: Fake, text: str) -> None:
     number = started(say, claude)
     say(text.format(number))
-    assert "Ist notiert für" not in say("Zu Hause mit acht Kindern")
+    assert "Notiert für" not in say("Zu Hause mit acht Kindern")
 
 
 def test_t30_after_a_running_plan_was_shown(say: Chat, claude: Fake) -> None:
     running = active(say.conn, plan("Frumselfest"))
     started(say, claude)
     say(f"zeig {running}")
-    assert "Ist notiert für" not in say("Zu Hause mit acht Kindern")
+    assert "Notiert für" not in say("Zu Hause mit acht Kindern")
 
 
 def test_t31_answers_stay_when_the_run_fails(say: Chat, claude: Fake) -> None:
@@ -649,7 +649,7 @@ def test_an_answer_that_should_stay_private_is_not_noted_for_a_shared_plan(say: 
 def test_the_number_of_answers_has_an_end(say: Chat, claude: Fake) -> None:
     started(say, claude)
     for _ in range(chat_plans.MAX_ANSWERS):
-        assert say("b: 8").startswith("Ist notiert")
+        assert say("b: 8").startswith("Notiert")
     assert say("b: 9").startswith("Mehr als 20 Antworten")
     assert len(chat_plans._answers(say.conn, M1).popitem()[1]) == chat_plans.MAX_ANSWERS
 
@@ -687,7 +687,7 @@ def test_a_proposal_about_health_offers_no_way_to_claude(say: Chat, claude: Fake
     assert "a) „Wo?“" in reply and "antwort" not in reply.casefold() and f"Eigene Schritte: dazu {number}: …" in reply
     assert not chat_plans.in_talk(M1, NOW)
     for text in ("a: im Garten", f"antwort {number}", f"antwort {number}:", f"vorbereiten {number}", f"denk {number}"):
-        assert "Ist notiert" not in say(text) and f"antwort {number}" not in say(text), text
+        assert "Notiert" not in say(text) and f"antwort {number}" not in say(text), text
     assert claude.sent == [] and chat_plans._answers(say.conn, M1) == {}
 
 
@@ -958,7 +958,7 @@ def test_the_real_hold_lets_no_reminder_pass_on_its_way_to_claude(say: Chat, cla
     first, *others = [say(text.format(number)) for text in texts]
     assert "nichts davon gespeichert" in first and len(claude.sent) == sent
     assert not chat_plans._answers(say.conn, M1) and "Wolke" not in "".join([*others, *dump(say.conn)])
-    assert say(REMINDER).startswith("Ich erinnere dich am ")
+    assert say(REMINDER).startswith("Soll ich dich am ")
 
 
 def test_the_real_hold_ends_by_itself_after_a_name_got_its_yes(say: Chat, claude: Fake) -> None:
@@ -1090,7 +1090,7 @@ def test_in_the_evening_moss_asks_once_about_notes_that_wait(say: Chat, claude: 
     ask = f"\n{asks} Soll ich damit neu nachdenken? Danach lest ihr das beide."
     assert first[M1].endswith(ask)
     wish, asked_at = "Erinnere mich morgen um 9 Uhr an Brot", int(NOW_DT.timestamp()) + at(19)
-    assert "Passt das so?" in say(wish, delay=at(19)) and "Gut, ich erinnere" in say(
+    assert "“ erinnern?" in say(wish, delay=at(19)) and "Gut, ich erinnere" in say(
         "ja", delay=at(19)
     )  # another question
     assert "nachdenken" not in say("ja", delay=at(19)) and claude.sent == []

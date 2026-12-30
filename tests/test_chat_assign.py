@@ -488,7 +488,7 @@ def test_the_offer_to_keep_a_thought_comes_only_after_a_second_look_without_a_fi
         said = t.say(text)
         assert ("als Gedanken merken" in said, "Papiertonne" in said) == (is_offered, not is_offered)
         assert t.claude.reads == 2
-        assert ("Ist notiert" in t.say("ja")) is is_offered
+        assert ("Notiert" in t.say("ja")) is is_offered
 
 
 def test_what_claude_leaves_out_is_not_lost(home: Any) -> None:
@@ -1158,7 +1158,7 @@ def test_the_number_of_a_step_leads_to_its_plan_but_not_for_a_private_one(home: 
 
 def test_a_bare_time_after_the_question_is_never_misunderstood(home: Any) -> None:
     remind = Reading("erinnerung", None, None)
-    for text, known in (("morgen um 9", "Passt das so?"), ("9", "Passt das so?"), ("gegen 9", "Passt das so?")):
+    for text, known in (("morgen um 9", "“ erinnern?"), ("9", "“ erinnern?"), ("gegen 9", "“ erinnern?")):
         for asked, wanted in (("erinner mich an Restmüll", known), ("nicht vergessen Restmüll", "Woran")):
             h = home()
             assert "Wann" in Talk(h, remind).say(asked)
@@ -1235,10 +1235,10 @@ def test_two_times_in_one_sentence_are_no_single_reminder(home: Any) -> None:
         first, *each = Talk(h, remind).say(text).split("\n")
         assert first.startswith("Das sind zwei") and len(each) == 2, text
         for line, at in zip(each, lines, strict=True):
-            assert f"{at} Uhr" in line and "Passt das so?" in Talk(home()).say(line)
+            assert f"{at} Uhr" in line and "“ erinnern?" in Talk(home()).say(line)
         assert Talk(h, UNCLEAR, quoted("unklar")).heard("ja")[1] == []  # there is nothing to say yes to
     for text in ("an den Termin um 17 Uhr", "an Müll und Post", "an den See und um die Ecke zu Oma"):
-        assert "Passt das so?" in Talk(home(), remind).say(f"erinner mich morgen um 9 {text}"), text
+        assert "“ erinnern?" in Talk(home(), remind).say(f"erinner mich morgen um 9 {text}"), text
 
 
 def test_no_question_about_a_word_below_a_request_to_write_it_again(home: Any, monkeypatch: Any) -> None:
@@ -1272,9 +1272,9 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
         assert (one.text, one.due_on, one.due_fixed) == (step, due or week, due is not None), text
         assert f"ja {entry.id}" in said and (chat_plans.UNREAD_DAY_TEXT in said) is ("nächste" in text), text
     h = home()
-    assert "Passt das so?" in Talk(h, UNCLEAR, quoted("neu")).say(
-        "Mika braucht morgen um 8 Turnschuhe"
-    ) and not proposed(h)
+    assert "“ erinnern?" in Talk(h, UNCLEAR, quoted("neu")).say("Mika braucht morgen um 8 Turnschuhe") and not proposed(
+        h
+    )
     for beside in ("der Wasserhahn im Bad tropft", "Ben hat keine Windeln mehr", "wann ist der Elternabend?"):
         for arts in (("neu", "neu"), ("neu", "unklar")):
             said = Talk(home(), UNCLEAR, quoted(*arts)).say(f"Mika braucht neue Stifte. {beside}")
@@ -1296,7 +1296,7 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
     ):
         h = home()
         said = Talk(h, UNCLEAR, quoted("neu")).say(text)
-        assert proposed(h) == [] and "Passt das so?" not in said, text
+        assert proposed(h) == [] and "“ erinnern?" not in said and "Passt das so?" not in said, text
 
 
 def test_a_supply_comes_before_a_project(home: Any) -> None:
@@ -1429,7 +1429,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
         number = party(h)
         assert hears(h, text, "neu", who=JONAS) == f"Gehört das zu {number} „Kinderfest“?"
         said = Talk(h, UNCLEAR, quoted("neu")).say(answer, JONAS)
-        assert (said.startswith("Ist notiert für „Kinderfest“")) is (answer == "ja"), said
+        assert (said.startswith("Notiert für „Kinderfest“")) is (answer == "ja"), said
     for case in ("two", "private", "yesterday", "need", "report", "mine", "present"):
         h = home()
         party(h, private=case == "private")
@@ -1443,7 +1443,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
             "present": "Jonas bekommt 2 Karten zum Geburtstag",
         }.get(case, text)
         assert "Gehört das" not in Talk(h, UNCLEAR, quoted("neu")).say(words, JONAS), case
-        assert "Ist notiert für" not in Talk(h, UNCLEAR, quoted("nichts")).say("ja", JONAS), case
+        assert "Notiert für" not in Talk(h, UNCLEAR, quoted("nichts")).say("ja", JONAS), case
     for case, answer in (("late", "ja"), ("rang", "ok")):  # after the time limit, and right after a reminder
         h = home()
         party(h)
@@ -1452,7 +1452,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
         if case == "rang":
             h.last("reminder", 1)
         said = Talk(h, UNCLEAR, quoted("nichts")).say(answer)
-        assert "Ist notiert" not in said and ("Danke, „Schuhe" in said) is (case == "rang"), case
+        assert "Notiert" not in said and ("Danke, „Schuhe" in said) is (case == "rang"), case
 
 
 # ---- something done that moss does not know, for both parents (part W9-14b) --------------------------------------

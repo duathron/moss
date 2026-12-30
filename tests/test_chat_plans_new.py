@@ -524,7 +524,7 @@ def test_t23_in_a_private_plan_the_words_change_nothing(w: World) -> None:
     number = active(w.conn, feast(), private=True)
     say(w, f"dazu {number}: privat Kette kaufen")
     assert newest(w)[1].title == "Ergänzung: Geburtstag Mika" and len(waiting(w)) == 1
-    assert say(w, f"notiz {number}: nur für mich: Kette war gut").startswith("Ist notiert zu „Geburtstag Mika“: ")
+    assert say(w, f"notiz {number}: nur für mich: Kette war gut").startswith("Notiert zu „Geburtstag Mika“: ")
 
 
 FOR_MIKA = "Geschenk für Mika"
@@ -605,7 +605,7 @@ def test_t22_if_moss_cannot_tell_it_asks(w: World, title: str, text: str) -> Non
         f"sie noch nicht gespeichert. Soll sie trotzdem hinein, schreib: notiz {number}: {text}"
     )
     assert dump(w.conn) == before
-    assert say(w, reply.partition("schreib: ")[2], delay=1).startswith("Ist notiert zu ")
+    assert say(w, reply.partition("schreib: ")[2], delay=1).startswith("Notiert zu ")
     assert note(w, number, M2) == text
     assert say(w, f"notiz {number}: {text}", delay=2).startswith("Ist das ein Geschenk")  # it counts once
     assert note(w, number, M2) == text
@@ -629,7 +629,7 @@ def test_t22_only_the_same_note_right_after_the_question_is_stored(w: World, bet
 @pytest.mark.parametrize("text", ["Geschenk für Mika war zu groß", "Halle war zu kalt", "Jonas backt besser"])
 def test_t22_every_other_note_is_stored_at_once(w: World, text: str) -> None:
     number = active(w.conn, feast())
-    assert say(w, f"notiz {number}: {text}").startswith("Ist notiert zu ")
+    assert say(w, f"notiz {number}: {text}").startswith("Notiert zu ")
 
 
 @pytest.mark.usefixtures("parents")
@@ -642,7 +642,7 @@ def test_t22_the_note_that_is_there_counts_too(w: World) -> None:
 @pytest.mark.usefixtures("parents")
 def test_t22_a_private_note_may_be_about_a_present(w: World) -> None:
     number = active(w.conn, feast(), private=True)
-    assert say(w, f"notiz {number}: Geschenk für Jonas war gut").startswith("Ist notiert zu ")
+    assert say(w, f"notiz {number}: Geschenk für Jonas war gut").startswith("Notiert zu ")
 
 
 @pytest.mark.usefixtures("parents")

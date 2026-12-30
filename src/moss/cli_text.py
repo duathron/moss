@@ -48,13 +48,14 @@ CLAUDE_NOTICE = (
     "du mit ja bestätigst."
 )
 
-PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher zurück geht mit: Weiter"
+PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
 PAUSE_NOTE = "Du hast Pause bis {until} Uhr, die Erinnerung kommt erst dann."
 RESUMED_TEXT = "Da bin ich wieder. Was gewartet hat, kommt gleich."
 NOT_PAUSED_TEXT = "Gerade ist keine Pause."
 PAUSE_HINT_TEXT = "Für eine Pause schreib nur: Pause"
 
 UNKNOWN_TEXT = "Da komme ich nicht mit. Magst du es anders sagen?"
+UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe"  # the second time in a row
 NOT_YET_TEXT = "Das kann ich noch nicht."  # an intent whose part is not built yet
 HEALTH_TEXT = (
     "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Sag mir Tag, Uhrzeit und Text, "
@@ -83,7 +84,7 @@ DAMAGED_TEXT = (
     "auch, zum Beispiel: Erinnere mich morgen um 15 Uhr an das Paket."
 )
 
-ASK_TEXT = "Ich erinnere dich am {when}: „{text}“\nPasst das so?"
+ASK_TEXT = "Soll ich dich am {when} an „{text}“ erinnern?"
 SAVED_TEXT = "Gut, ich erinnere dich am {when}: „{text}“."
 SAVED_FOR_TEXT = "Gut, ich erinnere {name} am {when}: „{text}“."
 ONLY_YOU_TEXT = "Nur für dich."
@@ -142,9 +143,9 @@ NO_TEXT_TEXT = "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen
 PLANNED_TEXT = "Gut, eingeplant."  # to a "passt": it is clear which plan is meant
 ACTIVATED_TEXTS = {
     "plan": "Gut, „{text}“ ist eingeplant.",
-    "rhythm": "Ist notiert: „{text}“.",
-    "stock": "Ist notiert: „{text}“.",
-    "fact": "Ist notiert: „{text}“.",
+    "rhythm": "Notiert: „{text}“.",
+    "stock": "Notiert: „{text}“.",
+    "fact": "Notiert: „{text}“.",
     "word": "Gut, „{text}“ ist für mich ein normales Wort.",
 }
 REJECTED_TEXTS = {
@@ -162,7 +163,7 @@ STEP_TEXTS = {
     "assign": "Abgegeben: „{text}“.",
 }
 PLAN_FINISHED_NOTE = " Damit ist „{title}“ fertig."
-FORGOTTEN_TEXT = "Ist vergessen und gelöscht."
+FORGOTTEN_TEXT = "Vergessen und gelöscht."
 NOT_OPEN_TEXT = "Unter der Nummer ist kein Vorschlag offen."
 STEP_NUMBER_TEXT = "{n} ist ein Schritt, kein Vorschlag. Wenn er gemacht ist, schreib: erledigt {n}."
 UNSEEN_TEXT = "Den kennst du noch nicht ganz."  # above the whole proposal
@@ -189,7 +190,7 @@ UNDONE_TEXTS = {
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."
 NOT_TOUCHED_TEXT = "Das hat sich inzwischen geändert, ich lasse es so: {left}."
-LAPSED_TEXT = "Die Frage von eben hat sich erledigt."  # above the reply to a command that came instead of a yes or no
+LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Danke, „{text}“ ist erledigt."
 OPEN_NOTE = " Noch offen: {n}."
@@ -277,13 +278,13 @@ PERSON_TEXTS = {  # with no word of the family for them, as "Oma"
     "relative": "{name} ist mit euch verwandt",
     "other": "{name} gehört zu eurem Umfeld",
 }
-CALLED_TEXT = "{name}, {called}"
+CALLED_TEXT = "{name} ist {your} {called}"
 OWN_PERSON_TEXT = "Du heißt {name}"
 OTHER_PARENT_TEXT = "{name} ist der andere Elternteil"
 FACT_TEXTS = {
     "animal": "{name} ist ein Tier von euch.",
     "place": "{name} gehört zu eurer Adresse.",
-    "institution": "{name} ist eure Kita oder Schule.",
+    "institution": "{name} ist {kind}.",
     "practice": "Eure Praxis heißt {name}.",
     "circumstance": "{name}, daran denke ich beim Planen.",
 }
@@ -420,7 +421,7 @@ STOPPED_TEXT = (
     "Meinst du etwas anderes, sag es mir in zehn Minuten noch einmal."
 )
 RIGHT_TEXT = " Passt das so?"
-YES_OR_NO_TEXT = "Kurz ja oder nein: {text} Passt das so?"
+YES_OR_NO_TEXT = "Sag kurz ja oder nein: {text} Passt das so?"
 OTHER_NAME_TEXT = " Heißt es anders, schreib: Nein, …"
 EVERYDAY_CORRECTION_TEXT = (
     " {word} ist auch ein Alltagswort. Ist es wirklich der Name, sag erst nein und schreib danach: {sentence}"

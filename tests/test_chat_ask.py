@@ -92,7 +92,7 @@ def family(empty: Family) -> Family:
 
 SATURDAY = (
     "Sa 16.01.: 10:00 „Turnen“ · 15:00 „Geburtstag bei Ben“{more}\n"
-    "6 Geschenk besorgen (Geburtstag bei Ben), offen, noch frei\n"
+    "6 Geschenk besorgen (Geburtstag bei Ben), macht noch niemand\n"
     "7 Kuchen backen (Geburtstag bei Ben), offen, für Jonas"
 )
 VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
@@ -161,6 +161,7 @@ def test_3_1_a_sentence_like_it_goes_on_as_before(
     is_once = chat_match._is_letter(message) or chat_match._is_a_number(message)
     script = (UNCLEAR,) if is_once else (UNCLEAR, NO_MATCH)
     said = family.say(message, *script)
+    family.say("Hilfe")  # so that it is again the first one moss does not understand
     monkeypatch.setattr(chat_ask, "claim", lambda *_: None)
     assert family.say(message, *script) == said
 
@@ -345,7 +346,7 @@ def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
     tent, oven, candles = empty.steps(number)
     memory.change_step(empty.conn, M1, oven, "drop", NOW)
     memory.change_step(empty.conn, M1, candles, "done", NOW)
-    late = f"{tent} Zelt leihen (Sommerfest), offen seit Mi 13.01., noch frei"
+    late = f"{tent} Zelt leihen (Sommerfest), offen seit Mi 13.01., macht noch niemand"
     today = f"Fr 15.01.: {late}\n{candles} Kerzen holen (Sommerfest), erledigt am Fr 15.01."
     assert empty.say("Was ist heute?") == f"{today}\n{MORE}\n{NO_CALENDAR}"
     assert empty.say("Was ist noch offen?") == late
@@ -355,7 +356,7 @@ def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
     fixed = (step("Zelt abholen", due_on=before, due_fixed=True),)
     [pick_up] = empty.steps(active(empty.conn, plan("Zeltlager", target_on=ZOO + timedelta(days=9), steps=fixed)))
     assert empty.say("Was ist überfällig?") == (
-        f"{pick_up} Zelt abholen (Zeltlager), offen seit Mi 13.01., noch frei\n{still}"
+        f"{pick_up} Zelt abholen (Zeltlager), offen seit Mi 13.01., macht noch niemand\n{still}"
     )
     memory.change_step(empty.conn, M1, pick_up, "drop", NOW)
     memory.change_step(empty.conn, M1, tent, "done", NOW)
@@ -529,9 +530,9 @@ def test_3_9_a_question_in_a_talk_about_a_proposal_is_no_answer(family: Family, 
     number = add(family.conn, plan("Sommerfest", questions=("Wo feiert ihr?",)))
     assert "Wo feiert ihr?" in family.say(f"zeig {number}")
     said = family.say(question)
-    assert "Ist notiert" not in said and "komme ich nicht mit" not in said
+    assert "Notiert" not in said and "komme ich nicht mit" not in said
     assert chat_plans.in_talk(M1, NOW)
-    assert family.say("Zu Hause").startswith("Ist notiert für „Sommerfest“: „Zu Hause“.")
+    assert family.say("Zu Hause").startswith("Notiert für „Sommerfest“: „Zu Hause“.")
 
 
 def test_3_10_while_moss_asks_about_the_family_everything_is_as_before(

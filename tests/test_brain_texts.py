@@ -125,14 +125,15 @@ def test_f16_a_fault_of_our_own_and_the_pause(w: World) -> None:
 
 
 def test_f16_without_a_release_or_an_access_it_is_as_before(w: World) -> None:
-    assert say(w, OPEN, released=False) == say(w, OPEN, access=False) == UNKNOWN
+    assert say(w, OPEN, released=False) == UNKNOWN
+    assert say(w, OPEN, access=False) == cli_text.UNKNOWN_AGAIN_TEXT
 
 
 def test_family_a_damaged_memory_says_that_it_needs_repair(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory, "lists_intact", lambda conn: False)
     assert say(w, OPEN) == DAMAGED
     assert say(w, ASKS, delay=1) == WHEN
-    assert say(w, SENTENCE, delay=2).startswith("Ich erinnere dich am ")
+    assert say(w, SENTENCE, delay=2).startswith("Soll ich dich am ")
 
 
 def test_family_a_locked_database_is_not_called_a_damage(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,9 +143,7 @@ def test_family_a_locked_database_is_not_called_a_damage(w: World, monkeypatch: 
     with monkeypatch.context() as patch:
         patch.setattr(memory, "names", locked)
         assert say(w, OPEN) == DOWN
-    assert say(w, OPEN, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"), delay=1).startswith(
-        "Ich erinnere dich am "
-    )
+    assert say(w, OPEN, Reading("erinnerung", "morgen um 15 Uhr", "das Paket"), delay=1).startswith("Soll ich dich am ")
 
 
 def test_family_reminders_still_come_while_the_memory_is_damaged(w: World) -> None:
@@ -187,7 +186,7 @@ def test_f16_every_cell_of_the_table(reason: str, reply: str) -> None:
 def test_d10_the_question_for_the_time_names_the_text_and_shows_a_sentence_the_code_understands(w: World) -> None:
     assert say(w, ASKS, Reading("erinnerung", "bald", "das Paket")) == WHEN_PARCEL
     example = WHEN_PARCEL.split("zum Beispiel: ")[1]
-    assert say(w, example, delay=1).startswith("Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr: „das Paket“")
+    assert say(w, example, delay=1).startswith("Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „das Paket“ erinnern?")
 
 
 @pytest.mark.parametrize("text", [cli_text.HEALTH_TEXT, QUOTA, DAMAGED, WHEN])

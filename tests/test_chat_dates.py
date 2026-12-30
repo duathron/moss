@@ -157,7 +157,7 @@ def test_what_is_said_of_an_appointment(
     said = [(one.title, one.old_on, one.state, one.new_on, one.new_at) for one in keep.said_dates(w.conn, M2)]
     assert said == ([] if kept is None else [kept])
     if kept is not None:
-        assert say(w, "zurück").startswith("Ist zurückgenommen.")
+        assert say(w, "zurück").startswith("Zurückgenommen.")
         assert keep.said_dates(w.conn, M1) == ()
 
 
@@ -329,7 +329,7 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
     unknown = say(w, "nimm 999 mit auf 08.02.")
     assert say(w, f"nimm {hidden} mit auf 08.02.") == unknown.replace("999", str(hidden))
     assert say(w, command).endswith(
-        f"Rückwärts geht das nicht. Doch der alte Tag? Schreib: nimm {number} mit auf 04.02."
+        f"Das kann ich nicht zurücknehmen. Doch der alte Tag? Schreib: nimm {number} mit auf 04.02."
     )
     assert stored_plan(w, number).target_on == d("02-08")
     assert say(w, "Fasching ist jetzt am 4.2.").endswith(f"mitnehmen: nimm {number} mit auf 04.02.")
@@ -398,7 +398,7 @@ def test_away_for_both_or_the_other_one(
     assert entered in told(live, M2, "01-16 06:45")
     assert "eingetragen" not in told(live, M2, "01-17 06:45")  # only once
     say(w, f"Vergiss {theirs}", member=M2)
-    assert say(w, "ja", member=M2).startswith("Ist vergessen")
+    assert say(w, "ja", member=M2).startswith("Vergessen")
     assert theirs not in {one.number for one in keep.absences(w.conn, M1, date.min, date.max)}
 
 
@@ -408,7 +408,7 @@ def test_away_for_both_or_the_other_one(
 def test_the_kita_is_closed_in_a_sentence(w: World) -> None:
     changes_nothing(w, "Kita ist am 4.2. nicht zu", "Kita ist am 4.2. vielleicht zu", "die Kita ist zu weit weg")
     for text in ("Kita ist am 4.2. zu", "am 4.2. hat die Kita geschlossen"):
-        asked = say(w, text).removeprefix("Die Frage von eben hat sich erledigt.\n")
+        asked = say(w, text).removeprefix("Die Frage von eben gilt nicht mehr.\n")
         assert asked.startswith("Kita zu, 1 Tag: Do 04.02.") and "„Fasching in der Kita“" in asked
     assert "Schreib: Kita zu 15.01. oder Kita zu 22.01." in say(w, "die Kita ist am Freitag zu")
     assert not keep.closures(w.conn, M1, date.min)

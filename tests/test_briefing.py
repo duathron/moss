@@ -218,8 +218,8 @@ def test_the_week_with_every_block(world: World) -> None:
         "Kommt bald, vorbereitet habe ich dafür nichts: „Straßenfest“, Mo 01.03.\n\n"
         f"Meine Vorschläge, einen ganz lesen: zeig {new}\n"
         f"{new} U7 (Lena), 15.11.2026 bis spätestens 14.06.2027\n"
-        f"{zoo} Zoo, etwa Sa 03.04.\n"
-        f"{asked} Sommerschuhe, So 28.03., ich frage zum letzten Mal\n\n"
+        f"{zoo} „Zoo“, etwa Sa 03.04.\n"
+        f"{asked} „Sommerschuhe“, So 28.03., ich frage zum letzten Mal\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
         f"Schreib zum Beispiel: erledigt {old} oder ich {termin}"
@@ -255,7 +255,7 @@ def test_w1_three_of_each_group_and_the_rest_as_a_number(world: World, count: in
         propose(world, plan(f"Chat {n}", target_on=d("05-01")), by=M2)
     text = weekly(world, M1, "02-21")
     more = max(count - 3, 0) * 2
-    assert len(re.findall(r"\n\d+ (?:Idee|Chat)", text)) == min(count, 3) * 2
+    assert len(re.findall(r"\n\d+ (?:„Idee|Chat)", text)) == min(count, 3) * 2
     assert (f"und {more} weitere, alle zeigt: zeig" in text) == (more > 0)
 
 
@@ -512,7 +512,7 @@ def test_x3_a_checkup_that_is_overdue(world: World) -> None:
     exam = plan("U7", kind="checkup", occasion="U7", origin="code", about=child, target_on=d("02-01"))
     exam = replace(exam, end_on=d("06-14"), steps=(step("Termin für die U7 machen", due_on=d("02-02")),))
     add(world, exam, private=True)
-    line = "Termin für die U7 machen ({}), seit Di 02.02., spätestens am 14.06.2027, noch frei"
+    line = "Termin für die U7 machen ({}), seit Di 02.02., spätestens am 14.06.2027, macht noch niemand"
     assert line.format("Lena") in daily(world, M1, "02-03")
     assert line.format("Lena") in weekly(world, M1, "02-07")
     assert memory.forget(world.conn, M1, entry_id=child)
@@ -529,7 +529,7 @@ def test_x4_who_does_it(world: World) -> None:
     assert "(Plan Kerzen), Jonas\n" in daily(world, M1, "02-02")
     assert "(Plan Kerzen), du\n" in daily(world, M2, "02-02")
     world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
-    assert "(Plan Kerzen), noch frei\n" in daily(world, M1, "02-02")
+    assert "(Plan Kerzen), macht noch niemand\n" in daily(world, M1, "02-02")
 
 
 def test_x5_the_longest_proposal_is_whole(world: World) -> None:
@@ -601,12 +601,12 @@ def test_a_week_beyond_the_most_gets_shorter_step_by_step(world: World) -> None:
         found = week(events)
         text = found.text
         fixed = len(re.findall(r"\d Frist \d+ für", text)), sum(f"{n} Abgabe" in text for n in late)
-        steps = ("(Vorhaben" not in text, " Zirkus" not in text, "„Bald 1" not in text, fixed == (3, 3))
+        steps = ("(Vorhaben" not in text, "„Zirkus“" not in text, "„Bald 1" not in text, fixed == (3, 3))
         assert steps == tuple(sorted(steps, reverse=True)), text  # in this order
         assert (
             text.count("„Termin ") == events and "„Impfung“" in text and "„Nur eine Idee“" in text and min(fixed) >= 3
         )
-        assert bool(found.named) is (" Zirkus" in text)
+        assert bool(found.named) is ("„Zirkus“" in text)
         assert found.for_later == (
             "Was diese Woche noch zusammenhängt: Zusammenhang 1. Zusammenhang 2." if steps[2] else ""
         )

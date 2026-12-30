@@ -67,13 +67,14 @@ FAILED_TEXT: Final = (
 )
 # that question shows more than these, so the line says which ones it counts
 COUNTED_TEXTS: Final = (
-    "Von früher ist noch 1 Schritt frei, ein Vorschlag von mir. Alles Offene zeigt: Was ist offen?",
-    "Von früher sind noch {n} Schritte frei, alles Vorschläge von mir. Alles Offene zeigt: Was ist offen?",
+    "1 älteren Schritt hat noch niemand übernommen, ein Vorschlag von mir. Alles Offene zeigt: Was ist offen?",
+    "{n} ältere Schritte hat noch niemand übernommen, alles Vorschläge von mir. Alles Offene zeigt: Was ist offen?",
 )
 SOON_TEXTS: Final = (
-    "Für {title} ({day}) ist von früher noch 1 Schritt frei: zeig {plan}",
-    "Für {title} ({day}) sind von früher noch {n} Schritte frei: zeig {plan}",
+    "Für {title} ({day}) ist 1 älterer Schritt noch nicht übernommen: zeig {plan}",
+    "Für {title} ({day}) sind {n} ältere Schritte noch nicht übernommen: zeig {plan}",
 )
+NOBODY_TEXT: Final = "macht noch niemand"
 MOST_SOON: Final = 3  # plans with such a line, the steps of all others stay in the number of `COUNTED_TEXTS`
 USEFUL_TEXT: Final = "War letzte Woche etwas Nützliches von mir dabei? Sag: nützlich oder nichts dabei."
 
@@ -243,7 +244,7 @@ def _name(conn: sqlite3.Connection, member_id: int, other: int | None) -> str:
 def _who(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
     """Whose step it is, and for a journey whom it is offered to. Until a yes it stays with the first."""
     if item.owner != "member":
-        return "ihr beide" if item.owner == "both" else "noch frei"
+        return "ihr beide" if item.owner == "both" else NOBODY_TEXT
     who = "du" if item.member_id == member_id else _name(conn, member_id, item.member_id)
     offer = keep.offers(conn, member_id, today).get(item.number)
     if offer is None:
@@ -416,6 +417,7 @@ def daily_text(
     last: str = "",
     knows: bool = False,
     evening: Collection[int] = (),
+    read_on: date | None = None,
     beside: Beside = lambda found: "",
     usually: Usually = lambda item: "",
 ) -> str:
@@ -426,6 +428,7 @@ def daily_text(
     `last`: a question that stands below everything else.
     `knows`: this person has read already how many steps nobody has taken.
     `evening`: the steps moss asks about this evening. How to answer stands there, so not here too.
+    `read_on`: the day of the last morning before this one. None: it was yesterday.
     What waits only since a day that moss has guessed is counted if the morning gets too long, and beyond `MOST` also
     what is due or overdue, down to `LEAST_OVER` of each.
     """
@@ -459,8 +462,9 @@ def daily_text(
 
     def text() -> str:
         shown = [item for _, item, _ in steps]
-        # an overdue step stands here every day, how to tick it off only on the first
-        news = [item for item in shown if item.on is None or item.on >= today - timedelta(days=1)]
+        # an overdue step stands here every day, how to tick it off only the first time that this parent reads it
+        before = read_on or today - timedelta(days=1)
+        news = [item for item in shown if item.on is None or item.on >= before]
         example = None if any(item.number in evening for item in shown) else _own_first(news, member_id)
         return "\n".join(
             [
@@ -671,6 +675,11 @@ def _remember_line(conn: sqlite3.Connection, member_id: int, item: Item, today: 
 
 def _proposal_blocks(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], today: date) -> list[str]:
     """What moss offers. A plan has its title here and `zeig` for the rest, everything else is whole."""
+
+    def title(number: int, text: str) -> str:
+        found = memory.entry(conn, member_id, number)
+        return chat_plans.in_a_list(text, found.content) if found and isinstance(found.content, Plan) else quote(text)
+
     blocks = []
     for is_plan in (True, False):
         offered = [i for i in items if (i.kind == "plan") == is_plan]
@@ -682,7 +691,7 @@ def _proposal_blocks(conn: sqlite3.Connection, member_id: int, items: Sequence[I
             titles = {i.number: _short(i.text, _LONG_PROPOSAL) for i in shown}  # each has its number before it
             is_unclear = len({*titles.values()}) < len({i.text for i in shown})
             lines = [
-                _proposal_line(conn, member_id, i, _plain(i.text if is_unclear else titles[i.number]), today)
+                _proposal_line(conn, member_id, i, title(i.number, i.text if is_unclear else titles[i.number]), today)
                 for i in shown
             ]
         else:

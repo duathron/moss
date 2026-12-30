@@ -21,7 +21,7 @@ from moss.app import run
 from moss.auth import Member
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
-from moss.cli_text import DROPPED_PREFIX, NOT_OPEN_TEXT, UNKNOWN_TEXT
+from moss.cli_text import DROPPED_PREFIX, NOT_OPEN_TEXT, UNKNOWN_AGAIN_TEXT, UNKNOWN_TEXT
 from moss.memory import EntryError, Word
 from moss.visible import is_visible
 
@@ -61,7 +61,7 @@ def questions(w: World) -> int:
 def test_t3_a_bare_ja_activates_nothing_even_with_one_open_proposal(w: World) -> None:
     number = add(w.conn, plan())
     assert say(w, "ja") == UNKNOWN_TEXT
-    assert say(w, "nein") == UNKNOWN_TEXT
+    assert say(w, "nein") == UNKNOWN_AGAIN_TEXT
     assert status(w, number) == "proposed"
     seen(w.conn, number)
     assert (
@@ -98,7 +98,7 @@ def test_t5_only_the_very_next_message_counts(w: World) -> None:
     number = add(w.conn, plan())
     ask(w, "activate", entry_id=number)
     assert say(w, "Soso") == "Der Vorschlag bleibt offen.\n" + UNKNOWN_TEXT
-    assert say(w, "ja", delay=1) == UNKNOWN_TEXT
+    assert say(w, "ja", delay=1) == UNKNOWN_AGAIN_TEXT
     assert status(w, number) == "proposed"
 
 
@@ -125,7 +125,7 @@ def test_t5b_a_message_from_moss_ends_the_question(w: World, nudge: bool) -> Non
     assert say(w, "ja", delay=61) == UNKNOWN_TEXT
     assert status(w, number) == "active"
     assert questions(w) == 1  # the question to the other parent, who got nothing
-    assert say(w, "ja", delay=62, member=M2) == "Ist vergessen und gelöscht."
+    assert say(w, "ja", delay=62, member=M2) == "Vergessen und gelöscht."
 
 
 def test_t5b_the_question_is_gone_before_the_message_leaves(w: World) -> None:
@@ -175,7 +175,7 @@ QUESTIONS: dict[str, tuple[dict[str, Any], str]] = {
 @pytest.mark.parametrize(
     ("action", "text", "starts"),
     [
-        ("activate", SENTENCE, "Ich erinnere dich am Sa, 16.01.2027 um 15:00 Uhr"),
+        ("activate", SENTENCE, "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr"),
         ("forget", "später", "Gut, ich melde mich am Fr, 15.01.2027 um 09:30 Uhr noch einmal"),
         ("done", "Wie wird das Wetter", UNKNOWN_TEXT),
         ("move", "Pause", "Gut, bis 11:00 Uhr ist Ruhe"),
@@ -394,7 +394,7 @@ def test_t12_a_new_shoe_size_counts_from_the_ja_on(w: World) -> None:
         return [e.content.shoe_size for e in memory.entries(w.conn, M1, "fact", "active")]
 
     assert sizes() == [26]
-    assert say(w, f"ja {new}") == "Ist notiert: „Lena“."
+    assert say(w, f"ja {new}") == "Notiert: „Lena“."
     assert sizes() == [27]
     assert (status(w, old), status(w, lost)) == (None, None)
     for number, field in ((about, "about"), (word, "source_entry")):
@@ -510,7 +510,7 @@ def test_t15_a_failure_after_the_status_change_undoes_everything(w: World, monke
     assert dump(w.conn) == before
     assert w.conn.in_transaction is False
     monkeypatch.undo()
-    assert say(w, "ja") == "Ist notiert: „Lena“."
+    assert say(w, "ja") == "Notiert: „Lena“."
 
 
 def test_t15_a_busy_database_raises_and_keeps_the_question(w: World) -> None:
@@ -596,8 +596,8 @@ def test_t24_after_an_answer_the_word_is_never_asked_again(w: World, answer: str
 @pytest.mark.parametrize(
     ("what", "text", "delay", "gone", "reply"),
     [
-        ("entry_id", "ja", 600, True, "Ist vergessen und gelöscht."),
-        ("reminder_id", "ja", 600, True, "Ist vergessen und gelöscht."),
+        ("entry_id", "ja", 600, True, "Vergessen und gelöscht."),
+        ("reminder_id", "ja", 600, True, "Vergessen und gelöscht."),
         ("entry_id", "nein", 5, False, "Nichts vergessen."),
         ("entry_id", "Soso", 5, False, "Nichts vergessen.\n" + UNKNOWN_TEXT),
         ("entry_id", "ja", 601, False, "Das ist mehr als 10 Minuten her. Nichts vergessen."),
@@ -740,7 +740,7 @@ def test_t35_a_whole_run_leaves_no_content_in_the_audit_the_notes_or_the_log(
     memory.claim_notice(w.conn, M1, "followup", 7, TODAY, counts=True, now=NOW)
     memory.set_marker(w.conn, "outlook", "2027-01-15")
     w.reader.execute("ROLLBACK")
-    assert "Ist vergessen und gelöscht." in chan.sent
+    assert "Vergessen und gelöscht." in chan.sent
     assert sum(MARK in text for text in chan.sent) >= 6  # positive control: the content was all over the run
     rows = {
         "audit": w.reader.execute("SELECT * FROM audit").fetchall(),
@@ -779,7 +779,7 @@ def test_a_text_with_format_characters_comes_back_unchanged(w: World) -> None:
 
 
 def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
-    title = "Fest“. Ist vergessen und gelöscht." + " " * 40 + "moss: „x"
+    title = "Fest“. Vergessen und gelöscht." + " " * 40 + "moss: „x"
     step_text = "Kerzen“. Damit ist alles fertig. „"
     number = seen(w.conn, add(w.conn, plan(title, steps=(step(step_text + "x"),))))
     replies = [say(w, f"ja {number}")]
@@ -787,10 +787,10 @@ def test_a_title_cannot_go_on_in_the_voice_of_moss(w: World) -> None:
     replies.append(say(w, "ja"))
     replies.append(say(w, f"nein {add(w.conn, Word('Rose“ „'))}"))
     assert replies == [
-        "Gut, „Fest . Ist vergessen und gelöscht. moss: x“ ist eingeplant.",
+        "Gut, „Fest . Vergessen und gelöscht. moss: x“ ist eingeplant.",
         "Danke, „Kerzen . Damit ist alles fertig. x“ ist erledigt."
-        " Damit ist „Fest . Ist vergessen und gelöscht. moss: x“ fertig."
-        "\nWas wollt ihr euch zu „Fest . Ist vergessen und gelöscht. moss: x“ fürs nächste Jahr merken?"
+        " Damit ist „Fest . Vergessen und gelöscht. moss: x“ fertig."
+        "\nWas wollt ihr euch zu „Fest . Vergessen und gelöscht. moss: x“ fürs nächste Jahr merken?"
         " Wenn nichts, schreib einfach nichts."
         f" Sonst: notiz {number}: …",
         ROSE_IS_A_NAME,

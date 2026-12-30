@@ -213,7 +213,7 @@ def test_16_a_late_answer_names_the_time_of_the_server(chat: Chat, sent: str, ab
     got["envelope"]["timestamp"] = got["envelope"]["dataMessage"]["timestamp"] = phone
     [answer] = chat.get("01-15 09:00", got, f"01-15 {sent}")
     assert answer.startswith(above) and ("Zu deiner Nachricht" in answer) is bool(above)
-    assert "Ich erinnere dich am Sa, 16.01.2027 um 15:00" in answer
+    assert "Soll ich dich am Sa, 16.01.2027 um 15:00" in answer
     assert SAVED in chat.say("01-15 09:01", "ja")
 
 
@@ -383,7 +383,7 @@ def test_the_real_start_a_reminder_from_the_sentence_to_the_receipt(home: Path, 
 
     first = chat("02-02 12:00", (STRANGER, SENTENCE, 1), (MIKA, SENTENCE, 1), (MIKA, "ja", 60))
     assert [to for to, _ in first] == [[MIKA]] * 3
-    assert first[0][1].startswith("Hallo!") and "Passt das so?" in first[1][1]
+    assert first[0][1].startswith("Hallo!") and "“ erinnern?" in first[1][1]
     assert SAVED in first[2][1]
     conn = sqlite3.connect(path)
     conn.execute("UPDATE app_meta SET value = '2027-02-03' WHERE key = 'daily-1'")  # the briefing of that day is out

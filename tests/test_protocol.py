@@ -450,7 +450,7 @@ def test_a_private_word_in_a_sentence_of_moss_locks_nothing(on: Desk) -> None:
     ):
         noted = on.noted(text)
         assert noted[0] == "nobody" and cli_text.UNKNOWN_TEXT in noted[3], text
-    assert on.noted("Erinnere mich morgen um 9 an das Paket")[3].endswith("Passt das so?")
+    assert on.noted("Erinnere mich morgen um 9 an das Paket")[3].endswith("“ erinnern?")
     # the word of the parent counts, and so does what moss quotes
     assert on.noted("Erinnere mich morgen um 9 an die Nachhilfe") == LEFT_OUT
     protocol._left_out.clear()

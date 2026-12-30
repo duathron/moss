@@ -145,9 +145,10 @@ def _thinks_at_once(engine: brain.Engine | None) -> bool:
 
 
 _PARTS: Final = re.compile(r"[.!;,\n]")
-_CLEAR_YES: Final = r"passt|einplanen|plane? (?:(?:es|das|alles|bitte) )*ein"
+_CLEAR_YES: Final = r"(?:(?:das|es|so) )?passt|einplanen|plane? (?:(?:es|das|alles|bitte) )*ein"
 _ANY_YES: Final = re.compile(
-    rf"(?:(?:und|dann|also|gut|super|prima|danke|ja|ok|okay) )*(?P<yes>{_CLEAR_YES}|ja|jo|jep|ok|okay)"
+    r"(?:(?:und|dann|also|gut|super|prima|danke|ja|ok|okay) )*"
+    rf"(?P<yes>{_CLEAR_YES}|mache? (?:das|es)|ja|jo|jep|ok|okay)"
     r"(?: (?:so|alles|bitte|danke|fuer (?:mich|uns)))*"
 )
 _ASKS_OPENLY: Final = re.compile(  # "Wollt ihr", "am Wochenende", "wieder" and "etwas, was" ask for a yes or a no
@@ -592,7 +593,7 @@ def _with_answers(
             texts = keep.answers(conn, member_id).get(now_at, ())
             is_for_both = not taken.entry.private and bool(texts) and not any(one.is_own for one in texts)
             read = "Das lest ihr beide." if is_for_both and chat_plans.BOTH_READ not in shown_now else ""
-            begins = "Alles klar" if is_short else f"Ist notiert für {quote(taken.plan.title)}"
+            begins = "Alles klar" if is_short else f"Notiert für {quote(taken.plan.title)}"
             understood = f"{begins}: {_some(taken.kept)}. {read}".strip()
             lines = [taken.left_out, understood, shown_now]
     elif is_open and len(taken.kept) >= MANY_AT_ONCE:

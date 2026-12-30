@@ -269,7 +269,7 @@ def test_the_first_day_in_its_order(tmp_path: Path) -> None:
     asked = home.say("Turnbeutel für Mika, Geschenk")  # without the two words in front
     assert "Turnbeutel für Mika" in asked and settling.TIME_TEXT[:20] not in asked
     kept = home.say("ja")
-    assert "Ist notiert" in kept and kept.endswith(settling.TIME_TEXT.format(time="06:45"))
+    assert "Notiert" in kept and kept.endswith(settling.TIME_TEXT.format(time="06:45"))
     assert [one.text for one in keep.thoughts(home.conn, M1)] == ["Turnbeutel für Mika", "Geschenk"]
     assert keep.thoughts(home.conn, M2) == ()
     for wrong in ("um 18", "5:59", "11:01 Uhr"):

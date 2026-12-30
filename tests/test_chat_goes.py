@@ -377,7 +377,5 @@ def test_a_waiting_yes_does_not_touch_what_the_other_has_said_since(live: Live, 
     say(w, "zum elternabend geh ich", member=M2)
     say(w, "ja", member=M2)
     reply = say(w, "ja")
-    assert reply.startswith(
-        "Ist notiert: „Elternabend Kita“, Mo 25.01.: Jonas geht hin.\nDas hat sich inzwischen geändert"
-    )
+    assert reply.startswith("Notiert: „Elternabend Kita“, Mo 25.01.: Jonas geht hin.\nDas hat sich inzwischen geändert")
     assert entered(w) == [("01-25", "go", "one", M2, 0)]

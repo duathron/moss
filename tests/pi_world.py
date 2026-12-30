@@ -44,7 +44,7 @@ def start_moss():
     # What a start of moss leaves: the database in the schema of this version, and a sign of life, if it runs.
     if is_there("runs"):  # systemd starts nothing twice, and the one that runs goes on giving signs
         time.sleep(1.01)
-        (world / "var/lib/moss/leben/moss").write_text("1800000000")
+        (world / "var/lib/moss/leben/moss").write_text(str(int(time.time())))
         return
     env = {"PYTHONPATH": str(moss / "src"), "PATH": "/usr/bin:/bin"}
     code = "import pathlib, sys; from moss import store; store.open_store(pathlib.Path(sys.argv[1]), create=False)"
@@ -52,7 +52,7 @@ def start_moss():
     (world / "runs").write_text(os.readlink(moss))
     if done.returncode == 0 and not (moss / "broken").exists():
         time.sleep(1.01)  # the bash of the Mac compares times in whole seconds
-        (world / "var/lib/moss/leben/moss").write_text("1800000000")
+        (world / "var/lib/moss/leben/moss").write_text(str(int(time.time())))
 
 
 if name == "id":
@@ -110,7 +110,9 @@ elif name == "systemctl" and args[0] == "show":
     what = args[args.index("-p") + 1]
     told = json.loads((world / "units.json").read_text()) if is_there("units.json") else {}
     state = "inactive" if moss.is_symlink() and not is_there("runs") else "active"
-    print(told.get(args[-1], {}).get(what) or {"ActiveState": state, "Result": "success"}.get(what, ""))
+    usual = {"ActiveState": state, "Result": "success", "ActiveEnterTimestampMonotonic": "900000000"}  # of 1000 seconds
+    usual["InvocationID"] = "muster" if is_there("runs") else ""
+    print(told.get(args[-1], {}).get(what) or usual.get(what, ""))
 elif name == "systemctl" and args[0] == "daemon-reload" and is_there("second-window"):  # starts what ran before
     os.rename(world / "ran", world / "runs")
 elif name == "systemctl" and moss.is_symlink() and "moss.target" in args:
@@ -128,8 +130,28 @@ elif name == "flock":
     sys.exit(1 if is_there("locked") else 0)
 elif name == "apt-get":
     sys.exit(1 if is_there("no-net") else 0)
+elif name == "dpkg-query":
+    print("not-installed" if is_there("no-package") else "installed")
+elif name == "systemctl" and args[:2] == ["start", "moss-upload.service"]:
+    if not is_there("google"):
+        sys.exit(1)
+    (world / "var/lib/moss-stand/upload").mkdir(parents=True, exist_ok=True)
+    (world / "var/lib/moss-stand/upload/gut").touch()
 elif name == "systemd-run":
     at = args.index("--")
+    if is_there("google") and {"moss.calendar", "moss.drive"} & set(args):  # Google: a file instead of the network
+        if "--login" in args:
+            home = next(one for one in args if one.startswith("Environment=HOME=")).split("=", 2)[2]
+            token = "google-drive-token.json" if "moss.drive" in args else "google-token.json"
+            if is_there("login-fails"):  # once
+                os.rename(world / "login-fails", world / "login-failed")
+                sys.exit("moss-calendar: Google hat nicht geantwortet. Bitte noch einmal.")
+            print("Öffne diese Adresse im Browser, wähle das moss-Konto und erlaube nur das Lesen der Kalender.")
+            print("Ich warte zehn Minuten, Strg-C bricht ab.\n\nhttps://accounts.example/muster\n\nAngemeldet.")
+            (pathlib.Path(home) / ".config/moss").mkdir(parents=True, exist_ok=True)
+            (pathlib.Path(home) / ".config/moss" / token).write_text("{}")
+            sys.exit(0)
+        args += ["--file", str(world / "google")]
     if any(one.endswith("/has_account.py") for one in args):  # the path of the socket would be too long here
         bridge = (world / "opt/moss/signal-cli").read_text()
         if "rebuilds" in bridge:  # the data of the account: an older bridge never reads them again
@@ -144,15 +166,37 @@ elif name == "systemd-run":
     env = dict(line.split("=", 1)[1].split("=", 1) for line in [*wall, *given] if line.startswith("Environment="))
     env["PATH"] = "/usr/bin:/bin:/opt/homebrew/bin"
     folder = env["TMPDIR"] = tempfile.mkdtemp(prefix="pi-", dir="/tmp")  # PrivateTmp
-    status = subprocess.call(args[at + 1:], env=env)
+    line = b""
+    # Python would take all that is in a pipe, not only its line as at a terminal.
+    if "--allow" in args and not os.isatty(0):
+        while not line.endswith(b"\n") and (letter := os.read(0, 1)):
+            line += letter
+    status = subprocess.run(args[at + 1:], env=env, **({"input": line} if line else {})).returncode
     for home in pathlib.Path(folder).glob("*/private-keys-v1.d"):
         subprocess.call(["gpgconf", "--homedir", str(home.parent), "--kill", "all"], env=env)
     shutil.rmtree(folder)
     sys.exit(status)
 """
+SSHD = r"""#!PYTHON -I
+import json, pathlib, re, sys
+world = pathlib.Path("WORLD")
+with open(world / "calls.jsonl", "a") as log:
+    log.write(json.dumps(["sshd", *sys.argv[1:]]) + "\n")
+text = "\n".join(path.read_text() for path in sorted((world / "etc/ssh/sshd_config.d").glob("*.conf")))
+if "Broken" in text:
+    sys.exit(255)
+if "-T" in sys.argv:
+    user = re.search("user=([^,]*)", sys.argv[-1])[1]
+    ours = (world / "included").exists() and user == "moss-abholen"
+    found = re.search("AuthorizedKeysFile (.*)", text) if ours else None
+    print("passwordauthentication no")
+    print("\n".join(re.findall("AllowUsers .*", text)).lower())
+    print("port 2222" if "Port 2222" in text else "port 22")
+    print("authorizedkeysfile", found[1] if found else ".ssh/authorized_keys")
+"""
 NAMES = (
     "id useradd mountpoint mount cryptsetup mkfs.ext4 fallocate install runuser timedatectl systemctl systemd-run"
-    " apt-get journalctl free mv sync stat flock dpkg fsck.ext4 logger"
+    " apt-get journalctl free mv sync stat flock dpkg dpkg-query fsck.ext4 logger"
 ).split()
 
 
@@ -192,7 +236,8 @@ class Pi:
         text = text.replace(BREW_PYTHON, sys.executable).replace("/opt/moss/aktuell/src", self.src)
         text = text.replace(MAIN, f"{self.folder}/upstream").replace("\nGEDULD=300 ", "\nGEDULD=3 ")
         text = text.replace("/dev/mapper/", f"{self.folder}/dev/")
-        moved = ("/var/lib/", "/opt/moss", "/etc/", "/run/", "/boot/", "/sys/", "/proc/", "/usr/local/")
+        text = text.replace("/usr/sbin/sshd", f"{self.folder}/bin/sshd")
+        moved = ("/dev/shm/", "/var/lib/", "/opt/moss", "/etc/", "/run/", "/boot/", "/sys/", "/proc/", "/usr/local/")  # noqa: S108
         for path in (*moved, "/home/linuxbrew"):
             text = text.replace(path, f"{self.folder}{path}")
         return text
@@ -207,13 +252,25 @@ class Pi:
                 one.chmod(0o700)
         (self.folder / "mounted").touch()
 
-    def before_set_up(self) -> None:
-        """As the owner has it before `setup.sh`: Homebrew, and moss as a clone in /opt/moss/repo."""
-        self.deploy = (self.folder / "opt/moss/aktuell").rename(self.folder / "script") / "deploy/pi"
+    def with_sshd(self) -> None:
+        """What `setup.d/20-fetch.sh` needs. The file `included` there: sshd reads our lines."""
+        (self.folder / "etc/ssh/sshd_config.d").mkdir(parents=True)
+        (self.folder / "included").touch()
+        self._program(
+            self.folder / "bin/sshd", SSHD.replace("PYTHON", sys.executable).replace("WORLD", str(self.folder))
+        )
+        self._program(self.folder / "bin/chgrp", "#!/bin/sh\n")
+
+    def with_homebrew(self) -> None:
         for name in ("bin/signal-cli", "opt/python@3.14/bin/python3.14"):
             path = self.folder / "home/linuxbrew/.linuxbrew" / name
             path.parent.mkdir(parents=True)
             self._program(path, "#!/bin/sh\n")
+
+    def before_set_up(self) -> None:
+        """As the owner has it before `setup.sh`: Homebrew, and moss as a clone in /opt/moss/repo."""
+        self.deploy = (self.folder / "opt/moss/aktuell").rename(self.folder / "script") / "deploy/pi"
+        self.with_homebrew()
         repo = self.folder / "opt/moss/repo"
         for name in ("deploy/pi/units/moss.target", "deploy/pi/mossd"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)

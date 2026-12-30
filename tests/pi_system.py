@@ -23,7 +23,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from pi_terminal import PASTES, THROWN_AWAY, paste
+from pi_terminal import PASTES, THROWN_AWAY, paste, states
 
 HERE = Path(__file__).resolve().parent.parent
 REPO = Path("/opt/moss/repo")
@@ -294,6 +294,11 @@ def real_signal_cli() -> None:
     others = [path for path in DATA.rglob("*signal-cli*") if not path.is_relative_to(DATA / "bruecke")]
     others += [path for home in ("/root", "/home") for path in Path(home).glob("**/.local/share/signal-cli")]
     check("and nowhere else", not others, others)
+    # What it leaves is what `look.py` must understand: a try without an account is never offered again.
+    tried = [path for path in (SIGNAL_DATA / "data").glob("*") if not path.name.startswith("accounts.json")]
+    shown = states(moss("setup", typed="nein\n" * 12).stdout)
+    is_right = bool(shown) and shown[0]["Signal-Konto"] == ("kaputt" if tried else "offen")
+    check("`setup` understands what the real program leaves", is_right, (tried, shown))
     look = moss("check")
     check("the wall holds with the real program", look.returncode == 0, look.stdout + look.stderr)
     if SIGNAL_DATA.exists():
@@ -551,6 +556,32 @@ def start() -> None:
     names = [Path(one).name for one in seen]
     check("the chat sees the times and cannot change them", names == ["gut", "chat", "closed"], seen)
     print(moss_good("status", "status", says="offen"))
+
+
+def guide() -> None:
+    """`mossd setup` on a device that is nearly done. It changes nothing without a yes."""
+    began = show("moss-chat", "InvocationID")
+    said = moss_good("setup", "setup", typed="nein\n" * 12, says="Das kann nur ein Mensch prüfen")
+    [first, last] = states(said)
+    good = (
+        "Datenbereich",
+        "Abgebrochenes",
+        "Einrichtung",
+        "Schlüssel für die Sicherung",
+        "Signal-Konto",
+        "Benutzername",
+    )
+    good += ("Schlüssel für Claude", "Datei von Google", "Sicherung")
+    check("it sees what is done", {first[one] for one in good} == {"fertig"}, said)
+    check("and what is not", (first["Eltern"], first["Anmeldung beim Kalender"]) == ("offen", "offen"), said)
+    check("a no changes nothing", first == last and show("moss-chat", "InvocationID") == began, said)
+    settings = Path("/etc/apt/apt.conf.d/52moss")
+    shipped = settings.read_text()
+    settings.write_text("// old\n")
+    said = moss_good("setup, a step of setup.sh", "setup", typed="ja\n" + "nein\n" * 12)
+    shown = [one["Einrichtung"] for one in states(said)]
+    check("it makes up for a step of setup.sh", (shown, settings.read_text()) == (["offen", "fertig"], shipped), said)
+    check("moss went on running", show("moss-chat", "InvocationID") == began)
 
 
 def wall() -> None:
@@ -1246,6 +1277,7 @@ def services() -> None:
     attempt(upload)
     attempt(fetch, is_possible=bool(private))
     attempt(start)
+    attempt(guide, is_possible=comes_up())
     attempt(wall)
     for row in (socket_folder, who_am_i, crash, account_watch, safety_number):
         attempt(row, is_possible=comes_up())

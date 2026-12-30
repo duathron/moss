@@ -42,7 +42,6 @@ if ! cmp -s "$HIER/de.moss.fetch.plist" "$AUFTRAG" || ! launchctl print "gui/$we
         halt "Der stündliche Auftrag ließ sich nicht einschalten. Bitte nach einem Neustart noch einmal."
 fi
 
-printf '%s\n' "Der stündliche Auftrag ist eingeschaltet. Der Pi muss diesen Mac noch kennen. Hier:" \
-    "    scp ~/.ssh/moss-abholen.pub NAME@$pi:" \
-    "Dann auf dem Pi:" \
-    "    sudo mossd set fetch-key moss-abholen.pub"
+printf '%s\n' "Der stündliche Auftrag ist eingeschaltet. Der Pi muss diesen Mac noch kennen. Das geht hier, mit deinem" \
+    "Benutzer auf dem Pi:" \
+    "    sh deploy/mac/pi.sh NAME@$pi"

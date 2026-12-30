@@ -85,8 +85,7 @@ grep -n 'PRIVATE KEY BLOCK' ~/.bash_history
 When nothing is shown any more, close the window.
 
 The public key is now in `~/moss-backup-public.asc`. It is not secret, but nobody else may change it. If moss runs on
-the Pi, bring it there as in step 4 of `docs/pi.md`: copy it into your home folder, and the command there puts it in its
-place. It does not belong in `~/.gnupg`. If moss runs on this Mac, leave it where it is.
+the Pi, step 4 of `docs/pi.md` brings it there and puts it in its place. It does not belong in `~/.gnupg`. If moss runs on this Mac, leave it where it is.
 
 ### Remove the key
 
@@ -212,7 +211,7 @@ the Pi goes on collecting and the Mac fetches the rest later.
 **Done once** (29 December 2026): the Mac has fetched from a real Pi, and `mossd status` there said `am Mac angekommen`.
 **Not tried yet:** getting a backup back from iCloud, and the deleting after 14 days.
 
-You need: moss on the Pi (`docs/pi.md`, up to step 6), iCloud Drive turned on, and the repo on the Mac. `NAME` is your user
+You need: moss on the Pi (`docs/pi.md`, up to step 5), iCloud Drive turned on, and the repo on the Mac. `NAME` is your user
 on the Pi. No `sudo` on the Mac.
 
 **On the Mac**, in the folder of the repo:
@@ -226,17 +225,11 @@ behind the command. Then bring the public half of the new key to the Pi. The oth
 but these encrypted files:
 
 ```sh
-scp ~/.ssh/moss-abholen.pub NAME@moss.local:
+sh deploy/mac/pi.sh NAME@moss.local
 ```
 
-**On the Pi:**
-
-```sh
-sudo mossd set fetch-key moss-abholen.pub
-sudo systemctl start moss-backup
-```
-
-**Good:** `Abgelegt.` The second line makes a fresh backup, so that there is something to fetch.
+Say `ja` at `Abholen durch den Mac`. **Good:** `Abgelegt.` (By hand, with the file on the Pi:
+`sudo mossd set fetch-key moss-abholen.pub`.) Is there no backup yet, make one on the Pi: `sudo mossd backup`.
 
 **On the Mac again.** Let the hourly job itself run now, wait two minutes and look at what it says. Do not start the script
 by hand instead: macOS asks for its permissions only when the job runs, and what works by hand may still fail every hour.

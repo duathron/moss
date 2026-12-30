@@ -264,12 +264,38 @@ def test_one_bad_entry_does_not_forbid_its_own_repair(pi, answer):
     assert bool(stops(pi)) == (answer == "ja")
 
 
-def test_the_step_that_belongs_to_a_version_is_said_before_the_wait(pi):
-    """After a late sign of life nobody would say it any more."""
-    pi.publish("kaputt", {"broken": ("", "x"), "deploy/pi/setup.d/30-neu.sh": ("", "true\n")})
-    done = pi.run("update", typed="ja\n")
-    assert done.returncode == 1
-    assert "gehört noch ein Schritt" in done.stdout
+STEP = """if [ "${1:-}" = --look ]; then
+    [ -e /etc/moss/neu ] || { echo "neuer Schritt"; exit 1; }
+    exit 0
+fi
+[ ! -e /etc/moss/kaputt ] || exit 1
+touch /etc/moss/neu
+"""
+
+
+@pytest.mark.parametrize("answers", ["ja", "nein", "", "fails"])
+def test_the_step_that_belongs_to_a_version_is_offered_at_the_end(pi, answers):
+    pi.with_homebrew()
+    pi.with_sshd()
+    pi.controllers.write_text("cpuset cpu io memory pids\n")
+    (pi.folder / "user").touch()
+    good(pi.set_up())
+    new = pi.publish("neu", {"deploy/pi/setup.d/30-neu.sh": ("", pi.moved(STEP))})
+    if answers == "fails":
+        (pi.folder / "etc/moss/kaputt").touch()
+    done = pi.run("update", typed=f"ja\n{answers.replace('fails', 'ja')}\n")
+    assert is_whole(pi, new)  # whatever comes of the step: the update has worked
+    assert (done.returncode, (pi.folder / "etc/moss/neu").exists()) == (int(answers == "fails"), answers == "ja")
+    assert ("sudo mossd setup" in done.stdout + done.stderr) == (answers != "ja")
+    assert ("neuer Schritt: sudo mossd setup" in pi.run("status").stdout) == (answers != "ja")
+
+
+def test_after_a_failed_update_the_guide_leads_back(broken):
+    done = broken.run("setup", typed="ja\nja\n")
+    assert "sudo mossd rollback" in done.stdout
+    assert "== Abgebrochenes" in done.stdout
+    assert is_whole(broken, broken.first)
+    assert "Mach mit ihr weiter: sudo mossd setup" in done.stderr  # the rest belongs to the other version
 
 
 def test_another_window_that_starts_the_old_version_does_not_count(pi):

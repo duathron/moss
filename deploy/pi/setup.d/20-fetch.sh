@@ -1,6 +1,7 @@
 #!/bin/sh
 # Called by setup.sh: the user, the rights and the lines for sshd with which the Mac fetches the encrypted backups
 # (docs/backup.md, step 5). It may run again at any time. Without the key of the Mac nobody can log in as this user.
+# With `--look` it changes nothing and says whether a run is missing.
 set -eu
 umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -16,6 +17,15 @@ halt() {
     printf 'Angehalten: %s\n' "$*" >&2
     exit 1
 }
+
+if [ "${1:-}" = --look ]; then
+    if id moss-abholen >/dev/null 2>&1 && [ -d /var/lib/moss-abholen ] && [ -g "$AUSGANG" ] &&
+        cmp -s "$HIER/sshd-moss.conf" "$CONF"; then
+        exit 0
+    fi
+    echo "Abholen der Sicherung"
+    exit 1
+fi
 
 printf '== Abholen der Sicherung\n'
 id moss-abholen >/dev/null 2>&1 ||

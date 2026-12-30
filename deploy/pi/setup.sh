@@ -3,6 +3,9 @@
 #
 # It may run again at any time: what is there stays. An encrypted data area that exists is never formatted and never
 # deleted. The first run changes the system and asks for a restart, the second one does the rest.
+#
+# With `--look` it changes nothing and names what a run would still have to do; 0: nothing. `mossd` asks it that way.
+# So whatever is added below must be looked for in `nachsehen` too, and every script in setup.d must know `--look`.
 set -eu
 umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -16,12 +19,83 @@ AUSGANG=/var/lib/moss-ausgang
 TRESOR=/var/lib/moss-tresor.img
 GROESSE=8G
 CMDLINE=/boot/firmware/cmdline.txt
+# systemd-timesyncd brings the wait for the clock (below). It takes the place of chrony, if that is there.
+PAKETE="gnupg git curl cryptsetup unattended-upgrades systemd-timesyncd"
+UHR=systemd-time-wait-sync.service
+ORDNER="daten bruecke chat signal kalender leben"
 
 sag() { printf '%s\n' "$*"; }
 halt() {
     printf 'Angehalten: %s\n' "$*" >&2
     exit 1
 }
+
+# ---- the settings of the system
+
+NUR_SEHEN=""
+OFFEN=0
+fehlt() {
+    sag "$1"
+    OFFEN=1
+}
+lege() { # lege FILE: what comes in becomes this file. In a look: does it say exactly that already?
+    if [ -n "$NUR_SEHEN" ]; then
+        cmp -s - "$1" || fehlt "$1"
+    else
+        mkdir -p "$(dirname "$1")"
+        cat >"$1"
+    fi
+}
+einstellungen() {
+    # Security updates by themselves, without a restart. The kernel comes from Raspberry Pi, not from Debian.
+    lege /etc/apt/apt.conf.d/52moss <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"; };
+Unattended-Upgrade::Origins-Pattern { "origin=Raspberry Pi Foundation,codename=${distro_codename}"; };
+Unattended-Upgrade::Automatic-Reboot "false";
+EOF
+    # Logs survive a restart and stay small. The number puts this after the file of Raspberry Pi OS that says `volatile`.
+    lege /etc/systemd/journald.conf.d/50-moss.conf <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=100M
+EOF
+    # Swap in memory only: nothing of the family gets from there onto the card.
+    lege /etc/rpi/swap.conf.d/50-moss.conf <<'EOF'
+[Main]
+Mechanism=zram
+EOF
+}
+
+# ---- only look
+
+nachsehen() {
+    for paket in $PAKETE; do
+        [ "$(dpkg-query -W -f='${db:Status-Status}' "$paket" 2>/dev/null)" = installed ] || fehlt "$paket"
+    done
+    systemctl is-enabled --quiet "$UHR" || fehlt "$UHR"
+    einstellungen
+    grep -qw memory /sys/fs/cgroup/cgroup.controllers || fehlt "Speichergrenzen"
+    id moss >/dev/null 2>&1 || fehlt "Benutzer moss"
+    [ -x /opt/moss/signal-cli ] || fehlt /opt/moss/signal-cli
+    [ /usr/local/sbin/mossd -ef "$PROGRAMM/deploy/pi/mossd" ] || fehlt /usr/local/sbin/mossd
+    anders=$(cd "$PROGRAMM/deploy/pi/units" && find . -type f | while read -r name; do
+        cmp -s "$name" "/etc/systemd/system/$name" || echo "$name"
+    done)
+    [ -z "$anders" ] || fehlt "Dienste"
+    for ordner in $ORDNER; do
+        [ -d "$DATEN/$ordner" ] || ! mountpoint -q "$DATEN" || fehlt "$DATEN/$ordner"
+    done
+    for schritt in "$PROGRAMM"/deploy/pi/setup.d/*.sh; do
+        [ ! -f "$schritt" ] || sh "$schritt" --look || OFFEN=1
+    done
+}
+if [ "${1:-}" = --look ]; then
+    NUR_SEHEN=ja
+    nachsehen
+    exit "$OFFEN"
+fi
 
 # ---- before anything is changed
 
@@ -38,37 +112,14 @@ export DEBIAN_FRONTEND=noninteractive
 # The automatic updates may be at work: wait for them. Without a terminal of its own dpkg shows no progress in lines.
 still() { apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0 "$@" </dev/null; }
 still update
-# systemd-timesyncd brings the wait for the clock (below). It takes the place of chrony, if that is there.
-still install gnupg git curl cryptsetup unattended-upgrades systemd-timesyncd
+# shellcheck disable=SC2086  # one word for each package
+still install $PAKETE
 
 sag "== Einstellungen des Systems"
 # moss starts only when the clock has been set by the network.
-systemctl enable systemd-time-wait-sync.service
-
-# Security updates by themselves, without a restart. The kernel comes from Raspberry Pi, not from Debian.
-cat >/etc/apt/apt.conf.d/52moss <<'EOF'
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"; };
-Unattended-Upgrade::Origins-Pattern { "origin=Raspberry Pi Foundation,codename=${distro_codename}"; };
-Unattended-Upgrade::Automatic-Reboot "false";
-EOF
-
-# Logs survive a restart and stay small. The number puts this after the file of Raspberry Pi OS that says `volatile`.
-mkdir -p /etc/systemd/journald.conf.d
-cat >/etc/systemd/journald.conf.d/50-moss.conf <<'EOF'
-[Journal]
-Storage=persistent
-SystemMaxUse=100M
-EOF
+systemctl enable "$UHR"
+einstellungen
 systemctl restart systemd-journald.service
-
-# Swap in memory only: nothing of the family gets from there onto the card.
-mkdir -p /etc/rpi/swap.conf.d
-cat >/etc/rpi/swap.conf.d/50-moss.conf <<'EOF'
-[Main]
-Mechanism=zram
-EOF
 
 # The Pi 5 starts with memory limits turned off. The file must stay one line.
 if ! grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
@@ -139,7 +190,7 @@ fi
 
 # root makes only the folders whose parent belongs to root. What lies deeper is made as moss: a link planted there
 # would otherwise lead root to a foreign file.
-for ordner in daten bruecke chat signal kalender leben; do
+for ordner in $ORDNER; do
     install -d -o moss -g moss -m 0700 "$DATEN/$ordner"
 done
 install -d -o moss -g moss -m 0700 "$AUSGANG"
@@ -155,4 +206,5 @@ for schritt in "$PROGRAMM"/deploy/pi/setup.d/*.sh; do
 done
 
 sag ""
-sag "Fertig. Weiter in docs/pi.md mit Schritt 4."
+sag "Fertig."
+[ -n "${MOSSD_GUIDE:-}" ] || sag "Weiter: sudo mossd setup"

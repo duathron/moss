@@ -6,6 +6,8 @@ nur_offen
 ! unfertig || exit 1
 # shellcheck source=deploy/pi/switch.sh
 . "$HIER/switch.sh"
+# shellcheck source=deploy/pi/checks.sh
+. "$HIER/checks.sh"
 allein
 alt=$(laufend)
 ! halber_tausch || halt "Ein Tausch der Datenbank ist abgebrochen. Zuerst: sudo mossd swap"
@@ -67,10 +69,21 @@ als backup -- "$PYTHON" -P -s "$HIER/db_copy.py" machen "$DB" "$DB.vor-$neu" ||
     halt "Das Update ließ sich nicht vorbereiten. Ist die Karte voll? Die alte Version startet wieder."
 
 programm "$neu" "$alt" || exit 1 # `aufraeumen` says which command to type
-git -C "$REPO" diff --quiet "$alt" "$neu" -- deploy/pi/setup.sh deploy/pi/setup.d ||
-    sag "Zu dieser Version gehört noch ein Schritt. Sobald moss wieder läuft: sudo sh $REPO/deploy/pi/setup.sh"
 anhalten && touch "$UNFERTIG" # another window could have started the old version again, and that gives signs too
 starte_und_warte || halt "Die neue Version hat sich nicht gemeldet. Ist das Internet weg, kommt das Zeichen erst, wenn es
 wieder da ist. Nachsehen: sudo mossd status"
 rm -f "$UNFERTIG"
 sag "Fertig. moss läuft mit der Version vom $(tag_von "$neu"). Stimmt etwas nicht: sudo mossd rollback"
+
+pruefe_einrichtung
+if [[ $ZUSTAND == offen ]]; then
+    # In a shell of its own: no answer is a no, the update has worked.
+    if (ja "Zu dieser Version gehört noch ein Schritt am System. Jetzt gleich? moss läuft dabei weiter."); then
+        einrichten || halt "Dieser Schritt hat nicht geklappt. moss läuft trotzdem. Noch einmal: sudo mossd setup"
+        sag "Auch dieser Schritt ist fertig."
+    else
+        sag "Dann später: sudo mossd setup"
+    fi
+elif [[ $ZUSTAND == kaputt ]]; then
+    sag "Einrichtung: $WAS"
+fi

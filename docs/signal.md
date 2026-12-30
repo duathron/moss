@@ -43,7 +43,7 @@ account over in step 3.
 Then the account needs a neutral user name without your family name: without one, nobody can write to it first. If the
 app does not let you set one, go on without it. It is set after step 3:
 
-- on the Pi with `sudo mossd set username NAME` (`docs/pi.md`, step 5),
+- on the Pi with `sudo mossd set username NAME` (`docs/pi.md`, step 4),
 - with the blocks here, while the bridge does not run:
 
   ```sh

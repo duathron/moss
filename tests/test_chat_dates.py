@@ -394,7 +394,7 @@ def test_away_for_both_or_the_other_one(
     found = keep.absences(w.conn, M1, date.min, date.max)
     assert [(one.member_id, one.from_member) for one in found] == who
     theirs = next(one.number for one in found if one.member_id == M2)
-    entered = f"Von „Anna“ eingetragen. Stimmt das nicht, schreib: Vergiss {theirs}"
+    entered = f"Von Anna eingetragen. Stimmt das nicht, schreib: Vergiss {theirs}"
     assert entered in told(live, M2, "01-16 06:45")
     assert "eingetragen" not in told(live, M2, "01-17 06:45")  # only once
     say(w, f"Vergiss {theirs}", member=M2)

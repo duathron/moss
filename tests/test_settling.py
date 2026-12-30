@@ -329,8 +329,11 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     # the step on its day, and then only whether the week was useful
     assert home.to(M2, DAY) == ["02-03 06:45", "02-08 06:45", "02-15 06:45"]
     assert home.to(M1, DAY) == [f"{d('02-02') + timedelta(days=n):%m-%d} 06:45" for n in range(1, 14)]
-    count = briefing.COUNTED_TEXT.format(n="1 Schritt")
-    assert f"{settling.NOTHING_DUE_TEXT}\n{count}" in [text for who, _, text in home.sent if who == M1]
+    count = briefing.counted_text(1)
+    said = [text for who, _, text in home.sent if who == M1]
+    assert (
+        settling.NOTHING_DUE_TEXT in said and sum(count in text for text in said if text.startswith(DAY)) == 1
+    )  # the same number only once
     home.w.close()
 
 
@@ -356,7 +359,7 @@ def test_the_last_question_comes_on_day_13_and_none_about_who_if_there_is_only_o
     home.conn.execute("UPDATE member SET active = 1 WHERE id = ?", (M2,))
     number = todo(home.w, "Kerzen", "02-13", **MINE)
     morning = home.morning("02-13")
-    assert f"erledigt {number}." in morning and WHO in morning.splitlines()[-1]  # below everything else
+    assert f"\n{number} Kerzen" in morning and WHO in morning.splitlines()[-1]  # below everything else
 
 
 def test_another_question_in_the_briefing_goes_first(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:

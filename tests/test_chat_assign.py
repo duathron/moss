@@ -334,7 +334,7 @@ def test_a_step_and_a_reminder_about_the_same_are_one_matter(home: Any) -> None:
         h.alarm(9, ANNA, "Kostüm für Mika besorgen", ts(day(2, 6), 9))
         t = talk(h, Reading("erledigt", None, "das Outfit"), art, entry)
         said, changed = t.heard("das Outfit hängt im Schrank")
-        assert changed == [] and "\n2 „" not in said, said
+        assert changed == [] and "\n2 " not in said, said
         said, changed = t.heard("ja")
         assert changed == changes, (entry, art, said)
 

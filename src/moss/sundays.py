@@ -214,7 +214,7 @@ def about_words(conn: sqlite3.Connection, member_id: int, today: date, now: int)
         return None
     n = words[0][0]
     named = ", ".join(f"{number} {word}" for number, word in words)
-    text = f"{named} kenne ich noch nicht. Normales Wort: ja {n}. Name: nein {n}"
+    text = f"{named} kenne ich noch nicht. Ist das ein Name, schreib: nein {n}. Ein normales Wort: ja {n}"
 
     def sent(shown: tuple[int, ...]) -> None:
         for number, _ in words:

@@ -99,7 +99,7 @@ def test_a_rhythm_that_was_told_the_day_before_sends_a_morning(home: Home, is_no
     active(home.conn, swim, now=int(home.now.timestamp()))
     if is_noted:
         assert "das nächste Mal am Mi 10.02. mit „Schwimmen Mika“." in home.say(CAP)
-    assert "Morgen: „Schwimmen Mika“" in home.briefing("2027-02-09 06:45")[M1]
+    assert "Morgen: Schwimmen Mika" in home.briefing("2027-02-09 06:45")[M1]
     text = home.briefing(MORNING)[M1]
     assert text.startswith("Guten Morgen. Zu „Schwimmen Mika“ heute: ") if is_noted else text == ""
 

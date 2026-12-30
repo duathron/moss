@@ -168,7 +168,8 @@ def _question(conn: sqlite3.Connection, member_id: int, item: Item, today: date)
     """Without a question mark: a yes would mean nothing here."""
     if item.wait is None:
         raise RuntimeError("only a step that waits is asked about")
-    due, name = item.on or today, chat_load._named(conn, member_id, item)
+    due = item.on or today
+    name = chat_load._named(conn, member_id, item) if item.checkup else f"{item.number} {quote(item.text)}"
     until, day = (chat_plans.day_words(one, today) for one in (item.wait.until, due))
     whom = "" if item.wait.reason is None else f", wartet auf {quote(item.wait.reason)}"
     said = [f"{name} sollte bis {until} ruhen{whom}."]

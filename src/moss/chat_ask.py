@@ -293,7 +293,7 @@ class _Reader:
     def _child(self, plan: Plan) -> str:
         """A check-up is told apart by its child."""
         about = None if plan.about is None else memory.entry(self.conn, self.me, plan.about)
-        return "ohne Kind" if about is None else quote(memory.label(about.content))
+        return "ohne Kind" if about is None else briefing._plain(memory.label(about.content))
 
     def appointments(self, first: date, last: date) -> Iterator[_Thing]:
         for one in briefing.appointments(self.conn, self.me, first, last):
@@ -406,11 +406,11 @@ class _Reader:
                     histories[head.id] = {one.step_id: one.day for one in events if one.kind == "done"}
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
-            of = self._child(plan) if plan.kind == "checkup" else quote(plan.title)
+            of = self._child(plan) if plan.kind == "checkup" else chat_plans.in_a_list(plan.title, plan)
             offer, wait = offers.get(step.id), waits.get(step.id)
             whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
-                f"{step.id} {quote(step.text)} ({of})",
+                f"{step.id} {chat_plans.in_a_list(step.text, plan)} ({of})",
                 step.due_on,
                 step.due_on,
                 step.text,

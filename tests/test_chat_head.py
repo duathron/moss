@@ -72,8 +72,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
         "Ist notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
-        "Sonntags sage ich dir, wie viele Gedanken warten, alle zeigt: zeig Gedanken. "
-        "Teilen: gemeinsam 1. Planen: plane 1 am Freitag."
+        "Sonntags sage ich dir, wie viele Gedanken warten. Teilen oder planen geht auch: zeig 1"
     )
     assert texts(w) == ["Turnbeutel", "1,5 Liter Milch", "Geschenk für Ben"] and texts(w, M2) == []
 
@@ -153,16 +152,16 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
     )
     assert reply.splitlines() == [
         "Acht davon habe ich schon:",
-        f"{lantern} „Laterne basteln“ („Laternenfest“), bis Fr 05.02., offen",
-        f"{fest} „Laternenfest“, Mo 01.03.",
-        "„Katzenfutter“ reicht noch etwa 22 Tage",
+        f"{lantern} Laterne basteln (Laternenfest), bis Fr 05.02., noch frei",
+        f"{fest} Laternenfest, Mo 01.03.",
+        "Katzenfutter reicht noch etwa 22 Tage",
         "„Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
         "Notiert: „Der Turnbeutel bleibt in der Schule“",
         "Termin „Zahnarzt“, Mi 20.01. 15:30",
         "Erinnerung „Paket abholen“, Mo 18.01. um 09:00 Uhr",
-        f"{note} „Fotobuch“, schon als Gedanke da",
+        f"{note} Fotobuch, schon als Gedanke da",
         # a proposal can still be refused, so the point is kept
-        f"Neu für mich: „Grill leihen“ (ähnlich: {offered} „Sommerfest“, Sa 03.07., noch nicht bestätigt), "
+        f"Neu für mich: „Grill leihen“ (ähnlich: {offered} Sommerfest, Sa 03.07., noch nicht bestätigt), "
         "„Sportzeug“, „Oma“, „Geschenk für Ben“.",
         ASKS,
     ]
@@ -236,10 +235,10 @@ def test_1_2_what_sleeps_comes_with_the_command_that_wakes_it(w: World) -> None:
     for sunday in (3, 10):
         keep.told(w.conn, M1, [n], date(2027, 1, sunday))
     message = "Kopf leeren: Turnbeutel, Schule finden"
-    assert f"{n} „Turnbeutel“, schon als Gedanke da" in say(w, message)
+    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
     keep.told(w.conn, M1, [n], TODAY)
     assert say(w, message).splitlines()[1:3] == [
-        f"{n} „Turnbeutel“, losgelassen, wieder aufnehmen: behalte {n}",
+        f"{n} Turnbeutel, losgelassen, wieder aufnehmen: behalte {n}",
         f"{far} „Schule finden?“, noch nicht festgehalten, festhalten: behalte {far}",
     ]
     assert say(w, "zeig Gedanken").splitlines() == [
@@ -248,7 +247,7 @@ def test_1_2_what_sleeps_comes_with_the_command_that_wakes_it(w: World) -> None:
     ]
     assert say(w, "zeig Gedanken", member=M2) == f"{far} „Schule finden?“, noch nicht festgehalten"
     say(w, f"behalte {n}")
-    assert f"{n} „Turnbeutel“, schon als Gedanke da" in say(w, message)
+    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
 
 
 def test_1_2_the_two_nearest_hits_and_at_most_ten_lines(w: World) -> None:

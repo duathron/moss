@@ -138,7 +138,11 @@ def _no_room(plan: Plan, latest: date, today: date) -> str:
 
 def _named(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
     """Number and text; for a check-up the child too, because its steps read the same for every child."""
-    return briefing._step(conn, member_id, item) if item.checkup else f"{item.number} {quote(item.text)}"
+    return (
+        briefing._step(conn, member_id, item)
+        if item.checkup
+        else f"{item.number} {briefing._of_plan(conn, member_id, item, item.text)}"
+    )
 
 
 def _is_over(one: Appointment, here: datetime) -> bool:

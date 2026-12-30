@@ -62,6 +62,7 @@ _OTHER_MARKERS: Final = (
     # of the first two weeks: since when a question is not the last one of moss, when it was put off, the last thought
     *("settling-passed-*", "settling-later-*", "settling-head-*", "settling-missing-*", "settling-sunday-*"),
     *("far-tried", "far"),  # the last try of the far view, and the last one that worked
+    "counted-*",  # how many steps that nobody has taken this parent was last told of, see `briefing.counted_text`
     "question-*",  # when moss has last put a question to this parent by itself, whatever it was about
     "reported-*",  # this thought is something done that a parent has told moss for both, see `keep.Thought.is_report`
 )

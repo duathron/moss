@@ -23,10 +23,10 @@ from moss.scheduler import TZ
 
 type Make = Callable[..., Family]
 PARTY = "„Kindergeburtstag bei Emil“: morgen, Sa 16.01., 15:00 Uhr"
-PRESENT = "5 „Geschenk besorgen“ („Kindergeburtstag bei Emil“), bis Sa 16.01., offen, noch frei"
-CARD = "6 „Karte schreiben“ („Kindergeburtstag bei Emil“), offen seit Do 14.01., für Jonas"
-CAKE = "7 „Kuchen backen“ („Kindergeburtstag bei Emil“), offen seit Do 14.01., für dich"
-FORM = "9 „Zettel abgeben“ („Elternabend Kita“), bis Mi 20.01., offen, für dich"
+PRESENT = "5 Geschenk besorgen (Kindergeburtstag bei Emil), bis Sa 16.01., offen, noch frei"
+CARD = "6 Karte schreiben (Kindergeburtstag bei Emil), offen seit Do 14.01., für Jonas"
+CAKE = "7 Kuchen backen (Kindergeburtstag bei Emil), offen seit Do 14.01., für dich"
+FORM = "9 Zettel abgeben (Elternabend Kita), bis Mi 20.01., offen, für dich"
 
 
 @pytest.fixture
@@ -139,7 +139,7 @@ def test_50_four_questions_are_answered_without_claude(make: Make) -> None:
     free = f"Das ist noch frei:\n{PRESENT.removesuffix(', noch frei')}\nÜbernehmen: ich 5"
     shared = (
         "Wer was gemacht hat, zähle ich nicht. Ab jetzt ist es so verteilt:\n"
-        "Du: 7 „Kuchen backen“, 9 „Zettel abgeben“\nJonas: 6 „Karte schreiben“\nNoch niemand: 5 „Geschenk besorgen“\n"
+        "Du: 7 Kuchen backen, 9 Zettel abgeben\nJonas: 6 Karte schreiben\nNoch niemand: 5 Geschenk besorgen\n"
         "Anders verteilen: ich 6 oder beide 6"
     )
     table = {
@@ -175,7 +175,7 @@ def test_50_four_questions_are_answered_without_claude(make: Make) -> None:
     family = make()
     late = step("Zelt leihen", due_on=date(2027, 1, 28), owner="member", member_id=M1)
     active(family.conn, plan("Sommerfest", target_on=date(2027, 1, 30), steps=(late,)))
-    assert "\nDu: 7 „Kuchen backen“, 9 „Zettel abgeben“ und 1 weitere\n" in family.say("wer macht mehr")
+    assert "\nDu: 7 Kuchen backen, 9 Zettel abgeben und 1 weitere\n" in family.say("wer macht mehr")
 
 
 def test_w9_8_what_is_due_today_comes_first(make: Make) -> None:
@@ -185,7 +185,10 @@ def test_w9_8_what_is_due_today_comes_first(make: Make) -> None:
         family = make(has_plans=False)
         family.calendar([(f"2027-01-{day}", None, "10:00", name) for day, name in ((19, "Turnen"), (20, "Chor"))])
         active(family.conn, plan("Fasching", target_on=date(2027, 1, 30), steps=steps))
-        return [re.sub(r"^\d+ ", "", line).partition("“")[0] for line in family.say(text, me=me).splitlines()]
+        return [
+            re.sub(r"^\d+ ", "", line).partition("“")[0].partition(" (")[0]
+            for line in family.say(text, me=me).splitlines()
+        ]
 
     def due(text: str, day: int, owner: Any = "open", *, fixed: bool = False) -> Step:
         who = {"me": M1, "other": M2}.get(owner)
@@ -194,9 +197,9 @@ def test_w9_8_what_is_due_today_comes_first(make: Make) -> None:
     coming = ["„Kindergeburtstag bei Emil", "„Turnen", "„Chor"]
     mine, idea, old = due("Kostüm", 15, "me"), due("Schminke", 15), due("Zettel", 11, fixed=True)
     for steps, first in (
-        ((mine,), ["„Kostüm"]),
-        ((idea, mine), ["„Kostüm", "„Schminke"]),
-        ((idea, old, mine), ["„Kostüm", "„Zettel", "„Schminke"]),
+        ((mine,), ["Kostüm"]),
+        ((idea, mine), ["Kostüm", "Schminke"]),
+        ((idea, old, mine), ["Kostüm", "Zettel", "Schminke"]),
         ((due("Hut", 18, "me"), due("Bart", 12)), []),  # null controls: neither due nor a deadline
         ((due("Kostüm", 15, "other"),), []),
     ):

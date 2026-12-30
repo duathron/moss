@@ -48,7 +48,7 @@ def told(live: Live, *times: str, member: int = M1) -> str:
 
 def lines(text: str, number: int) -> list[str]:
     found = [line.removeprefix("Guten Morgen. ") for line in text.splitlines()]
-    return [line for line in found if f"{number} „" in line]
+    return [line for line in found if re.search(rf"\b{number} (?:„|[A-Z])", line)]
 
 
 def question(number: int, text: str, until: str, end: str = "Sonst steht es ab morgen wieder bei den offenen.") -> str:
@@ -72,11 +72,13 @@ def test_it_rests_until_its_day_then_one_question_and_then_it_is_open(live: Live
         assert "Fliesen" not in said and "Farbe" in said, when
     said = told(live, "01-22 06:45")
     assert lines(said, tiles) == [question(tiles, "Fliesen", "Fr 22.01.")]
-    assert lines(said, beside) == [f"Noch offen: {beside} „Farbe“ („Fest“), seit Mi 20.01., du"]
+    assert lines(said, beside) == [f"Noch offen: {beside} Farbe (Fest), seit Mi 20.01., du"]
     assert "Fliesen" not in told(live, "01-22 18:00")
     for when in ("01-23 06:45", "01-24 06:45"):
-        assert lines(told(live, when), tiles) == [f"Noch offen: {tiles} „Fliesen“ („Fest“), seit Mi 20.01., du"]
-    assert f"Noch offen:\n{tiles} „Fliesen“" in told(live, "01-24 18:00")
+        assert lines(told(live, when), tiles) == [
+            f"Noch offen: {tiles} Fliesen (Fest, Plan {tiles - 1}), seit Mi 20.01., du"
+        ]
+    assert f"Noch offen:\n{tiles} Fliesen" in told(live, "01-24 18:00")
 
 
 def test_the_question_alone_is_worth_a_briefing(live: Live) -> None:
@@ -125,7 +127,7 @@ def test_a_question_that_did_not_get_out_is_asked_the_next_morning(live: Live, i
     assert len(lines(said, tiles)) == len(lines(said, beside)) == 1
     assert ("sollte bis Fr 22.01. ruhen" in said) is not is_out
     assert ("Noch offen: " + str(tiles) in said) is is_out
-    assert f"Noch offen: {tiles} „Fliesen“" in told(live, "01-24 06:45")
+    assert f"Noch offen: {tiles} Fliesen" in told(live, "01-24 06:45")
 
 
 def test_on_the_day_it_is_due_the_question_stands_for_the_one_at_six(live: Live) -> None:
@@ -140,7 +142,7 @@ def test_a_question_that_comes_a_week_late_counts_from_its_morning(live: Live) -
     tiles = one(live.w, "Fliesen", "01-20", **MINE)
     say(live.w, f"{tiles} {CRAFT} 22.1.")
     assert question(tiles, "Fliesen", "Fr 22.01.") in told(live, "01-29 06:45")
-    assert f"Noch offen: {tiles} „Fliesen“" in told(live, "01-30 06:45")
+    assert f"Noch offen: {tiles} Fliesen" in told(live, "01-30 06:45")
 
 
 def test_a_step_due_later_says_when_it_is_its_turn(live: Live) -> None:
@@ -149,7 +151,7 @@ def test_a_step_due_later_says_when_it_is_its_turn(live: Live) -> None:
     end = "Sonst ist es am Mi 27.01. dran."
     assert question(tiles, "Fliesen", "Fr 22.01.", end) in told(live, "01-22 06:45")
     assert told(live, "01-23 06:45") == ""
-    assert f"Fällig: {tiles}" in told(live, "01-24 06:45", "01-25 06:45", "01-26 06:45", "01-27 06:45")
+    assert f"{tiles}" in told(live, "01-24 06:45", "01-25 06:45", "01-26 06:45", "01-27 06:45")
 
 
 def test_nobody_is_asked_to_take_a_step_that_rests(live: Live) -> None:
@@ -158,8 +160,11 @@ def test_nobody_is_asked_to_take_a_step_that_rests(live: Live) -> None:
     fixed = one(live.w, "Antrag", "01-26", due_fixed=True)
     say(live.w, f"{fixed} wartet bis 22.1.")
     week = told(live, "01-17 18:00")
-    ends = f"{fixed} „Antrag“ („Fest“), bis Di 26.01., wartet bis Fr 22.01."
-    assert f"Wer übernimmt das?\n{free} „Farbe“ („Fest“), bis Di 26.01.\n{ends}\n" in week and "Fliesen" not in week
+    ends = f"{fixed} Antrag (Fest, Plan {fixed - 1}), bis Di 26.01., wartet bis Fr 22.01."
+    assert (
+        f"Wer macht das?\n{free} Farbe (Fest, Plan {free - 1}), bis Di 26.01.\n{ends}\n" in week
+        and "Fliesen" not in week
+    )
 
 
 # ---- a real deadline is told all the same ------------------------------------------------------------------------
@@ -170,16 +175,18 @@ def test_a_deadline_is_told_with_whom_it_waits_for(live: Live) -> None:
     assert "nach. Die Frist am Mi 20.01. melde ich trotzdem. Das lest" in say(live.w, f"{due} {CRAFT} 22.1.")
     say(live.w, f"{rests} {CRAFT} 22.1.")
     ends = ", wartet auf „den Handwerker“ bis Fr 22.01."
-    assert f"Diese Woche:\nMi 20.01. {due} „Antrag“ („Fest“), du{ends}" in told(live, "01-17 18:00")
+    assert f"Mi 20.01.: {due} Antrag (Fest), du{ends}" in told(live, "01-17 18:00")
     said = told(live, "01-20 06:45")
-    assert f"Fällig: {due} „Antrag“ („Fest“), du{ends}" in said and "Fliesen" not in said
-    assert f"Heute noch offen: {due} „Antrag“ („Fest“){ends} Antworte" in told(live, "01-20 18:00")
-    assert f"Überfällig: {due} „Antrag“ („Fest“), seit Mi 20.01., du{ends}" in told(live, "01-21 06:45")
+    assert f"{due} Antrag (Fest), du{ends}" in said and "Fliesen" not in said
+    assert f"Heute noch offen: {due} Antrag (Fest){ends}\nSchreib" in told(live, "01-20 18:00")
+    assert f"Überfällig: {due} Antrag (Fest), seit Mi 20.01., du{ends}" in told(live, "01-21 06:45")
     said = told(live, "01-22 06:45")
     assert lines(said, due) == [
         question(due, "Antrag", "Fr 22.01.").replace("Fertig:", "Frist war am Mi 20.01. Fertig:")
     ]
-    assert lines(told(live, "01-23 06:45"), due) == [f"Überfällig: {due} „Antrag“ („Fest“), seit Mi 20.01., du"]
+    assert lines(told(live, "01-23 06:45"), due) == [
+        f"Überfällig: {due} Antrag (Fest, Plan {due - 1}), seit Mi 20.01., du"
+    ]
 
 
 def test_a_deadline_long_over_comes_back_after_its_question(live: Live) -> None:
@@ -199,7 +206,7 @@ def test_the_week_says_whom_a_deadline_waits_for_wherever_it_stands(live: Live) 
     week = told(live, "01-17 18:00")
     for heading, number in (("Überfällig", late), ("Noch offen", today)):
         [line] = week.split(f"{heading}:\n")[1].split("\n\n")[0].splitlines()
-        assert line.startswith(f"{number} „") and line.endswith(ends)
+        assert line.startswith(f"{number} ") and line.endswith(ends)
     [line] = lines(week, monday)
     assert line.startswith("Schon für Montag, 25.01.: ") and line.endswith(ends)
 
@@ -207,14 +214,12 @@ def test_the_week_says_whom_a_deadline_waits_for_wherever_it_stands(live: Live) 
 def test_a_deadline_on_the_day_of_the_question_stands_there_once(live: Live) -> None:
     due = one(live.w, "Antrag", "01-22", due_fixed=True, **YOURS)
     said = say(live.w, f"{due} {CRAFT} 22.1.")
-    assert "Dann frage ich einmal bei „Jonas“ nach." in said
+    assert "Dann frage ich einmal bei Jonas nach." in said
     live.go("01-22 06:45")
     [mine] = [text for who, _, text in live.sent if who == M1]
     [his] = [text for who, _, text in live.sent if who == M2]
     assert len(lines(his, due)) == 1 and "ruhen, wartet auf „den Handwerker“. Frist heute. Fertig" in his
-    assert (
-        mine.splitlines()[1] == f"Fällig: {due} „Antrag“ („Fest“), „Jonas“, wartet auf „den Handwerker“ bis Fr 22.01."
-    )
+    assert mine.splitlines()[1] == f"{due} Antrag (Fest), Jonas, wartet auf „den Handwerker“ bis Fr 22.01."
 
 
 # ---- what a parent types -----------------------------------------------------------------------------------------
@@ -409,7 +414,7 @@ def test_it_waits_no_longer(live: Live) -> None:
     assert say(w, f"{later} wartet nicht mehr auf den Handwerker").endswith("wieder offen. Dran ist er am Mi 27.01.")
     assert w.conn.execute("SELECT count(*) FROM step_wait WHERE reason IS NOT NULL").fetchone() == (1,)
     said = told(live, "01-16 06:45")  # overdue for long, and still it is back
-    assert lines(said, tiles) == [f"Noch offen: {tiles} „Fliesen“ („Fest“), seit So 10.01., du"]
+    assert lines(said, tiles) == [f"Noch offen: {tiles} Fliesen (Fest), seit So 10.01., du"]
     free = one(w, "Regal", "01-20", **MINE)
     assert "wartet auf niemanden. Geändert habe ich nichts." in say(w, f"{free} wartet nicht mehr")
 
@@ -455,9 +460,9 @@ def test_a_full_day_leaves_out_what_waits_longer(w: World) -> None:
     say(w, f"{fixed} {CRAFT} 22.1.")
     say(w, f"{begun} {CRAFT} 16.1.")
     said = say(w, "Land unter")
-    assert "Fliesen" not in said and f"{fixed} „Antrag“ („Fest“), heute, du\n" in said
-    assert f"{begun} „Zelt“ („Lager“), morgen, du, weil „Lager“ heute beginnt\n" in said
-    assert f"{plain} „Farbe“, heute, dann Fr 22.01." in said and f"{until} „Regal“, morgen, dann Sa 23.01." in said
+    assert "Fliesen" not in said and f"{fixed} Antrag (Fest), heute, du\n" in said
+    assert f"{begun} Zelt (Lager), morgen, du, weil „Lager“ heute beginnt\n" in said
+    assert f"{plain} Farbe, heute, dann Fr 22.01." in said and f"{until} Regal, morgen, dann Sa 23.01." in said
     say(w, "ja")
     assert keep.waits(w.conn, M1)[until].until == stored(w, until).due_on == d("01-23")
     assert keep.waits(w.conn, M1)[longer].until == d("01-17") and stored(w, longer).due_on == d("01-15")
@@ -472,9 +477,9 @@ def test_a_journey_takes_the_waiting_along(live: Live) -> None:
     for number in (late, later):
         say(w, f"{number} {CRAFT} 20.1.")
     said = say(w, "Ich bin Dienstag bis Donnerstag weg")
-    assert f"auf Fr 22.01.: {inside} „Fliesen“ („Fest“)\n" in said and END in said
+    assert f"auf Fr 22.01.: {inside} Fliesen (Fest)\n" in said and END in said
     assert not any(text in said for text in ("Regal", "Farbe", "Kabel"))
-    assert f"nach deiner Reise ist es zu spät: {late} „Kuchen“ („Fest“), Mi 20.01.\n" in said
+    assert f"nach deiner Reise ist es zu spät: {late} Kuchen (Fest), Mi 20.01.\n" in said
     away(w)
     assert set(keep.offers(w.conn, M2, d("01-15"))) == {late}
     assert (stored(w, inside).due_on, stored(w, plain).due_on) == (d("01-22"), d("01-14"))
@@ -490,7 +495,7 @@ def test_a_yes_moves_no_waiting_that_has_changed_since_the_question(w: World, as
     for number in (changed, ended, same):
         say(w, f"{number} {CRAFT} 16.1.")
     listed = say(w, ask)
-    assert all(f"{n} „" in listed for n in (changed, begun, ended, same))
+    assert all(re.search(rf"\b{n} [A-Z]", listed) for n in (changed, begun, ended, same))
     for number, day in ((changed, "19.1."), (begun, "18.1.")):  # Jonas, before the yes
         assert "ruht bis" in say(w, f"{number} {CRAFT} {day}", member=M2)
     assert "wieder offen" in say(w, f"{ended} wartet nicht mehr", member=M2)
@@ -518,8 +523,8 @@ def test_the_week_names_what_is_due_on_the_monday_after_it(live: Live) -> None:
     sunday, monday = one(live.w, "Kuchen", "01-24", **MINE), one(live.w, "Turnbeutel packen", "01-25", **MINE)
     one(live.w, "Dienstagsding", "01-26", **MINE)
     said = told(live, "01-17 18:00")
-    ends = f"Schon für Montag, 25.01.: {monday} „Turnbeutel packen“ („Fest“), du"
-    assert f"Diese Woche:\nSo 24.01. {sunday} „Kuchen“ („Fest“), du\n\n{ends}\n" in said
+    ends = f"Schon für Montag, 25.01.: {monday} Turnbeutel packen (Fest, Plan {monday - 1}), du"
+    assert f"So 24.01.: {sunday} Kuchen (Fest, Plan {sunday - 1}), du\n\n{ends}\n" in said
     assert (said.count("Kuchen"), said.count("Turnbeutel"), said.count("Dienstagsding")) == (1, 1, 0)
 
 
@@ -527,8 +532,13 @@ def test_an_order_for_monday_and_a_step_that_nobody_has(live: Live) -> None:
     add(live.w, stock("Katzenfutter", amount=1000, counted_on=d("01-15"), per_day=50, lead_days=5, buffer_days=5))
     mine, free = one(live.w, "Turnbeutel", "01-25", **MINE), one(live.w, "Brotdose", "01-25")
     said = told(live, "01-17 18:00")
-    assert f"Schon für Montag, 25.01.:\n{mine} „Turnbeutel“ („Fest“), du\n„Katzenfutter“ bestellen\n\n" in said
-    assert f"Wer übernimmt das?\n{free} „Brotdose“ („Fest“), bis Mo 25.01." in said and said.count("Brotdose") == 1
+    assert (
+        f"Schon für Montag, 25.01.:\n{mine} Turnbeutel (Fest, Plan {mine - 1}), du\nKatzenfutter bestellen\n\n" in said
+    )
+    assert (
+        f"Wer macht das?\n{free} Brotdose (Fest, Plan {free - 1}), bis Mo 25.01." in said
+        and said.count("Brotdose") == 1
+    )
 
 
 def test_the_monday_of_a_week_told_late_and_over_the_new_year(live: Live) -> None:
@@ -537,4 +547,4 @@ def test_the_monday_of_a_week_told_late_and_over_the_new_year(live: Live) -> Non
     said = told(live, "01-18 18:00")
     assert f"Schon für Montag, 25.01.: {near} " in said and str(far) not in said
     late = one(live.w, "Ranzen", "2028-01-03", "2028-02-01", **MINE)
-    assert f"Schon für Montag, 03.01.: {late} „Ranzen“" in told(live, "12-26 18:00")
+    assert f"Schon für Montag, 03.01.: {late} Ranzen" in told(live, "12-26 18:00")

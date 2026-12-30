@@ -1,7 +1,9 @@
 """The talk about a proposal: what a parent writes while the questions of a plan are open, however they type it.
 
-`all_yes`: "alle ja", with or without answers behind it. `answers`: a message with letters, numbers of steps or several
-lines that belongs to the plan shown last. A short sentence without a mark stays with `chat_plans._free_answer`.
+`everything`: "alles" and "frag mich alles" below a plan of which moss has only said a part. `all_yes`: "alle ja", with
+or without answers behind it, and "passt" below such a part. `at_once`: an answer without a mark, thought through.
+`answers`: a message with letters, numbers of steps or several lines that belongs to the plan shown last. A
+short sentence without a mark stays with `chat_plans._free_answer`.
 `not_understood`: what moss says instead of "Brief" while a proposal with questions is open. `ask_if_it_belongs`:
 the question whether such a message belongs to the plan shown last, and `belongs` its answer. `go_on_waiting`: the order
 that waited until moss knew the parents, and `not_any_more` takes it back.
@@ -9,7 +11,8 @@ that waited until moss knew the parents, and `not_any_more` takes it back.
 One message is judged as a whole, and in doubt moss asks one question instead of doing something.
 
 Nothing here becomes active: `all_yes` only turns the message into the `ja 9` that `confirm.answer` reads, and that one
-counts only for a proposal this parent has been shown in full. What is about a present or about health is judged where
+counts only for a proposal this parent has been shown, in full or, if `portions` allows it, a part and how many steps
+there are. What is about a present or about health is judged where
 every answer is, in `chat_plans._take_answers`.
 """
 
@@ -18,6 +21,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 from moss import (
@@ -30,10 +34,12 @@ from moss import (
     confirm,
     keep,
     memory,
+    portions,
     receipt,
     state,
     thinking,
 )
+from moss.briefing import Part
 from moss.chat_plans import _cmd, _No, quote
 from moss.memory import Fact, Plan
 
@@ -57,12 +63,16 @@ _SAYS_YES: Final = re.compile(r"\bja (\d+)\b")
 @dataclass(frozen=True, repr=False)
 class AllYes:
     """`reply`: moss answers with it and nothing is accepted. Else `instead` is read as the message, and `beside`
-    stands above the reply to it. `family`: what moss has asked about below the plan, meant by the same yes."""
+    stands above the reply to it. `family`: what moss has asked about below the plan, meant by the same yes.
+    `is_short`: it is about the plan moss has just spoken of, so its name need not be said again. `takes`: who does
+    which step, said in the same message."""
 
     reply: str | None = None
     instead: str = ""
     beside: str = ""
     family: tuple[int, ...] = ()
+    is_short: bool = False
+    takes: tuple[tuple[int, str], ...] = ()
 
 
 def _open_proposals(conn: sqlite3.Connection, member_id: int, now: int) -> dict[int, Plan]:
@@ -85,6 +95,17 @@ def _asking(conn: sqlite3.Connection, member_id: int, now: int) -> dict[int, Pla
     }
 
 
+def _asks_something(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> Plan | None:
+    """The plan of the talk, if it still asks this parent something: a proposal, or one that runs."""
+    entry = memory.entry(conn, member_id, number)
+    if entry is None or entry.health or not isinstance(entry.content, Plan):
+        return None
+    if entry.status == "active":
+        is_open = bool(portions.open_now(conn, member_id, entry, chat_plans._today(now)))
+        return entry.content if is_open else None
+    return _asking(conn, member_id, now).get(number)
+
+
 def _after_a_restart(conn: sqlite3.Connection, member_id: int, now: int) -> None:
     """What was shown last is only in memory. If only one proposal asks something, its letters still find it."""
     talk = chat_plans._state(member_id)
@@ -98,6 +119,10 @@ def _after_a_restart(conn: sqlite3.Connection, member_id: int, now: int) -> None
     if talk.shown is None and len(asking) == 1:
         [(number, plan)] = asking.items()
         talk.shown = chat_plans._Shown(number, chat_plans.lettered(plan), None, 0)
+    if talk.shown is None and (found := portions.asked_since(conn, member_id, today - timedelta(days=1))) is not None:
+        # nobody knows any more what moss has said since, so it asks whether an answer belongs to it
+        since = now - chat_plans.TALK_SECONDS - 1
+        talk.shown = chat_plans._Shown(found.entry.id, {found.letter: found.question}, since, 0)
 
 
 def _some(texts: Sequence[str]) -> str:
@@ -119,6 +144,89 @@ def _thinks_at_once(engine: brain.Engine | None) -> bool:
     return engine is not None and engine.released
 
 
+_PARTS: Final = re.compile(r"[.!;,\n]")
+_CLEAR_YES: Final = r"passt|einplanen|plane? (?:(?:es|das|alles|bitte) )*ein"
+_ANY_YES: Final = re.compile(
+    rf"(?:(?:und|dann|also|gut|super|prima|danke|ja|ok|okay) )*(?P<yes>{_CLEAR_YES}|ja|jo|jep|ok|okay)"
+    r"(?: (?:so|alles|bitte|danke|fuer (?:mich|uns)))*"
+)
+_ASKS_OPENLY: Final = re.compile(  # "Wollt ihr", "am Wochenende", "wieder" and "etwas, was" ask for a yes or a no
+    r"^(?:(?:und|an|ab|auf|aus|bei|bis|fuer|in|mit|nach|seit|um|von|zu) )?"
+    r"w(?:er|en|em|ann|as|arum|elche\w*|ie|ieviele?|o|ohin|omit|ofuer|oher)\b| oder "
+)
+ASK_ALL_OF_IT: Final = "Meinst du damit den ganzen Plan? Dann schreib: passt"
+
+
+def _yes_to_a_part(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None
+) -> tuple[str, bool] | None:
+    """The answers before or behind a "passt" below a plan of which moss has only said a part, and whether the yes is
+    clear: a "ja" can also answer one of its questions. None: it is no such yes, or an unclear one long
+    after. A clear one long after makes `all_yes` ask which plan is meant."""
+    short = chat_plans._state(member_id).short
+    if short is None or "?" in text or not chat_plans.is_short(member_id, short[0]):
+        return None
+    entry = memory.entry(conn, member_id, short[0])
+    if (
+        entry is None
+        or not isinstance(entry.content, Plan)
+        or not portions.may_be_short(conn, member_id, entry, entry.content)
+    ):
+        return None  # it has become private meanwhile
+    pieces, yes = _PARTS.split(text), ""
+    while pieces:
+        words = " ".join(chat_plans._words(pieces[-1]))
+        if words and (found := _ANY_YES.fullmatch(words)) is None:
+            break
+        yes = yes or (found["yes"] if words and found is not None else "")
+        pieces.pop()
+    rest = text[: len(".".join(pieces))].strip()  # every mark between two pieces is one character
+    if not yes and len(pieces) > 1:  # "passt, 13 mache ich"
+        first = _ANY_YES.fullmatch(" ".join(chat_plans._words(pieces[0])))
+        yes, rest = first["yes"] if first is not None else "", text[len(pieces[0]) + 1 :].strip()
+    is_clear = re.fullmatch(_CLEAR_YES, yes) is not None
+    if not yes or not (is_clear or (not rest and _was_said_last(conn, member_id, short[0], now, knew))):
+        return None
+    asked = {q for (n, q), one in keep.plan_questions(conn, member_id).items() if n == short[0] and one.asked_on}
+    asked |= chat_plans._state(member_id).mentioned  # it stood there too, although it comes once more
+    return rest, is_clear or all(_ASKS_OPENLY.search(thinking._fold(question)) for question in asked)
+
+
+_EVERYTHING: Final = re.compile(
+    r"(?:(?:bitte|zeig\w*|mir|uns|mal) )*(?:alles|alle(?: schritte)?|den ganzen plan)"
+    r"(?: (?:bitte|zeigen|sehen|anzeigen))*"
+)
+_EVERY_QUESTION: Final = re.compile(
+    r"(?:(?:bitte|zeig\w*|mir) )*(?:frag\w* (?:(?:mich|uns|bitte|mal|doch|gleich|jetzt) )*alles|alle fragen)"
+    r"(?: (?:bitte|zeigen|auf einmal|jetzt|gleich))*"
+)
+
+
+def everything(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> str | None:
+    """ "alles" shows the plan moss speaks of with all steps, "frag mich alles" all its questions. None: it is something
+    else, or there is no such plan."""
+    said = " ".join(chat_plans._words(typed))
+    is_steps, is_questions = _EVERYTHING.fullmatch(said) is not None, _EVERY_QUESTION.fullmatch(said) is not None
+    if not is_steps and not is_questions:
+        return None
+    _after_a_restart(conn, member_id, now)
+    talk = chat_plans._state(member_id)
+    if talk.shown is None and talk.short is None:
+        return None
+    number = chat_plans._current(talk.short[0] if talk.short is not None else talk.shown.number if talk.shown else 0)
+    entry = memory.entry(conn, member_id, number)
+    if entry is None or not isinstance(entry.content, Plan) or entry.status not in ("proposed", "active"):
+        return None
+    if is_questions:
+        return chat_plans._said(member_id, now, chat_plans.all_questions(conn, member_id, entry, now))
+    if entry.status == "proposed":
+        return chat_plans._said(member_id, now, chat_plans._show_proposal(conn, member_id, number, now))
+    try:
+        return chat_plans._said(member_id, now, chat_plans._show(conn, member_id, number, now))
+    except _No:
+        return None
+
+
 def all_yes(
     conn: sqlite3.Connection,
     member_id: int,
@@ -132,7 +240,8 @@ def all_yes(
     before the message was written? None: the message is no yes to a whole proposal, or no proposal is open."""
     text = chat_plans._one_form(typed)
     found = chat_plans._ALL_YES.match(text)
-    if found is None:
+    part = None if found is not None else _yes_to_a_part(conn, member_id, text, now, knew)
+    if found is None and part is None:
         return None
     talk = chat_plans._state(member_id)
     if confirm.waits_for_more_than(conn, member_id, talk.told):
@@ -149,17 +258,20 @@ def all_yes(
     if not plans:
         return None
     questions = shown.questions if shown is not None and last in plans else {}
-    rest = text[found.end() :].strip()
+    rest = part[0] if part is not None else text[found.end() :].strip() if found is not None else ""
     steps = {step.id for step in plans[last].steps if step.id is not None} if last in plans else set()
+    takes, rest = chat_plans.split_who(conn, member_id, rest, steps) if rest else ((), rest)
     parts = (chat_plans.split_answer(rest, tuple(questions), steps) or ()) if rest else ()
     has_letter = any(part.letter is not None for part in parts)
-    if last not in plans or (len(plans) > 1 and not has_letter):
+    if last not in plans or (len(plans) > 1 and not has_letter and part is None):
         if len(plans) > 1:
             return AllYes(_choose(plans, lambda number: _cmd("ja", number)))
         [last] = plans
     if not _was_said_last(conn, member_id, last, now, knew):
         left = "\nDeine Antworten habe ich noch nicht notiert." if parts else ""
         return AllYes(f"Meinst du Vorschlag {last} {quote(plans[last].title)}? Dann schreib: {_cmd('ja', last)}{left}")
+    if part is not None and not part[1]:
+        return AllYes(ASK_ALL_OF_IT)
     if (mixed := _two_things(conn, member_id, plans[last], _family_in(rest, chat_plans._today(now))[1])) is not None:
         return AllYes(f"{mixed}\nNoch nicht eingeplant. Einplanen: {_cmd('ja', last)}")
     free = " ".join(part.text for part in parts if part.letter is None)
@@ -181,17 +293,20 @@ def all_yes(
         said = f"{'Verstanden' if at_once else 'Notiert'}: {_some(taken.kept)}." if taken.kept else ""
         if taken.kept and not at_once and chat_plans._will_be_for_both(conn, taken.entry):
             said = f"{said} {chat_plans.BOTH_WILL_READ}"
-        beside = [taken.left_out, said]
+        beside = [taken.left_out, "" if at_once and part is not None else said]
+    is_short = part is not None or (len(plans) == 1 and chat_plans.is_short(member_id, last))
     asked = memory.marks(conn, member_id, "shown")
     family, talk.told = tuple(number for number in talk.told if number in asked and knows(number)), ()
     talk.thinks_on = at_once
-    return AllYes(None, _cmd("ja", last), "\n".join(filter(None, beside)), family)
+    return AllYes(None, _cmd("ja", last), "\n".join(filter(None, beside)), family, is_short, takes)
 
 
 def note_said(member_id: int, reply: str, now: int) -> None:
     """After every reply: which proposal was it about? The one that it says how to accept, or whose answers it notes."""
     talk = chat_plans._state(member_id)
     named = {int(number) for number in _SAYS_YES.findall(chat_plans._IN_QUOTES.sub("", reply))}
+    if not named and talk.short is not None and any(way in reply for way in (chat_plans.PASST, ASK_ALL_OF_IT)):
+        named = {chat_plans._current(talk.short[0])}
     if len(named) == 1:
         talk.offered = (*named, now)
     elif talk.offered[1] >= now:  # moss has thought meanwhile
@@ -327,6 +442,15 @@ def answers(
     """The answer to a message that answers the questions of the proposal shown last. None: it is something else."""
     text = chat_plans._one_form(typed)
     _after_a_restart(conn, member_id, now)
+    try:
+        if (asked := chat_plans.shortly_answered(conn, member_id, text, now)) is not None:
+            return chat_plans._said(
+                member_id, now, _taken(conn, member_id, asked, text, now, engine, send_now, least=1)
+            )
+    except _No as no:
+        return chat_plans._said(member_id, now, no.reply)
+    if (dropped := chat_plans.not_needed(conn, member_id, text, now)) is not None:
+        return chat_plans._said(member_id, now, dropped)
     talk, state_ = chat_plans.talk_with(member_id), chat_plans._state(member_id)
     plans = _asking(conn, member_id, now)
     if talk is None or state_.shown is None:
@@ -421,27 +545,73 @@ def _taken(
     taken = chat_plans._take_answers(conn, member_id, number, text, asked, now, frozenset())
     if isinstance(taken, str):
         return taken
+    return _with_answers(conn, member_id, taken, now, engine, send_now, least)
+
+
+def at_once(
+    conn: sqlite3.Connection,
+    member_id: int,
+    reply: str,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+) -> str:
+    """`chat_plans` has just noted an answer without a mark. It goes on at once if moss had asked for it: below the part
+    of a proposal, or for a plan that runs. Else `reply` stays, and the answer waits for `fertig`."""
+    talk = chat_plans._state(member_id)
+    taken, talk.taken = talk.taken, None
+    if taken is None or not taken.kept or not _thinks_at_once(engine):
+        return reply
+    if taken.entry.status == "proposed" and not chat_plans.is_short(member_id, taken.entry.id):
+        return reply
+    return chat_plans._said(member_id, now, _with_answers(conn, member_id, taken, now, engine, send_now, 1))
+
+
+def _with_answers(
+    conn: sqlite3.Connection,
+    member_id: int,
+    taken: chat_plans._Taken,
+    now: int,
+    engine: brain.Engine | None,
+    send_now: Callable[[str], object] | None,
+    least: int,
+) -> str:
     said = chat_plans._noted_text(conn, taken)
     waiting = chat_plans._answers(conn, member_id).get(taken.entry.id, [])
-    is_open = taken.entry.status == "proposed"
-    if is_open and _thinks_at_once(engine) and not taken.before and len(taken.kept) >= least:
+    is_open, is_short = taken.entry.status == "proposed", chat_plans.is_short(member_id, taken.entry.id)
+    goes_on = (is_open and not taken.before) or least == 1
+    if goes_on and _thinks_at_once(engine) and len(taken.kept) >= least:
         try:
             shown_now = chat_plans._think_again(conn, member_id, taken.entry.id, waiting, now, engine, send_now)
         except _No as no:
             lines = [said, no.reply]
         else:
             now_at = chat_plans._current(taken.entry.id)
-            chat_plans._state(member_id).thought = now_at
+            if is_open:
+                chat_plans._state(member_id).thought = now_at
             texts = keep.answers(conn, member_id).get(now_at, ())
             is_for_both = not taken.entry.private and bool(texts) and not any(one.is_own for one in texts)
             read = "Das lest ihr beide." if is_for_both else ""
-            understood = f"Verstanden für {quote(taken.plan.title)}: {_some(taken.kept)}. {read}".strip()
+            about = "" if is_short else f" für {quote(taken.plan.title)}"
+            understood = f"Verstanden{about}: {_some(taken.kept)}. {read}".strip()
             lines = [taken.left_out, understood, shown_now]
     elif is_open and len(taken.kept) >= MANY_AT_ONCE:
         lines = [said, chat_plans._show_proposal(conn, member_id, taken.entry.id, now)]
     else:
         lines = [said]
     return "\n".join(filter(None, (*lines, ask_family(conn, member_id, now))))
+
+
+# ---- the morning ----
+
+
+def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int, *, is_asked: bool) -> Part | None:
+    """The question about a plan whose time has come, and what moss assumes because nobody has answered the last one."""
+    found = portions.of_the_morning(conn, member_id, today, is_asked=is_asked)
+    if found is None:
+        return None
+    said = partial(chat_plans.morning_said, conn, member_id, found, now)
+    return Part(None, (), chat_plans.morning_text(found), sends=True, sent=lambda shown: said())
 
 
 # ---- not understood ----
@@ -468,7 +638,7 @@ def ask_before_a_second_plan(conn: sqlite3.Connection, member_id: int, typed: st
     if talk.shown is None or not chat_plans._takes_answers(chat_plans.talk_with(member_id), now):
         return None
     number, text = chat_plans._current(talk.shown.number), chat_plans._one_form(typed)
-    plan = _asking(conn, member_id, now).get(number)
+    plan = _asks_something(conn, member_id, number, now)
     if plan is None:
         return None
     is_ours = chat_plans.speaks_about(conn, member_id, number, text, now)
@@ -485,7 +655,7 @@ def ask_if_it_belongs(conn: sqlite3.Connection, member_id: int, typed: str, now:
     if not chat_plans._takes_answers(chat_plans.talk_with(member_id), now) or talk.shown is None:
         return None
     number = chat_plans._current(talk.shown.number)
-    plan = _asking(conn, member_id, now).get(number)
+    plan = _asks_something(conn, member_id, number, now)
     text = chat_plans._one_form(typed)
     is_about = plan is not None and chat_plans.speaks_about(conn, member_id, number, text, now)
     folded = thinking._fold(text)
@@ -513,6 +683,15 @@ def belongs(
         return None
     if not 0 <= now - asked.at <= chat_plans.ANSWER_SECONDS:
         return None
+    if asked.plan is None:  # to `offer_to_think`
+        if not said.yes:
+            return "Gut, dann nicht."
+        talk.letter = asked.text  # if nothing comes of it, `plane das` means it still
+        try:
+            planned = chat_plans._plan_understood(conn, member_id, asked.text, now, engine, send_now)
+        except _No as no:
+            planned = no.reply
+        return chat_plans._said(member_id, now, planned)
     if not said.yes:
         if asked.is_plan:
             talk.letter = asked.text
@@ -524,6 +703,40 @@ def belongs(
     except _No as no:
         reply = no.reply
     return chat_plans._said(member_id, now, reply)
+
+
+def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> str | None:
+    """Instead of "nicht verstanden" for "Am 27.3. fahren wir an die Ostsee": shall moss think along? Nothing is stored
+    or sent before the yes, which then goes the way of every order. None: it does not name a thing and exactly one day
+    ahead, it is about health, or something else waits for a yes."""
+    text, today = " ".join(chat_plans._one_form(typed).split()), chat_plans._today(now)
+    if chat_plans._is_long(typed) or confirm.waiting(conn, member_id):
+        return None
+    people = chat_over._people(conn, member_id)
+    if not chat_over._is_ahead(text, people) or not chat_over._is_worth_it(text, None, people):
+        return None
+    if _CHANGES.search(thinking._fold(text)) is not None:
+        return None
+    days = thinking.days_in(text, today) or chat_plans._named_days(text, today)[0]
+    if len(days) != 1 or (day := min(days)) <= today or _was_lately(day, text, today):
+        return None
+    if chat_plans._is_health(conn, member_id, text, day):
+        return None
+    chat_plans._state(member_id).belongs = chat_plans.Belongs(now, None, text)
+    return f"Am {chat_plans._long_day(day, today)}: {THINK_ALONG_TEXT}"
+
+
+_CHANGES: Final = re.compile(
+    r"\b(?:streich|loesch|absag|sag\w* .*\bab\b|verschieb|verleg)"
+)  # something that moss should have
+THINK_ALONG_TEXT: Final = "Soll ich dafür mitdenken? Antworte ja oder nein."
+
+
+def _was_lately(day: date, text: str, today: date) -> bool:
+    """A day without a year is read as the next one: "am 3.1." in the middle of January is rather over."""
+    if str(day.year) in text or day.year == today.year:
+        return False
+    return today - thinking.HALF_YEAR <= day - timedelta(days=365) < today
 
 
 # ---- the order that waited for the names ----

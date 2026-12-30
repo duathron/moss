@@ -869,11 +869,11 @@ def test_f26_an_answered_question_leaves_the_open_extension(conn: sqlite3.Connec
     assert texts(conn, result.number) == ["Abendessen buchen"] and proposals(conn) == 1
 
 
-def test_f26_an_extension_with_nothing_left_is_gone(conn: sqlite3.Connection, fake: Fake) -> None:
+def test_questions_alone_go_to_the_running_plan_and_need_no_second_yes(conn: sqlite3.Connection, fake: Fake) -> None:
     number = active(conn, plan())
     fake.answers = [answer(schritte=[], fragen=[question("Wo essen wir?")]), settle("Wo essen wir?")]
-    first = refine(conn, number, "Mit Knuffke.").number
-    assert texts(conn, first) == ["Offene Fragen klären"]
+    assert refine(conn, number, "Mit Knuffke.").number is None
+    assert content(conn, number).questions == ("Wo essen wir?",) and texts(conn, number) == texts(conn, number)[:2]
     (word,) = memory.entries(conn, SHARED, "word", "proposed")
     assert refine(conn, number, "Beim Griechen.") == Result("nothing", settled=1)
     assert memory.entries(conn, SHARED, "plan", "proposed") == ()
@@ -1588,7 +1588,7 @@ def test_the_free_texts_of_the_schemas_are_found() -> None:
     many = {"zusammenhaenge": [good | {"text": f"{word} passt."} for word in ("Eins", "Turnen", "Zoo", "Alles")]}
     assert len(thinking.read_connections(many, {1: "Turnen", 2: "Zoo"}, NAMES, TODAY)) == thinking.MAX_CONNECTIONS
     assert (
-        len(THINK_FIELDS) == 5 and ("warum_jetzt", "text") in THINK_FIELDS and ("schritte", 0, "text") in THINK_FIELDS
+        len(THINK_FIELDS) == 6 and ("warum_jetzt", "text") in THINK_FIELDS and ("schritte", 0, "text") in THINK_FIELDS
     )
 
 

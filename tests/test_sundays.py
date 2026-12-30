@@ -835,7 +835,7 @@ def test_too_much_is_for_the_question_of_the_sunday_whatever_came_since(fresh: C
 
     def has_planned(home: Home, number: int) -> None:
         home.say(f"ja {number}")
-        assert "Wer macht das?" in home.say(f"ja {number}")
+        assert "Wer kümmert sich um" in home.say(f"ja {number}")
 
     def is_offered(home: Home, number: int) -> None:
         home.say("Kopf leeren: Ring, Reise")

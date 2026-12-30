@@ -40,6 +40,7 @@ from moss import (
     memory,
     more,
     pilot,
+    portions,
     protocol_file,
     receipt,
     scheduler,
@@ -716,7 +717,8 @@ class Round:
             notes: tuple[int, str] | None = None
             if kind == "followup":
                 with _caught("question about notes"):  # the steps must never be missing
-                    notes = chat_plans.notes_question(self._conn, member, now)
+                    if portions.may_ask(self._conn, member, today):  # else tomorrow
+                        notes = chat_plans.notes_question(self._conn, member, now)
 
             def note(
                 counts: bool,
@@ -726,6 +728,7 @@ class Round:
             ) -> None:
                 if counts and notes is not None:
                     chat_plans.ask_about_notes(self._conn, member, notes[0], now)
+                    portions.has_asked(self._conn, member, today)
                 for n, item in enumerate(items):  # one message, so only its first line counts
                     first = counts and n == 0
                     memory.claim_notice(self._conn, member, kind, item.number, today, counts=first, now=now)

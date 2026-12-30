@@ -61,8 +61,8 @@ class Home(Live):
         clock = at("02-01 00:00").fromtimestamp(self.now, scheduler.TZ)
         if claude is not None:  # the door asks for the day: with another one it calls nobody
             more["engine"] = make_engine(claude, wall_start=clock).engine
-        [reply] = chat.respond(self.conn, member, Inbound(SENDERS[member], text), clock, **more)
-        return reply.text
+        out = chat.respond(self.conn, member, Inbound(SENDERS[member], text), clock, **more)
+        return "\n".join(one.text for one in out)  # the first hello is a message of its own
 
     def morning(self, day: str, member: int = M1, clock: str = "06:45") -> str:
         """What this parent gets in the round at that time."""
@@ -160,7 +160,7 @@ def test_a_store_of_version_14_keeps_every_row_also_after_a_break(
     # so nobody has begun, no week has left anything, and no reminder is private
     before |= {name: [(*row, 0) for row in before[name]] for name in ("reminder", "pending")}
     assert everything() == before | {
-        name: [] for name in (*NEW_TABLES, "week_later", "plan_note", "who_goes", "waiting_order")
+        name: [] for name in (*NEW_TABLES, "week_later", "plan_note", "who_goes", "waiting_order", "plan_question")
     }
 
 

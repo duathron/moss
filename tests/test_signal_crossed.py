@@ -195,7 +195,7 @@ def test_what_is_written_while_moss_thinks_is_no_answer_to_the_plan(
     fake.answers.append(answer())
     engine = Engine(DOOR, False, Health(lambda: 0.0, print), lambda: chat.clock)
     chat.tick, chat.respond = entry.connect(chat.conn, chat.channel, engine, "signal", None)
-    assert "Theater" in chat.get("01-15 09:00", text_of("plane Theater am 20.2."))[-1]
+    assert "Karten kaufen" in chat.get("01-15 09:00", text_of("plane Theater am 20.2."))[-1]
     second = chat.say("01-15 09:02", typed, sent=f"01-15 {sent}")
     assert ("Notiert für „Theater“" in second) is (sent == "09:01")
     if sent == "09:01":  # a second answer, written before moss has noted the first one, still knows the question

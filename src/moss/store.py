@@ -663,6 +663,21 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
   is_reminded INTEGER NOT NULL DEFAULT 0 CHECK (is_reminded IN (0, 1))
 ) STRICT""",
     ),
+    (  # part W10-3: what moss knows of a question of a plan beside its text. `step`: the text of the step that needs
+        # the answer. `assumption`: what moss plans with if nobody answers, a guess of Claude and never an answer.
+        # `asked_of`: the parent whom moss has asked by itself. `told_on`: when it has named the assumption
+        f"""CREATE TABLE plan_question (
+  entry_id INTEGER NOT NULL REFERENCES plan(entry_id) ON DELETE CASCADE,
+  question TEXT NOT NULL CHECK (length(question) BETWEEN 1 AND 3000),
+  step TEXT CHECK (step IS NULL OR length(step) BETWEEN 1 AND 200),
+  assumption TEXT CHECK (assumption IS NULL OR length(assumption) BETWEEN 1 AND 200),
+  asked_of INTEGER REFERENCES member(id),
+  asked_on TEXT CHECK (asked_on IS NULL OR ({_is_day("asked_on")})),
+  told_on TEXT CHECK (told_on IS NULL OR ({_is_day("told_on")})),
+  PRIMARY KEY (entry_id, question),
+  CHECK ((asked_of IS NULL) = (asked_on IS NULL))
+) STRICT""",
+    ),
 )
 
 

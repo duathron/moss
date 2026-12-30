@@ -58,11 +58,11 @@ class Talk:
         claude = ScriptedClaude(*script)
         at = NOW_DT + timedelta(seconds=self.now)
         engine = make_engine(claude, wall_start=at).engine
-        [out] = chat.respond(self.conn, member, Inbound(CLI_LOCAL, text), at, engine=engine)
+        out = chat.respond(self.conn, member, Inbound(CLI_LOCAL, text), at, engine=engine)
         assert self.conn.in_transaction is False
         self.asked += claude.reads
         assert claude.reads == len(script), f"{claude.reads} requests for {text!r}"
-        return out.text
+        return "\n".join(one.text for one in out)  # the first hello is a message of its own
 
     def all(self, *texts: str, member: int = M1) -> str:
         """Several messages; the reply to the last one."""
@@ -1567,9 +1567,7 @@ def test_f35_a_yes_to_something_else_in_a_round(t: Talk) -> None:
     older = add(t.conn, Fact("animal", "Struppi"), now=NOW - DAY)
     festival = seen(t.conn, add(t.conn, plan()))
     t.until("address")
-    assert t.say(f"ja {festival}").startswith(
-        f"Eingeplant: „Laternenfest“.\nNoch hat niemand {festival + 1} und {festival + 2}."
-    )
+    assert t.say(f"ja {festival}").startswith("Eingeplant: „Laternenfest“.\nWer kümmert sich um „")
     assert t.say(f"ja {older}") == "Gemerkt: „Struppi“."
 
 

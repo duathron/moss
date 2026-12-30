@@ -425,6 +425,7 @@ WRITES: dict[str, Write] = {
     "mark_plan": lambda c: memory.mark_plan(c, M1, 1, {"Laterne basteln": ["laterne"]}),
     "judged": lambda c: memory.judged(c, M1, 9, 3, [12], shared=True),
     "settle_questions": lambda c: memory.settle_questions(c, M1, [1], ["Wer kommt?", "Wann?"]),
+    "add_questions": lambda c: memory.add_questions(c, M1, 1, ["Wo?"]),
     "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
     "keep_answers": lambda c: memory.keep_answers(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
     "add_notes": lambda c: memory.add_notes(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),

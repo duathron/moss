@@ -83,19 +83,25 @@ def planned_again(sent: Filtered) -> dict[str, Any]:
 
 
 class Talk:
-    """The real way of a message. Claude takes for a plan what `plans` names; every message it is asked is kept."""
+    """The real way of a message. Claude takes for a plan what `plans` names, and for what `intents` says; every message
+    it is asked is kept. It takes `takes` seconds to understand, and `rings`: a reminder goes out in that time."""
 
     def __init__(self, conn: sqlite3.Connection, claude: Fake, monkeypatch: pytest.MonkeyPatch) -> None:
         self.conn, self.claude, self.asked, self.at_once = conn, claude, list[str](), list[str]()
-        self.plans = {FIRST, SECOND, THIRD}
+        self.plans, self.intents = {FIRST, SECOND, THIRD}, dict[str, Any]()
+        self.takes, self.rings = 0, False
         self.engine = Engine(DOOR, True, Health(FakeClock(0.0), print), lambda: NOW_DT)
 
         def understand(text: str, now: datetime, engine: Any, family: Any) -> Understanding:
             self.asked.append(text)
-            code = brain.by_code(text, now)
-            if text in self.plans:
-                return Understanding(Wish("vorhaben", None, text), now, "asked", intent="vorhaben")
-            return Understanding(code, now, "code" if brain.route(code) == "code" else "asked")
+            code, late = brain.by_code(text, now), now + timedelta(seconds=self.takes)
+            if self.rings:
+                rung = int(now.timestamp()) + self.takes // 2
+                receipt.note_text(M1, receipt.LastText("reminder", rung))
+            intent = "vorhaben" if text in self.plans else self.intents.get(text)
+            if intent is not None:
+                return Understanding(Wish(intent, None, text), late, "asked", intent=intent)
+            return Understanding(code, late, "code" if brain.route(code) == "code" else "asked")
 
         monkeypatch.setattr(brain, "understand", understand)
 
@@ -189,16 +195,17 @@ def test_the_first_real_talk_works_word_for_word(kind: str, request: pytest.Fixt
     second = talk(SECOND, after=9)
     [two] = talk.open()  # the same feast, no second proposal
     assert two != one and talk.asked == [FIRST]
-    assert second.startswith("Verstanden für „Geburtstag“: ") and "Vorschlag" in second
-    assert "fällt dieses Jahr aus" in second and not any(word in second for word in SECRET_WORDS)
-    assert QUESTIONS[7] not in second.partition("Es hilft mir aber:")[2]  # answered with "H", so not asked again
-    assert "a) „An welchem Tag ist der Geburtstag selbst?“" in second
+    assert second.startswith("Verstanden") and "Einladungen erstellen" in second
+    assert " weitere Antworten" in second and not any(word in second for word in SECRET_WORDS)
+    assert "fällt dieses Jahr aus" in talk("alles", after=9)
+    assert QUESTIONS[7] not in second  # answered with "H", so not asked again
+    assert "An welchem Tag ist der Geburtstag selbst?" in second
     sent = talk.claude.text
     assert "Veganer" in sent and "Mika" not in sent and "Noch Fragen offen" not in sent
     assert ("Richtig? Antworte ja oder nein." in second) is is_empty  # who Mika is, if moss does not know it yet
 
     third = talk(THIRD, after=40)
-    assert "Eingeplant: „Geburtstag“" in third and "Brief" not in third
+    assert "Eingeplant." in third and "Brief" not in third
     assert talk.running() == [two] == talk.running(M2) and "Schreib fertig" not in third
     [more] = talk.open()  # the answers that came with the yes are thought through at once
     assert content(talk.conn, more).title.startswith("Ergänzung") and "Muffins mitgeben" in third
@@ -226,7 +233,18 @@ def test_the_order_waits_for_the_names_through_something_else_and_a_restart(empt
     assert not stored(empty.conn, number).private
     empty.plans.add("Am 6.3. ist Sommerfest")  # the other parent is asked for nothing that is known
     empty.claude.answers = [party("Salat machen", titel="Sommerfest", zieltag="2027-03-06")]
-    assert "Vorschlag" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
+    assert "• Salat machen" in empty("Am 6.3. ist Sommerfest", me=M2, after=60)
+
+
+def test_the_day_after_a_bare_name_still_answers_the_question_the_order_waits_for(empty: Talk) -> None:
+    empty(FIRST)
+    empty("Ich heiße Erika Muster")
+    assert "Wie heißt der andere Elternteil?" in empty("ja")
+    chat_plans._states.clear()
+    assert "„Jonas Muster“" in empty("Jonas Muster", after=20 * 60)
+    empty("ja", after=20 * 60)
+    people = [e.content for e in memory.entries(empty.conn, M1, "fact", "active") if isinstance(e.content, Fact)]
+    assert [p.role for p in people if p.name == "Jonas Muster"] == ["parent"]
 
 
 def test_an_order_of_yesterday_is_not_planned_by_itself(empty: Talk) -> None:

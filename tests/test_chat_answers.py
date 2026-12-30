@@ -84,7 +84,7 @@ def test_an_answer_stands_beside_the_plan_for_both(say: Chat, claude: Fake) -> N
     both = "Nach fertig lest ihr das beide."
     assert say(f"a: {HALL}").endswith(both) and both not in say(f"a: {HALL}")  # once is enough
     assert "Beantwortet" not in say(f"zeig {number}") and keep.answers(say.conn, M1) == {}
-    assert f"\nBeantwortet:\n„Wo?“ {HALL}\n" in finish(say, claude)
+    assert "Stühle leihen" in finish(say, claude)
     [new] = open_plans(say.conn)
     assert new != number and told(say.conn, number) == [] and told(say.conn, new) == [("Wo?", HALL)]
     say(f"ja {new}")
@@ -98,7 +98,8 @@ def test_an_answer_stands_beside_the_plan_for_both(say: Chat, claude: Fake) -> N
 def test_an_answer_without_a_letter(say: Chat, claude: Fake, asks: list[str], line: str) -> None:
     started(say, claude, fragen=[question(text) for text in asks])
     say(HALL)
-    assert f"\nBeantwortet:\n{line}" in finish(say, claude)
+    finish(say, claude)
+    assert f"\nBeantwortet:\n{line}" in say("alles")
 
 
 def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
@@ -558,7 +559,7 @@ def test_what_a_part_has_taken_is_no_text_for_plane_das(say: Chat, claude: Fake,
     say(text)
     assert "Welchen Text meinst du?" in say("plane das") and claude.sent == []
     say("Wir gehen am 20.2. ins Theater")
-    assert say("plane das").startswith("Vorschlag ") and len(claude.sent) == 1
+    assert say("plane das").startswith("„Theater“ ist am") and len(claude.sent) == 1
 
 
 # ---- the forms are read in one place ---------------------------------------------------------------------------------
@@ -625,7 +626,7 @@ def test_the_words_of_the_next_time_are_read_exactly(say: Chat, claude: Fake) ->
 def test_a_letter_that_begins_like_it_stays_for_plane_das(say: Chat, claude: Fake) -> None:
     claude.answers.append(answer(fragen=[]))
     say("Beim nächsten Elternabend: " + "Wir gehen am 20.2. ins Theater, und alle kommen mit. " * 9)
-    assert say("plane das").startswith("Vorschlag ") and len(claude.sent) == 1
+    assert say("plane das").startswith("„Theater“ ist am") and len(claude.sent) == 1
 
 
 def test_what_is_nearly_a_command_is_no_answer_to_a_plan(say: Chat, claude: Fake) -> None:
@@ -693,7 +694,7 @@ def test_what_is_noted_survives_a_restart_for_its_writer_alone(say: Chat, claude
     assert say("zurück") == f"Gestrichen: „9“. Es bleiben: „{HALL}“, „8“."
     say = restarted(say)
     said = finish(say, claude)
-    assert f"„Wo?“ {HALL}" in said and "Zu einem anderen Vorhaben hast du noch Antworten." in said
+    assert "Zu einem anderen Vorhaben hast du noch Antworten." in said
     asked = claude.sent[-1].texts
     assert asked[asked.index("8") - 2 : asked.index("8")] == ("Wie viele kommen?", "Antwort der Eltern:")
     assert "Zelte" not in claude.text and "Zwirbel" not in claude.text and is_marked(say.conn)
@@ -803,7 +804,6 @@ def test_a_harmless_note_is_kept_for_both_and_a_doubtful_one_for_its_writer(say:
         claude.answers.append(answer(schritte=[], fragen=[], **claims))
         reply = say("fertig")
         assert ("nur für dich aufgehoben" in reply) is not is_shared, (text, reply)
-        assert ("Deine Antwort steht jetzt dabei." in reply) is is_shared, (text, reply)
         assert told(say.conn, number) == [(None, text)] and notes_in_file(say.conn) == 0
         assert (text in say(f"zeig {number}", me=M2)) is is_shared, text
 
@@ -841,7 +841,7 @@ def test_a_long_note_is_kept_and_one_too_long_is_named_so(say: Chat, claude: Fak
     assert "Das ist zu lang: 5001 Zeichen, höchstens 5000 gehen." in said and notes_in_file(say.conn) == 0
     say(f"antwort {number}: {text[:599]}.")
     said = silent(say, claude)
-    assert "Deine Antwort steht jetzt dabei. Von einer langen Antwort sind es nur die ersten 500 Zeichen." in said
+    assert "Von einer langen Antwort sind es nur die ersten 500 Zeichen." in said
     assert f"{text[:599]}." in claude.text
 
 

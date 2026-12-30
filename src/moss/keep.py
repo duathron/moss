@@ -11,7 +11,7 @@ things at once does.
 
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
@@ -600,6 +600,80 @@ def answers(conn: sqlite3.Connection, viewer: Viewer) -> dict[int, tuple[Answer,
     for plan, question, text, day, is_own in rows:
         found[plan] = (*found.get(plan, ()), Answer(question, text, date.fromisoformat(day), bool(is_own)))
     return found
+
+
+# ---- the questions of a plan -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, repr=False)
+class Hint:
+    """What Claude has said beside a question: the step that needs the answer, and what moss assumes without one. The
+    assumption is a guess, so it is no answer of a parent and never goes back to Claude."""
+
+    step: str | None = None
+    assumption: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class PlanQuestion(Hint):
+    """`asked_of` and `asked_on`: moss has put it to this parent by itself. `told_on`: it has named the assumption."""
+
+    asked_of: int | None = None
+    asked_on: date | None = None
+    told_on: date | None = None
+
+
+def plan_questions(conn: sqlite3.Connection, viewer: Viewer) -> dict[tuple[int, str], PlanQuestion]:
+    """What is known of the questions of the plans this person may see, by plan and text."""
+    rows = conn.execute(
+        "SELECT q.entry_id, q.question, q.step, q.assumption, q.asked_of, q.asked_on, q.told_on FROM plan_question q "
+        "JOIN entry e ON e.id = q.entry_id WHERE e.private = 0 OR e.created_by = ?",
+        (viewer,),
+    )
+    return {
+        (entry, question): PlanQuestion(step, assumption, of, _day(asked), _day(told))
+        for entry, question, step, assumption, of, asked, told in rows
+    }
+
+
+def note_hints(conn: sqlite3.Connection, created_by: int, entry_id: int, hints: Mapping[str, Hint]) -> None:
+    """The last word of Claude counts. What moss has asked or said already stays noted. Nothing for a plan that this
+    person may not see."""
+    for question, hint in hints.items():
+        conn.execute(
+            "INSERT INTO plan_question (entry_id, question, step, assumption) SELECT id, ?, ?, ? FROM entry "
+            "WHERE id = ? AND (private = 0 OR created_by = ?) "
+            "ON CONFLICT (entry_id, question) DO UPDATE SET step = excluded.step, assumption = excluded.assumption",
+            (question, hint.step, hint.assumption, entry_id, created_by),
+        )
+
+
+def rename_steps(conn: sqlite3.Connection, created_by: int, entry_id: int, names: Mapping[str, str]) -> None:
+    """These steps have other words now, and their questions stay with them."""
+    for old, new in names.items():
+        conn.execute(
+            "UPDATE plan_question SET step = ? WHERE entry_id = ? AND step = ? "
+            "AND entry_id IN (SELECT id FROM entry WHERE private = 0 OR created_by = ?)",
+            (new, entry_id, old, created_by),
+        )
+
+
+def note_asked(conn: sqlite3.Connection, member_id: int, entry_id: int, question: str, day: date) -> None:
+    """moss has put this question to this parent by itself, and does not do so again."""
+    conn.execute(
+        "INSERT INTO plan_question (entry_id, question, asked_of, asked_on) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (entry_id, question) DO UPDATE SET asked_of = excluded.asked_of, asked_on = excluded.asked_on",
+        (entry_id, question, member_id, day.isoformat()),
+    )
+
+
+def note_told(conn: sqlite3.Connection, member_id: int, entry_id: int, question: str, day: date) -> None:
+    """This parent has read what moss assumes. Once is enough."""
+    conn.execute(
+        "UPDATE plan_question SET told_on = ? WHERE entry_id = ? AND question = ? "
+        "AND entry_id IN (SELECT id FROM entry WHERE private = 0 OR created_by = ?)",
+        (day.isoformat(), entry_id, question, member_id),
+    )
 
 
 # ---- dates that have moved ---------------------------------------------------------------------------------------

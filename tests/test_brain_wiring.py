@@ -54,8 +54,7 @@ def w(tmp_path: Path) -> Iterator[World]:
 def say(w: World, text: str, engine: Any = None, delay: int = 0, member: int = M1, now: datetime | None = None) -> str:
     base = NOW_DT if now is None else now
     out = chat.respond(w.conn, member, Inbound(CLI_LOCAL, text), base + timedelta(seconds=delay), engine=engine)
-    assert len(out) == 1
-    return out[0].text
+    return "\n".join(one.text for one in out)  # who is speaking stands in a message of its own
 
 
 def engine_for(llm_: Any, w: World | None = None, **kw: Any) -> brain.Engine:
@@ -84,7 +83,8 @@ def test_e1_the_scenarios_cover_enough_sentences() -> None:
 )
 def test_e1_engine_none_is_byte_equal_to_the_base(tmp_path: Path, index: int) -> None:
     def respond(conn: Any, member: int, msg: Inbound, now: datetime) -> list[Outbound]:
-        return chat.respond(conn, member, msg, now, engine=None)
+        out = chat.respond(conn, member, msg, now, engine=None)
+        return [Outbound(msg.sender, "\n".join(one.text for one in out))]
 
     got = replay(tmp_path, SCENARIOS[index], respond)
     assert got == golden()[index]
@@ -278,7 +278,7 @@ def test_e4_the_offer_is_worked_out_against_the_time_after_the_model(w: World) -
     reply = say(w, sentence, world.engine)
     assert reply.startswith("Erinnerung am Fr, 15.01.2027 um 09:02 Uhr")
     (row,) = w.pending()
-    assert row[3] == NOW + 65  # created_at: the fresh time
+    assert row[3] == NOW  # created_at: the time of the message, as its reply has it
     assert row[2] == NOW + 120  # one minute after the fresh time, cut to the minute
     assert world.wall.now == NOW_DT + timedelta(seconds=65)
 

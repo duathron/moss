@@ -393,7 +393,9 @@ def test_3_2_of_all_sentences_in_the_tests_only_questions_are_taken(family: Fami
     }
     taken = {s for s in sentences if chat_ask.claim(family.conn, M1, s, NOW, None, None) is not None}
     assert len(sentences) > 3000 and "Wann ist das Theater?" in taken
-    question = re.compile(r"(?:und )?(?:was (?:ist|war|steht|haben)|wann|wer (?:macht|übernimmt)|wie (?:lange|viel))\b")
+    question = re.compile(
+        r"(?:und )?(?:was (?:ist|war|steht|haben)|wann|wer (?:macht|übernimmt|kümmert sich)|wie (?:lange|viel))\b"
+    )
     assert [s for s in taken if question.match(s.casefold()) is None] == []
 
 

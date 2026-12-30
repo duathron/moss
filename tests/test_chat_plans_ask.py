@@ -73,11 +73,13 @@ def test_after_the_yes_the_plan_goes_on_with_the_word(say: Chat, claude: Fake) -
     _, plan, word = asked(say)
     claude.answers.append(answer(titel="Theaterkrempel", fragen=[]))
     reply = say(f"ja {word}")
-    assert reply.startswith("Gut, „Theaterkrempel“ ist für mich ein normales Wort.\nVorschlag ")
+    assert reply.startswith(
+        "Gut, „Theaterkrempel“ ist für mich ein normales Wort.\n„Theaterkrempel“ ist am 20. Februar."
+    )
     assert "Theaterkrempel am 20.2." in claude.text and "UNBEKANNT" not in claude.text and len(claude.sent) == 1
     assert "Vorgeschlagen" not in claude.text  # Claude does not hear of the plan of the code
     [new] = open_plans(say.conn)
-    assert new != plan and f"Vorschlag {new} ersetzt {plan}." in reply
+    assert new != plan
     assert say(f"ja {new}").startswith("Eingeplant: „Theaterkrempel“")
 
 
@@ -85,7 +87,7 @@ def test_after_the_no_the_plan_goes_on_with_the_placeholder(say: Chat, claude: F
     _, _, word = asked(say)
     claude.answers.append(answer(fragen=[]))
     reply = say(f"nein {word}")
-    assert reply.startswith("Gut, „Theaterkrempel“ behandle ich als Namen.\nVorschlag ")
+    assert reply.startswith("Gut, „Theaterkrempel“ behandle ich als Namen.\n„Theater“ ist am 20. Februar.")
     assert len(claude.sent) == 1 and "Theaterkrempel" not in claude.text
     assert len(open_plans(say.conn)) == 1
 
@@ -403,7 +405,7 @@ def test_the_other_parent_has_answered_a_word_both_see(say: Chat, claude: Fake) 
     say(f"ja {number}", me=M2)
     assert claude.sent == []
     claude.answers.append(answer(fragen=[]))
-    assert say(f"ja {number}").startswith("Vorschlag") and "Theaterkrempel" in claude.text
+    assert say(f"ja {number}").startswith("„Theater“ ist am") and "Theaterkrempel" in claude.text
 
 
 def test_the_weekly_list_of_words_is_empty_for_the_other_parent(say: Chat, claude: Fake) -> None:

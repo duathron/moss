@@ -14,7 +14,7 @@ Nothing here may cost an answer, and no log line carries a text: `before`, `note
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -433,6 +433,27 @@ def _is_for_one(words: str, text: str, names: Sequence[privacy.Name], reader: th
     )
 
 
+def only_for_one(
+    conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[str, ...] = ()
+) -> Callable[[str], bool]:
+    """The question whether a text is about a present or something private, as far as moss can tell now. `offered`: see
+    `is_confidential`."""
+    names, _ = family.for_filter(conn, member_id)
+    private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
+    gathered = private.gathered - {*offered}
+    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
+    topics, reader = Topics(things, private.people), thinking.Reader(names)
+
+    def is_for_one(text: str) -> bool:
+        return (
+            _is_for_one(" ".join(chat_plans._words(text)), text, names, reader)
+            or topics.are_in(text)
+            or _begins_with(leakcheck.fold(text), private.hidden)
+        )
+
+    return is_for_one
+
+
 def is_confidential(
     conn: sqlite3.Connection, member_id: int, now: int, text: str, *, offered: tuple[str, ...] = ()
 ) -> bool:
@@ -440,13 +461,8 @@ def is_confidential(
     the small model should say something and does not. `offered`: thoughts that wait for a yes and count for nothing,
     because they are only the last message, which nobody has understood."""
     names, _ = family.for_filter(conn, member_id)
-    private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
-    gathered = private.gathered - {*offered}
-    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
     return (
-        _is_for_one(" ".join(chat_plans._words(text)), text, names, thinking.Reader(names))
-        or tells(text, things, private.people)
-        or _begins_with(leakcheck.fold(text), private.hidden)
+        only_for_one(conn, member_id, now, offered=offered)(text)
         or privacy.is_health(text, names)
         or local.here().health(text)
         or local.here().is_unsaid(text)

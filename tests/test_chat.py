@@ -324,7 +324,7 @@ def _enclosing(tree: ast.Module, line: int) -> str | None:
 
 OWNERS = {("confirm.py", "_save"), ("receipt.py", "settle"), ("keep.py", "remind_other")}
 # an invented household in memory, for the release of a run of Claude: its store is never the one of the family
-PROBE = {("assign_probe.py", "_filled")}
+PROBE = {("assign_probe.py", "_filled"), ("talk_probe.py", "household")}
 SETTLES = {("chat.py", "_new_text"), ("chat.py", "_crossed_text"), ("chat.py", "_done_while_asked")}
 SETTLES |= {("keep.py", "_reminder_option"), ("chat_match.py", "_one"), ("chat_match.py", "answer")}
 # "Soll ich Jonas erinnern?" and "Soll ich dich erinnern?": moss offers a reminder, and only a yes saves it

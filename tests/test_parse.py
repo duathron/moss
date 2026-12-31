@@ -1,5 +1,5 @@
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -57,6 +57,24 @@ OK_CASES = [
 @pytest.mark.parametrize(("w", "want"), OK_CASES)
 def test_when_ok(w: str, want: str) -> None:
     assert when(w) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        ("freitag in zwei wochen um 9 uhr", 26),
+        ("in zwei wochen am freitag um 9 uhr", 26),
+        ("freitag in einer woche um 9 uhr", 19),
+        ("nächste woche freitag um 9 uhr", 19),
+        ("freitag um 9 uhr", 12),
+    ],
+)
+def test_a_weekday_weeks_away_is_not_the_next_one(text: str, day: int) -> None:
+    now = datetime(2027, 2, 11, 20, 15, tzinfo=TZ)  # a Thursday
+    assert parse_when(text, now) == datetime(2027, 2, day, 9, 0, tzinfo=TZ)
+    # on a Saturday "in zwei wochen am freitag" may mean two days
+    if "wochen am" in text:
+        assert isinstance(parse_when(text, now + timedelta(days=2)), Unclear)
 
 
 def test_every_weekday_name_and_order_and_case() -> None:

@@ -69,7 +69,7 @@ from moss.privacy import (
     _Token,
     tells_a_name,
 )
-from moss.prompts import durchdenken, probe, verstehen, vorbereiten, weitblick, wochenausblick, zuordnen
+from moss.prompts import durchdenken, gespraech, probe, verstehen, vorbereiten, weitblick, wochenausblick, zuordnen
 from moss.words import everyday_endings, is_known, is_listed, is_surname
 
 HOST: Final = "api.anthropic.com"
@@ -105,6 +105,8 @@ LIMIT_CODE: Final = "enforced_spend_limit_reached"
 FIELDS: Final = ("Heute", "Texte", "Alter", "Geburtstag")  # the labels in the user text, ordinary words
 WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 MAX_REQUESTS: Final = 60  # a day, against a loop that never ends; a retry counts, it may be billed
+KEPT_FREE: Final = 20  # of them a talk leaves for the other runs, which think ahead
+TALK: Final = "gespraech"
 PAUSE: Final = 24 * 3600.0  # seconds without a call after a spend limit
 _READ_SIZE: Final = 4096
 _MAX_INT_DIGITS: Final = 40  # in one number of a JSON text
@@ -969,6 +971,8 @@ RUN_SETTINGS: Final[Mapping[str, RunSettings]] = MappingProxyType(
         "verstehen": RunSettings(verstehen.SYSTEM, _compact(verstehen.SCHEMA), "low", 4096, 20.0, "verstehen"),
         # the second look at one message: it goes out once, and only in the time the first one has left
         "zuordnen": RunSettings(zuordnen.SYSTEM, _compact(zuordnen.SCHEMA), "low", 4096, 20.0, "verstehen", 1),
+        # a whole answer; it goes out once, because the parent waits
+        TALK: RunSettings(gespraech.SYSTEM, _compact(gespraech.SCHEMA), "low", 4096, 20.0, "verstehen", 1),
         "durchdenken": RunSettings(
             durchdenken.SYSTEM, _compact(durchdenken.SCHEMA), "medium", 16000, 30.0, "durchdenken"
         ),
@@ -1098,6 +1102,7 @@ class _OpenDoor:
         self._day = now
         self._days.add(now)
         left = MAX_REQUESTS - (self._transport.stats()["requests"] - self._sent_before)
+        left -= KEPT_FREE if run == TALK else 0
         if left < 1:
             return Failed("limit")
         names, plain_words = filtered.names, filtered.plain_words
@@ -1169,6 +1174,13 @@ def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
     values = (_day_text(today), texts, dict(filtered.ages), filtered.birthday)
     user = {label: value for label, value in zip(FIELDS, values, strict=True) if value}  # no empty label
     return _body(settings, _compact(user))
+
+
+def may_pass(run: str, filtered: Filtered, today: date) -> bool:
+    """Would the last check let this request out? Nothing is sent. For a caller that puts many texts into one request:
+    one of them that is refused must not hold back the others. `ask` checks the whole request all the same."""
+    body = request_bytes(run, filtered, today)
+    return _is_safe(body, run, filtered.names, filtered.plain_words, today, filtered.own, filtered.hidden)
 
 
 def ask(door: Door, run: str, filtered: Filtered, today: date, within: float = MAX_TOTAL) -> Answer | Failed:

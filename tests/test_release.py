@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from release_world import assign_part
+from release_world import assign_part, talk_part
 
 import moss
 from moss import claude  # the parity corpus compares the strict reader with the one of the door
@@ -106,6 +106,24 @@ def test_the_second_look_is_released_only_by_a_good_measurement_of_its_own(rel: 
         assert isinstance(got, rel.Release) and got.household == bound, one
     assert check(rel, dump(good())).household is None  # a file from before
     assert check(rel, dump(good() | {rel.ASSIGN: part, "n_claude": 61})) == rel.Refused("inconsistent")
+
+
+def test_a_whole_answer_is_released_only_by_a_good_measurement_of_its_own(rel: Any) -> None:
+    part = talk_part()
+    assert set(part) == set(rel.TALK_KEYS)
+    bad: tuple[Any, ...] = (
+        *(None, [], {}, part | {"more": 1}, {k: v for k, v in part.items() if k != "wrong"}),
+        *(part | {"household": "f" * 63}, part | {"n": True}, part | {"max_ms": 5999}, part | {"p95_ms": 10_001}),
+        *(part | {"none_wrong": 1}, part | {"asked": 47}, part | {"asked": 51}, part | {"dropped": 6}),
+        *(part | {"right": 31}, part | {"wrong": 3}, part | {"right": 40}, part | {"n_none": 9}),
+        part | {"n": 39, "asked": 39, "right": 28},
+    )
+    enough = (part, part | {"right": 32, "wrong": 2}, part | {"asked": 48, "dropped": 5})
+    for one, bound in (*((one, part["household"]) for one in enough), *((one, None) for one in bad)):
+        got = check(rel, dump(good() | {rel.TALK: one}))
+        assert isinstance(got, rel.Release) and got.talk == bound, one
+    both = check(rel, dump(good() | {rel.TALK: part, rel.ASSIGN: assign_part()}))
+    assert (both.household, both.talk) == ("e" * 64, "f" * 64) and check(rel, dump(good())).talk is None
 
 
 def test_r1_the_constants_are_the_owner_values(rel: Any) -> None:

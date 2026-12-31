@@ -947,7 +947,7 @@ def test_only_the_run_with_the_list_mends(home: Any) -> None:
     assert (first, t.texts[0]) == ("UNBEKANNT_1 steht", "Papiertonne steht")
     source = Path(privacy.__file__).parent
     users = {p.name for p in source.rglob("*.py") if "mended(" in p.read_text(encoding="utf-8")}
-    assert users == {"privacy.py", "brain.py"}
+    assert users == {"privacy.py", "brain.py", "talk.py"}
 
 
 def test_after_a_mended_word_the_others_are_numbered_without_a_gap() -> None:

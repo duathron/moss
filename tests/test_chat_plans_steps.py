@@ -1281,9 +1281,9 @@ def named(function: ast.AST) -> set[str]:
     return found
 
 
-def writers() -> set[str]:
+def writers(modules: dict[str, str] = MODULES) -> set[str]:
     """`module.function` for all that write to the store, directly or by another one. Nobody keeps this list."""
-    known = {f"{m}.{name}": f for m, source in MODULES.items() for name, f in functions(source).items()}
+    known = {f"{m}.{name}": f for m, source in modules.items() for name, f in functions(source).items()}
     uses = {at: named(f) for at, f in known.items()}
     found = {at for at, f in known.items() if any(WRITES.match(text) for text in texts(f))}
     while True:

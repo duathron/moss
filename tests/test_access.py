@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from release_world import assign_part, valid_artifact
 
-from moss import access, assign_probe, brain, claude, local, release
+from moss import access, assign_probe, brain, claude, local, release, talk_probe
 
 LIVE = release.src_sha256()
 
@@ -110,6 +110,30 @@ def test_only_a_measured_second_look_with_this_very_list_is_switched_on(
         assert (access.NO_ASSIGNING in said) is not assigns and "geheim" not in " ".join(said)
 
 
+def test_only_measured_answers_with_these_very_requests_are_switched_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = talk_probe.request_hash()
+    assert now == talk_probe.request_hash()
+    monkeypatch.setattr(access, "sys", modules())
+    monkeypatch.setattr(release, "read_artifact", lambda path, private: b"")
+    for measured, talks, says in ((None, False, False), ("old", False, True), (now, True, False)):
+        found = release.Release("m", "p", "s", "synthetic", 142, None, measured)
+        monkeypatch.setattr(release, "check", lambda *a, found=found: found)
+        engine, said = engine_of(tmp_path, monkeypatch)
+        assert engine is not None and (engine.released, engine.assigns, engine.talks) == (True, False, talks)
+        assert (access.NO_TALK in said) is says  # a release from before this part says nothing new
+    # what changes the request, the check or a file of it changes the hash
+    for change in (
+        lambda m: m.setattr(talk_probe.talk, "GAP_TEXT", "Gespräch: Lücke."),
+        lambda m: m.setattr(talk_probe.talk, "MAX_ANSWER", 5),
+        lambda m: m.setattr(release, "TALK_FILES", release.TALK_FILES[1:]),
+    ):
+        with monkeypatch.context() as m:
+            change(m)
+            assert talk_probe.request_hash() != now
+
+
 def test_the_fixed_lines_carry_nothing_but_words() -> None:
-    for line in (access.NO_RELEASE, access.NO_ASSIGNING, access.NO_DOOR):
+    for line in (access.NO_RELEASE, access.NO_ASSIGNING, access.NO_TALK, access.NO_DOOR):
         assert line.startswith("moss: Claude ") and not set(line[5:]) & set("0123456789/_~{}:")

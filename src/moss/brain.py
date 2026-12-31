@@ -632,7 +632,8 @@ class Engine:
     """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
     Without the release `understand` stays with the code. The door itself stays open to the other runs. `assigns`: was
-    the second look (`assign`) measured too? A release for the first one says nothing about it. `here`: the small model
+    the second look (`assign`) measured too? A release for the first one says nothing about it. `talks`: the same for a
+    whole answer (`talk.answer`). `here`: the small model
     on this device. This module does not import it, so that a change of it leaves the release as it is.
     """
 
@@ -642,9 +643,12 @@ class Engine:
     wall: Callable[[], datetime]
     assigns: bool = False
     here: Here | None = None
+    talks: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.released) is not bool or type(self.assigns) is not bool:  # a `Refused` would count as true
+        if any(
+            type(one) is not bool for one in (self.released, self.assigns, self.talks)
+        ):  # a `Refused` would count as true
             raise TypeError("released must be a bool")
         if not isinstance(self.health, Health):
             raise TypeError("health must be a Health")
@@ -776,6 +780,7 @@ MOST_PARTS: Final = 6
 LOOK_AGAIN: Final = ("erledigt", "streichen", "übergeben", "verschieben", "unklar")
 
 Kind = Literal["step", "alarm", "stock", "rhythm"]
+ListedKind = Kind | Literal["plan", "proposal", "thought", "absence", "appointment"]  # the others: only for a talk
 _ANY: Final = frozenset[Kind](("step", "alarm", "stock", "rhythm"))
 # What Claude may say of a part (the schema of the run says the same), and of which kinds of things.
 ARTS: Final[dict[str, frozenset[Kind]]] = {
@@ -796,11 +801,16 @@ ARTS: Final[dict[str, frozenset[Kind]]] = {
     "unklar": frozenset(),
 }
 WHO: Final = ("ich", "anderer Elternteil", "jemand anderes")
-_LABELS: Final[dict[Kind, str]] = {
+_LABELS: Final[dict[ListedKind, str]] = {
     "step": "Schritt",
     "alarm": "Erinnerung",
     "stock": "Vorrat",
     "rhythm": "Regelmäßig",
+    "plan": "Vorhaben",
+    "proposal": "Vorschlag",
+    "thought": "Gedanke",
+    "absence": "Abwesend",
+    "appointment": "Termin",
 }
 _WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 
@@ -811,7 +821,7 @@ class Listed:
     "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. The caller leaves out
     what tells an age."""
 
-    kind: Kind
+    kind: ListedKind
     text: str
     day: date | None = None
     title: str = ""

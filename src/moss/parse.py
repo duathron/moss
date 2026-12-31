@@ -98,6 +98,14 @@ _REL: Final = re.compile(
     re.IGNORECASE,
 )
 
+# A weekday with the week it is in, in both orders: "Freitag in zwei Wochen", "nächste Woche am Freitag"
+_WEEKS: Final = (
+    r"(?:in ([0-9]{1,2}|eine[rm]|" + "|".join(_NUMBER_OF) + r") wochen?|(?:nächste|naechste|kommende) woche)"
+)
+_WEEKDAY_FAR: Final = re.compile(
+    rf"\b(?:(?:am )?({'|'.join(_WEEKDAYS)}),? {_WEEKS}|{_WEEKS},? (?:am )?({'|'.join(_WEEKDAYS)}))\b", re.IGNORECASE
+)
+
 _LATER_WORDS: Final = frozenset({"später", "spaeter"})
 _SNOOZE_UNIT: Final = re.compile(r"(?P<n>[0-9]+)\s*(?P<unit>[^0-9\s]\S*)")
 _UNIT_ALIAS: Final = {"h": "stunden"}
@@ -374,7 +382,38 @@ def _day_date(g: dict[str, Any], suffix: str, h: int, mi: int, now: datetime) ->
     return at if _ahead(at, now) else None
 
 
+def weekday_far(text: str, today: date) -> tuple[date, ...]:
+    """The days that a weekday with its week may mean, () if the text is anything else.
+
+    It is one day while the weekday is still ahead in this week. On a Saturday "Freitag in einer Woche" may be the
+    Friday of next week or the one after it: then both come back. "nächste Woche" is always the next one of the
+    calendar."""
+    found = _WEEKDAY_FAR.fullmatch(text)
+    if found is None:
+        return ()
+    count, name = found[2] or found[3], found[1] or found[4]
+    weeks = 1 if count is None else int(count) if count.isdecimal() else _NUMBER_OF.get(count.lower(), 1)
+    away = _WEEKDAYS.index(name.lower()) - today.weekday()
+    if weeks < 1:
+        return ()
+    in_week = today + timedelta(days=away + 7 * weeks)
+    return (in_week, in_week + timedelta(days=7)) if count is not None and away < 0 else (in_week,)
+
+
+def _in_its_week(s: str, now: datetime) -> str | None:
+    """The same words with a date for the weekday and its week; None if they may mean two days."""
+    found = _WEEKDAY_FAR.search(s)
+    if found is None:
+        return s
+    days = weekday_far(found[0], now.date())
+    return f"{s[: found.start()]}{days[0]:%d.%m.%Y}{s[found.end() :]}" if len(days) == 1 else None
+
+
 def _build(s: str, now: datetime, default_clock: bool = True) -> datetime | None:
+    dated = _in_its_week(s, now)
+    if dated is None:
+        return None
+    s = dated
     rel = _REL.fullmatch(s)
     if rel is not None:
         n = int(rel["n"]) if rel["n"] is not None else 1  # at most 999 (three digits); 0 is refused below

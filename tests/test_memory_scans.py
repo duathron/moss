@@ -155,7 +155,9 @@ def problems_in(name: str, source: str, may_ask_claude: bool) -> tuple[str, ...]
         asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
             isinstance(node, ast.ImportFrom)
             and any(a.name == "ask" for a in node.names)
-            and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
+            and not (
+                name in ("brain.py", "talk.py") and node.module == "moss.claude"
+            )  # the question to Claude, not to a parent
         )
         if asks and node not in door and name not in CHAT_MODULES:
             out.append(f"{name}: ask")

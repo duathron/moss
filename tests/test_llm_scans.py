@@ -658,6 +658,7 @@ def imports_of(source: str) -> set[str]:
 CLAUDE_CALLERS = {
     "brain.py": frozenset({"REASONS", "Door", "Failed", "ask", "request_bytes"}),  # understanding (part V4b)
     "access.py": frozenset({"MODEL", "Door"}),  # opens it at the start of moss (V4c)
+    "talk.py": frozenset({"TALK", "Failed", "ask", "may_pass", "request_bytes"}),  # a whole answer (part W13-1)
     "scripts/claude_call.py": frozenset({"RUN_SETTINGS", "Door", "Failed", "ask"}),
     "thinking.py": frozenset({"OFF", "Answer", "Door", "Failed", "_Abort", "_strict_loads", "ask"}),
     "scripts/thinking_cases.py": frozenset(
@@ -1360,6 +1361,7 @@ CLAUDE_CONSTANTS = [
     "FIELDS",
     "HOST",
     "INFERENCE_GEO",
+    "KEPT_FREE",
     "KEY_NAME",
     "KEY_PATTERN",
     "LIMIT_CODE",
@@ -1378,6 +1380,7 @@ CLAUDE_CONSTANTS = [
     "RETRY_WAIT",
     "RUN_SETTINGS",
     "STOP_REASONS",
+    "TALK",
     "WEEKDAYS",
 ]
 
@@ -1385,7 +1388,7 @@ CLAUDE_CONSTANTS = [
 def test_t24_one_public_function_sends_one_only_builds_and_one_opens_for_measuring() -> None:
     types = ["Answer", "ConnectionFactory", "Door", "Failed", "KeyRefusedError", "Reason", "RunSettings"]
     assert public_names(CLAUDE.read_text()) == sorted(
-        [*CLAUDE_CONSTANTS, *types, "ask", "measuring_door", "request_bytes"]
+        [*CLAUDE_CONSTANTS, *types, "ask", "may_pass", "measuring_door", "request_bytes"]
     )
     assert door_problems(CLAUDE.read_text()) == []
 

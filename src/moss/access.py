@@ -2,7 +2,8 @@
 
 Thinking runs need only the door. Understanding also needs a valid release: a measured run with this model, these
 requests and these source files. Without it moss understands with the code alone. The second look at a message needs a
-measurement of its own in the same file; an old or incomplete one switches on understanding alone. Nothing here stops
+measurement of its own in the same file, and so does a whole answer; an old or incomplete one switches on understanding
+alone. Nothing here stops
 moss: reminders never depend on Claude.
 
 Everything is read once, at the start. The source is hashed before the rest of moss is loaded and again afterwards, and
@@ -18,7 +19,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Final
 
-from moss import assign_probe, brain, local, release
+from moss import assign_probe, brain, local, release, talk_probe
 from moss.brain import Engine, Health
 from moss.claude import MODEL, Door
 
@@ -31,6 +32,9 @@ NO_RELEASE: Final = (
 )
 NO_ASSIGNING: Final = (
     "moss: Claude ordnet gerade keine Sätze zu, weil das nicht eigens gemessen und freigegeben ist. Alles andere läuft."
+)
+NO_TALK: Final = (
+    "moss: Claude führt gerade keine Gespräche, weil das nicht eigens gemessen und freigegeben ist. Alles andere läuft."
 )
 NO_DOOR: Final = "moss: Claude lässt sich nicht einrichten. Alles andere läuft."
 
@@ -48,7 +52,10 @@ def open_engine(say: Callable[[str], None], wall: Callable[[], datetime], hashed
         assigns = found is not None and _may_assign(found)
         if not assigns:
             say(NO_RELEASE if found is None else NO_ASSIGNING)
-        return Engine(door, found is not None, Health(monotonic, say), wall, assigns, local.here())
+        talks = found is not None and _may_talk(found)
+        if found is not None and found.talk is not None and not talks:  # one without this part says nothing of it
+            say(NO_TALK)
+        return Engine(door, found is not None, Health(monotonic, say), wall, assigns, local.here(), talks)
     except Exception:
         say(NO_DOOR)
         return None
@@ -71,6 +78,15 @@ def _may_assign(found: release.Release) -> bool:
     """Was the second look measured with the list as the code that runs makes it?"""
     try:
         return found.household is not None and found.household == assign_probe.request_hash()
+    except Exception:
+        return False
+
+
+def _may_talk(found: release.Release) -> bool:
+    """The same for a whole answer. The requests come from the code that is loaded; the files that check an answer are
+    read here, right after it."""
+    try:
+        return found.talk is not None and found.talk == talk_probe.request_hash()
     except Exception:
         return False
 

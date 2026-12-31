@@ -1,7 +1,8 @@
 """Enrol, move and disable members, add reminders: python -m moss.admin --db DB
-add-member|disable-member|add-reminder|move-member|reported. `move-member` takes a parent to Signal (or to another
-identifier there) under the same number; with `--swap-with` two entries swap theirs, and nothing is read. `reported`
-prints what parents have reported from their protocol, without saying who.
+add-member|disable-member|add-reminder|move-member|reported|feedback. `move-member` takes a parent to Signal (or to
+another identifier there) under the same number; with `--swap-with` two entries swap theirs, and nothing is read.
+`reported` prints the feedback of the parents and what they have reported from their protocol, without saying who; with
+`--share` without what is confidential. `feedback` prints how much there is, in one line or nothing.
 
 The address and the reminder text are read from stdin, never from argv (argv is visible to every local process).
 """
@@ -39,7 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     move = sub.add_parser("move-member")
     move.add_argument("--id", type=int, required=True)
     move.add_argument("--swap-with", type=int)
-    sub.add_parser("reported")
+    sub.add_parser("reported").add_argument("--share", action="store_true")
+    sub.add_parser("feedback")
     return parser
 
 
@@ -67,7 +69,10 @@ def _parse_at(value: str) -> datetime:
 
 def _run(args: argparse.Namespace) -> str:
     if args.command == "reported":
-        return f"{protocol_file.reported_text(Path(args.db))}\n"
+        return f"{protocol_file.reported_text(Path(args.db), is_to_share=args.share)}\n"
+    if args.command == "feedback":
+        count = protocol_file.feedback_count(Path(args.db))
+        return f"{count}\n" if count else ""
     adding = args.command == "add-member"
     swapping = args.command == "move-member" and args.swap_with is not None
     moving = args.command == "move-member" and not swapping

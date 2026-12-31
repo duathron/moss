@@ -187,6 +187,8 @@ class Round:
             pilot.end(self._conn, now)
         with _caught("end of what the protocol keeps"):
             protocol_file.forget_old(self._conn, now)
+        with _caught("end of what the feedback keeps"):
+            protocol_file.forget_old_feedback(self._conn, now)
         with _caught("end of the first two weeks"):
             settling.forget_times(self._conn, now)
         with _caught("end of the list of messages"):

@@ -52,6 +52,7 @@ def test_help_text_exact() -> None:
         "Nachfragen: Was ist am Samstag? Wie lange reicht das Futter?\n"
         "Betreuung: Kita zu: 7.5., 2.8. bis 20.8.\n"
         "Ruhe: Pause (2 Stunden), Weiter beendet sie. Einstellen: Einspielen\n"
+        "Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt\n"
         "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     )
 

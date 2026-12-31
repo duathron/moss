@@ -1885,6 +1885,7 @@ WHO_THEN: Final = "Und wer macht es: du, der andere Elternteil oder ihr beide?"
 SHOW_ALL: Final = "Alles mit Nummer zeigt: zeig."
 SHOW_RUNNING: Final = "Was läuft, zeigt mit Nummer: zeig."  # a note is also for a finished one
 NO_MATCH_TEXT: Final = "Dazu finde ich nichts Offenes."
+NOTHING_UNDER_TEXT: Final = "Unter {number} finde ich nichts."
 # True too if it is private, about health or a thing of the other parent, and it does not tell that there is one.
 NOTHING_TEXT: Final = "Dazu finde ich bei dir nichts, geändert habe ich nichts. Was offen ist, zeigt: zeig"
 NOT_ASSIGNED_TEXT: Final = "Ich weiß nicht, was du meinst. Schreib die Nummer dazu, zum Beispiel: {}"
@@ -4273,7 +4274,7 @@ def _nothing_to_show(
         if (step := _is_a_step(conn, member_id, number)) is not None:
             return step
         newer = _newer_number(conn, member_id, number, now)
-        return f"Unter {number} finde ich nichts." + (f" {newer}" if newer is not None else "")
+        return NOTHING_UNDER_TEXT.format(number=number) + (f" {newer}" if newer is not None else "")
     return f"{quote(found.content.title)} ist kein offener Vorschlag mehr."
 
 

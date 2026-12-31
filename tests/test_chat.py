@@ -68,6 +68,7 @@ def test_texts_are_exact() -> None:
         "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
         "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
         "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+        "Was dich an mir stört, schreib so: Feedback: …\n"
         "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
     )
     assert cli_text.PAUSED_TEXT == (
@@ -267,12 +268,13 @@ def _message(rng: random.Random) -> str:
     return "".join(rng.choice(ALPHABET) for _ in range(rng.randrange(1, 7)))
 
 
-def test_c13_only_an_exact_ja_in_time_ever_saves(w: World) -> None:
+@pytest.mark.parametrize("seed", range(20270115, 20270123))  # in eight parts: each has its own time limit
+def test_c13_only_an_exact_ja_in_time_ever_saves(w: World, seed: int) -> None:
     w.conn.execute("PRAGMA synchronous = OFF")  # speed only; the property does not touch durability
-    rng = random.Random(20270115)  # noqa: S311 - a fixed seed for a reproducible test, no secret
+    rng = random.Random(seed)  # noqa: S311 - a fixed seed for a reproducible test, no secret
     expected = 0
     saved = 0
-    for _ in range(3000):
+    for _ in range(375):
         w.conn.execute("DELETE FROM pending")
         w.conn.execute("DELETE FROM reminder")
         first, due_in = rng.choice(PROPOSALS)
@@ -291,7 +293,7 @@ def test_c13_only_an_exact_ja_in_time_ever_saves(w: World) -> None:
         expected += should_save
         saved += got
     assert expected == saved
-    assert 100 < saved < 1500  # the generator reaches both outcomes often
+    assert 10 < saved < 190  # the generator reaches both outcomes often
 
 
 # C14: the only chat path to a save is confirm.answer

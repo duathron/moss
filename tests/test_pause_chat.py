@@ -270,7 +270,7 @@ def test_p9d_dropped_gets_the_dropped_prefix_inside_the_notice(fresh: World) -> 
 
 def test_p9e_hilfe_with_a_pending_offer_is_not_greeted_twice(fresh: World) -> None:
     offer(fresh)
-    assert say(fresh, "Hilfe", delay=1) == DROPPED + HELP_TEXT
+    assert say(fresh, "Hilfe", delay=1) == f"{DROPPED}\n{HELP_TEXT}"
     assert fresh.state() == (None, NOW + 1)
 
 

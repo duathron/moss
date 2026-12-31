@@ -1424,7 +1424,7 @@ def respond(
             elif for_both and (now_asked := {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}):
                 reply = below(chat_over.NOT_KEPT_TEXT, reply) if for_both != now_asked else reply
         elif answered.outcome == "dropped":
-            reply = DROPPED_PREFIX + reply
+            reply = below(DROPPED_PREFIX.strip(), reply)
         elif turn.has_lost_entry and not turn.is_entering:
             reply = below(UNDONE_TEXTS["enter"], reply)
         hello = ""  # who is speaking: a message of its own, so that the reply does not drown in it

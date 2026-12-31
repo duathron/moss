@@ -16,6 +16,7 @@ DATA = "/var/lib/moss"
 DB = f"{DATA}/daten/moss.db"
 SOCKET = f"{DATA}/chat/.config/moss/signal/socket"
 SIGNAL = f"{DATA}/signal:{DATA}/chat/.config/moss/signal"  # the first one is in no folder that a service can change
+MODEL = "/opt/moss/modell/gemma-4-E2B-it.litertlm"
 IGNORE = "--ignore-attachments --ignore-stories --ignore-avatars --ignore-stickers"
 
 
@@ -42,7 +43,8 @@ TABLE = {
         f"{BREW_PYTHON} -P -s -m moss --channel signal --db {DB} --llm claude --alive {DATA}/leben/moss"
         " --copies /var/lib",
         [f"HOME={DATA}/chat"],
-        [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben", SIGNAL],
+        # `-`: right after an update the folder of the model is not there yet, and the chat must start all the same
+        [f"{DATA}/daten", f"{DATA}/chat", f"{DATA}/leben", SIGNAL, f"-{DATA}/modell:{DATA}/chat/.config/moss/modell"],
         "512M",
         {
             "Restart": ["always"],
@@ -87,6 +89,24 @@ TABLE = {
             "ConditionPathExists": [f"{DATA}/drive/.config/moss/google-drive-token.json"],
         },
     ),
+    "model": (
+        f"{BREW_PYTHON} -P -s /opt/moss/aktuell/deploy/pi/model.py {DATA}/modell/socket {MODEL} /var/cache/moss-modell"
+        " /opt/moss/modell/paket",
+        ["HOME=/tmp"],
+        [f"{DATA}/modell"],
+        "2300M",
+        {
+            "PrivateNetwork": ["yes"],
+            "ConditionPathExists": [MODEL],  # not loaded is no failure
+            "CacheDirectory": ["moss-modell"],
+            "OOMScoreAdjust": ["1000"],  # when memory gets tight it goes first
+            "CPUWeight": ["20"],
+            "Restart": ["always"],
+            "RestartSteps": ["5"],  # both together, or systemd ignores them
+            "RestartMaxDelaySec": ["1h"],
+            "KillSignal": ["SIGINT"],
+        },
+    ),
     "watch": (
         "+/usr/bin/systemctl try-restart moss-bridge.service",
         [],
@@ -125,6 +145,16 @@ def test_chat_and_bridge_together_stop_within_100_seconds():
     chat, bridge = (read(UNITS / f"moss-{name}.service") for name in ("chat", "bridge"))
     assert "moss-bridge.service" in chat["After"][0].split()  # so they stop one after the other
     assert int(chat["TimeoutStopSec"][0]) + int(bridge["TimeoutStopSec"][0]) <= 97
+
+
+def test_moss_does_not_wait_for_the_model():
+    for path in UNITS.glob("*.*"):
+        unit = read(path) if path.is_file() else {}
+        waits = [
+            name for name in ("After", "Before", "Requires", "BindsTo") if "moss-model" in " ".join(unit.get(name, []))
+        ]
+        assert not waits, path.name
+    assert not {"Before", "Requires"} & set(read(UNITS / "moss-model.service"))
 
 
 def test_the_wall_has_every_line_of_the_plan():
@@ -173,6 +203,7 @@ def test_the_target_starts_all_and_never_by_itself():
         "time-sync.target",
         "moss-bridge.service",
         "moss-chat.service",
+        "moss-model.service",
         *(path.name for path in UNITS.glob("*.timer")),
     }
     assert target["AssertPathIsMountPoint"] == [DATA]

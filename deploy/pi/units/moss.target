@@ -3,5 +3,5 @@
 Description=moss
 AssertPathIsMountPoint=/var/lib/moss
 Wants=time-sync.target
-Wants=moss-bridge.service moss-chat.service
+Wants=moss-bridge.service moss-chat.service moss-model.service
 Wants=moss-calendar.timer moss-backup.timer moss-upload.timer moss-watch.timer

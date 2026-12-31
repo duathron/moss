@@ -22,7 +22,7 @@ CMDLINE=/boot/firmware/cmdline.txt
 # systemd-timesyncd brings the wait for the clock (below). It takes the place of chrony, if that is there.
 PAKETE="gnupg git curl cryptsetup unattended-upgrades systemd-timesyncd"
 UHR=systemd-time-wait-sync.service
-ORDNER="daten bruecke chat signal kalender leben"
+ORDNER="daten bruecke chat signal kalender leben modell"
 
 sag() { printf '%s\n' "$*"; }
 halt() {
@@ -196,7 +196,7 @@ done
 install -d -o moss -g moss -m 0700 "$AUSGANG"
 (
     umask 077
-    runuser -u moss -- mkdir -p "$DATEN/chat/.config/moss/signal" "$DATEN/kalender/.config/moss"
+    runuser -u moss -- mkdir -p "$DATEN/chat/.config/moss/signal" "$DATEN/chat/.config/moss/modell" "$DATEN/kalender/.config/moss"
 )
 
 # ---- later parts of moss bring their own steps

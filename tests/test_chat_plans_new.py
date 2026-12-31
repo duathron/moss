@@ -87,7 +87,7 @@ def test_t24_a_plan_with_own_steps(w: World) -> None:
         w, "plane Geburtstag Mika am 14.3.: Ort buchen bis 22.1., Einladungen bis Freitag, 19.2., Kuchen backen"
     )
     entry, content = newest(w)
-    assert reply == f"{chat_plans.BY_MYSELF}\n{chat_plans.plan_text(w.conn, M1, entry.id, NOW)}"
+    assert reply == f"{chat_plans.BY_MYSELF}\n\n{chat_plans.plan_text(w.conn, M1, entry.id, NOW)}"
     assert (content.title, content.kind, content.origin) == ("Geburtstag Mika", "occasion", "person")
     assert (content.target_on, content.target_fixed) == (FEST, True)
     assert days(content) == [
@@ -106,7 +106,7 @@ def test_t24_without_own_steps_there_is_one(w: World, day: str, due: date) -> No
     reply = say(w, f"plane Sommerfest am {day}")
     entry, content = newest(w)
     assert days(content) == [("Vorbereiten: Sommerfest", due, False)]
-    assert reply.endswith(f"\nWas gehört alles zu „Sommerfest“? Schreib: dazu {entry.id}: …")
+    assert f"\n\nWas gehört alles zu „Sommerfest“? Schreib: dazu {entry.id}: …\n\n" in reply
     assert "Was gehört alles" not in say(w, "plane Zoo am 3.7.: Karten bis 1.2.")
 
 
@@ -502,11 +502,7 @@ def test_t23_what_one_parent_wants_to_keep_is_never_for_both(w: World, command: 
         assert note(w, number) is None
     elif command == "plane" or status != "done":
         entry, content = newest(w)
-        assert (
-            entry.private
-            and "Kette kaufen" in content.steps[-1].text
-            and f"Vorschlag {entry.id}, nur für dich" in reply
-        )
+        assert entry.private and "Kette kaufen" in content.steps[-1].text and "Vorschlag nur für dich" in reply
         assert "gemeinsam" not in reply  # it is private because the parent wanted it
         assert say(w, f"gemeinsam {entry.id}") == f"„{content.title}“ sollte nur für dich sein. {SAME}"
 
@@ -711,7 +707,7 @@ def test_t22a_everything_else_stays_private(w: World, case: str) -> None:
 def test_t22a_only_after_the_writer_has_read_it_in_full(w: World) -> None:
     number = guessed(w)
     w.conn.execute("DELETE FROM app_meta WHERE key LIKE 'shown-%'")
-    assert say(w, f"gemeinsam {number}").startswith(f"{UNSEEN_TEXT}\nVorschlag {number}, nur für dich: ")
+    assert say(w, f"gemeinsam {number}").startswith(f"{UNSEEN_TEXT}\n\nVorschlag nur für dich: ")
     assert newest(w)[0].private is True
     say(w, f"gemeinsam {number}")
     assert newest(w)[0].private is False

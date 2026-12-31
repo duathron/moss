@@ -147,6 +147,7 @@ from moss.cli_text import (
 from moss.parse import Proposal, Unclear, snooze
 from moss.privacy import Name
 from moss.scheduler import TZ
+from moss.structure import below
 from moss.visible import one_form
 
 if TYPE_CHECKING:
@@ -452,7 +453,7 @@ def _understood_text(
                     and not is_waiting
                     and (asked_too := chat_talk.ask_family(conn, member_id, now_ts)) is not None
                 ):
-                    said = f"{said}\n{asked_too}"
+                    said = below(said, asked_too)
                 if said == chat_match.NOTHING_TEXT:
                     said = _offer_to_think(conn, member_id, text, now_ts, engine, turn) or said
             core = said
@@ -489,7 +490,7 @@ def _understood_text(
         if core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
             core = named
         elif core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
-            core = "\n".join(filter(None, (core, chat_plans.about_a_letter(text))))
+            core = below(core, chat_plans.about_a_letter(text))
         if taken is not None:
             return core, taken.said
     words, asks = understood.unknown, isinstance(outcome, brain.Offer | brain.Ask) or chat_plans.has_asked(member_id)
@@ -521,7 +522,7 @@ def _entering(conn: sqlite3.Connection, member_id: int, said: chat_enter.Said, n
     turn.is_kept |= said.is_private
     if said.proposal is None:
         return said.text
-    return f"{said.text}\n{_offered(conn, member_id, said.proposal, now)}"
+    return below(said.text, _offered(conn, member_id, said.proposal, now))
 
 
 def _stays_here(turn: _Turn) -> bool:
@@ -673,7 +674,7 @@ def _taken_up(
         if taken is None or taken.proposal is None:
             return taken
         asked = _offered(conn, member_id, taken.proposal, now)
-        return chat_over.Taken("\n".join(filter(None, (asked, taken.said))))
+        return chat_over.Taken(below(asked, taken.said))
 
     return _safely(conn, member_id, take, None)
 
@@ -709,7 +710,7 @@ def _of_a_report(
             asked = partial(chat_over.ask_for_both, conn, member_id, text, now, found)
             if (question := _safely(conn, member_id, asked, None)) is not None:
                 return question
-        return "\n".join(filter(None, (said, chat_over.beside_a_report(conn, member_id, text, now, found))))
+        return below(said, chat_over.beside_a_report(conn, member_id, text, now, found))
 
 
 def _not_found(
@@ -824,7 +825,7 @@ def _done_while_asked(conn: sqlite3.Connection, member_id: int, typed: str, now:
     if (rang := chat_match.rang_since(conn, member_id, now, knew)) is not None:
         settled = receipt.settle(conn, member_id, "done", now, only=rang)
         if settled.outcome == "done":
-            return f"{settled_text(settled)}\n{STILL_ASKED_TEXT}"
+            return below(settled_text(settled), STILL_ASKED_TEXT)
     return chat_choice.asked_above_text(conn, member_id, now)
 
 
@@ -1075,7 +1076,7 @@ def _crossed_text(
 
     def settle(number: int | None) -> str:
         settled = settled_text(receipt.settle(conn, member_id, kind, now_ts, until, only=number))
-        return f"{settled}\n{STILL_ASKED_TEXT}" if asked else settled
+        return below(settled, STILL_ASKED_TEXT) if asked else settled
 
     if (done or until is not None) and quote_of is not None:
         replied = receipt.quoted(conn, member_id, now_ts, quote_of, knew)
@@ -1194,7 +1195,7 @@ def _protocol_text(conn: sqlite3.Connection, member_id: int, about: protocol.Rep
         return about.text
     turn.said = receipt.LastText("question", now, about="?")
     _safely(conn, member_id, partial(settling.passed, conn, member_id, now), None)
-    return f"{about.text}\n{again}"
+    return below(about.text, again)
 
 
 def _after_report(conn: sqlite3.Connection, member_id: int, about: protocol.Reply, now: int, turn: _Turn) -> str:
@@ -1204,7 +1205,7 @@ def _after_report(conn: sqlite3.Connection, member_id: int, about: protocol.Repl
     if turn.said is not about.said:
         return text
     question = _safely(conn, member_id, partial(settling.comes_back, conn, member_id, now, turn.knew), None)
-    return text if question is None else f"{text}\n{question}"
+    return below(text, question)
 
 
 def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> bool:
@@ -1309,7 +1310,7 @@ def respond(
             core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, turn)
             if not turn.is_unread:
                 stays = partial(chat_dates.still_there, conn, member_id, msg.text, now_ts, core)
-                core = "\n".join(filter(None, (_safely(conn, member_id, stays, None), core)))
+                core = below(_safely(conn, member_id, stays, None), core)
         else:
             core, more = _answered_text(conn, member_id, answered, end, now_ts, engine, send_now)
             if whole is not None and whole.is_short and answered.outcome == "activated":
@@ -1317,9 +1318,9 @@ def respond(
             if whole is not None and whole.takes and answered.outcome == "activated":
                 hand_out = partial(chat_plans.hand_out, conn, member_id, whole.takes, now_ts)
                 more = _safely(conn, member_id, hand_out, more)  # so moss need not ask who does it
-            core = f"{beside}\n{core}" if beside else core
+            core = below(beside, core)
             think_on = partial(chat_talk.think_on, conn, member_id, answered, now_ts, engine, send_now)
-            more = "\n".join(filter(None, (more, _safely(conn, member_id, think_on, None)))) or None
+            more = below(more, _safely(conn, member_id, think_on, None)) or None
             if (how := _way_out(answered)) is not None:
                 own = answered.saved_id if answered.for_member is None else None
                 turn.said = receipt.LastText("info", now_ts, own, thing=how)
@@ -1328,7 +1329,7 @@ def respond(
                 if answered.done.days:
                     turn.said = receipt.LastText("info", now_ts, about="enter")
         waited = partial(chat_talk.go_on_waiting, conn, member_id, now_ts, engine, send_now)
-        more = "\n".join(filter(None, (more, _safely(conn, member_id, waited, None)))) or None
+        more = below(more, _safely(conn, member_id, waited, None)) or None
         core = _with_the_mark(conn, member_id, now_ts, turn, core)
         # decided on the bare core, before any prefix; the help says itself who is speaking
         is_help_text = core == HELP_TEXT
@@ -1336,9 +1337,9 @@ def respond(
             chat_plans.end_visits_after(member_id, f"{core}\n{more or ''}")
         # with every access: thinking may send without the release for understanding
         notice = CLAUDE_NOTICE if engine is not None else ""
-        reply = f"{core}\n{notice}" if is_help_text and notice else core
+        reply = below(core, notice) if is_help_text else core
         if more is not None:
-            reply += "\n" + more
+            reply = below(reply, more)
         if answered.lost is not None:
             # "Der Vorschlag bleibt offen." is no answer to a message that was taken up, and a word is no proposal
             word = answered.outcome == "dropped" and answered.about == "word"
@@ -1354,16 +1355,17 @@ def respond(
                 said = UNDONE_TEXTS[answered.lost]
                 if claimed and said == UNDONE_TEXTS["done"]:
                     said = LAPSED_TEXT
-                reply = f"{said}\n{reply}"
+                reply = below(said, reply)
             elif for_both and (now_asked := {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}):
-                reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
+                reply = below(chat_over.NOT_KEPT_TEXT, reply) if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
         elif turn.has_lost_entry and not turn.is_entering:
-            reply = f"{UNDONE_TEXTS['enter']}\n{reply}"
+            reply = below(UNDONE_TEXTS["enter"], reply)
         hello = ""  # who is speaking: a message of its own, so that the reply does not drown in it
         if first and not is_help_text:
-            rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own
+            # the reply to a hello has its own; `removeprefix` would take the styles away
+            rest = reply.removeprefix("Hallo! ") if reply.startswith("Hallo! ") else reply
             hello = (FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT) + notice
             reply = rest
         is_own = settled is not None or visit is not None or is_help_text  # nothing in it asks back
@@ -1379,12 +1381,12 @@ def respond(
             _safely(conn, member_id, partial(settling.passed, conn, member_id, now_ts), None)
         go_on = partial(sundays.go_on, conn, member_id, msg.text, now_ts, turn.was, asks=asks)
         if (question := _safely(conn, member_id, go_on, None)) is not None:
-            reply += f"\n{question}"
+            reply = below(reply, question)
         elif turn.is_kind and not asks and now_ts not in chat_facts.asked_at(conn, member_id, now_ts):
             again = _safely(conn, member_id, partial(settling.still_open, conn, member_id, now_ts, turn.was), None)
-            reply += "" if again is None else f"\n{again}"
+            reply = below(reply, again)
         if has_asked and not turn.is_protocol:
-            reply = f"{protocol.PASSED_TEXT}\n{reply}"
+            reply = below(protocol.PASSED_TEXT, reply)
         turn.reply = reply = _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply)
         chat_talk.note_said(member_id, reply, now_ts)
         return [Outbound(msg.sender, text) for text in (hello.strip(), reply) if text]

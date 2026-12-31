@@ -837,7 +837,7 @@ def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:
     for module, private in (
         (chat_match, {"OK_TEXT"}),
         (chat_over, {"GREETING_TEXT"}),
-        (chat_plans, {"STAYS_TEXT"}),
+        (chat_plans, {"STAYS_TEXT", "KNOWN_TEXT"}),
         (chat_kind, set[str]()),
         (chat_ask, parts | {"UNKNOWN_DAY_TEXT"}),
     ):

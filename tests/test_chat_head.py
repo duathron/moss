@@ -71,7 +71,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
     reply = say(w, "Kopf-leeren: Turnbeutel,, 1,5 Liter Milch;\n- [ ] Geschenk für Ben.\n , turnbeutel")
     assert reply == f"{ALL_NEW} „Turnbeutel“, „1,5 Liter Milch“, „Geschenk für Ben“.\n{ASKS}"
     assert say(w, "ja") == (
-        "Notiert: 1 „Turnbeutel“, 2 „1,5 Liter Milch“, 3 „Geschenk für Ben“. Nur du siehst sie. "
+        "Notiert: „Turnbeutel“ (1), „1,5 Liter Milch“ (2), „Geschenk für Ben“ (3). Nur du siehst sie. "
         "Sonntags sage ich dir, wie viele Gedanken warten. Teilen oder planen geht auch: zeig 1"
     )
     assert texts(w) == ["Turnbeutel", "1,5 Liter Milch", "Geschenk für Ben"] and texts(w, M2) == []
@@ -79,7 +79,7 @@ def test_1_1_commas_and_lines_separate_and_empty_points_fall_away(w: World) -> N
 
 def test_1_1_one_point_alone_without_a_colon(w: World) -> None:
     assert say(w, "Bitte kopf leeren Turnbeutel") == f"{ALL_NEW} „Turnbeutel“.\n{ASKS}"
-    assert say(w, "ja").startswith("Notiert: 1 „Turnbeutel“. Nur du siehst das. ")
+    assert say(w, "ja").startswith("Notiert: „Turnbeutel“ (1). Nur du siehst das. ")
 
 
 def test_1_1_without_a_point_moss_says_how(w: World) -> None:
@@ -151,17 +151,18 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
         "Paket, Fotobuch, Sportzeug, Oma, Geschenk für Ben",
     )
     assert reply.splitlines() == [
-        "Acht davon habe ich schon:",
-        f"{lantern} Laterne basteln (Laternenfest), bis Fr 05.02., macht noch niemand",
-        f"{fest} Laternenfest, Mo 01.03.",
-        "Katzenfutter reicht noch etwa 22 Tage",
-        "„Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
-        "Notiert: „Der Turnbeutel bleibt in der Schule“",
-        "Termin „Zahnarzt“, Mi 20.01. 15:30",
-        "Erinnerung „Paket abholen“, Mo 18.01. um 09:00 Uhr",
-        f"{note} Fotobuch, schon als Gedanke da",
+        "Acht davon habe ich schon",
+        f"• Laterne basteln, Laternenfest, bis Fr 05.02. ({lantern})",
+        f"• Laternenfest, Mo 01.03. ({fest})",
+        "• Katzenfutter reicht noch etwa 22 Tage",
+        "• „Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
+        "• Notiert: „Der Turnbeutel bleibt in der Schule“",
+        "• Termin „Zahnarzt“, Mi 20.01. 15:30",
+        "• Erinnerung „Paket abholen“, Mo 18.01. um 09:00 Uhr",
+        f"• Fotobuch, schon als Gedanke da ({note})",
+        "",
         # a proposal can still be refused, so the point is kept
-        f"Neu für mich: „Grill leihen“ (ähnlich: {offered} Sommerfest, Sa 03.07., noch nicht bestätigt), "
+        f"Neu für mich: „Grill leihen“ (ähnlich: Sommerfest, Sa 03.07., noch nicht bestätigt ({offered})), "
         "„Sportzeug“, „Oma“, „Geschenk für Ben“.",
         ASKS,
     ]
@@ -208,7 +209,7 @@ def test_1_2_the_same_words_are_known(w: World) -> None:
         "Kopf leeren: den Zaun reparieren, Zahnarzt am 20.1., Turnen am Montag, Klassenfahrt, kita-zettel, "
         "Kuchen backen, Geschenk für die Oma, Katzenfutter, sommerfest, Kapitel 3",
     )
-    assert reply.startswith("Das habe ich schon:") and "für mich" not in reply
+    assert reply.startswith("Das habe ich schon\n•") and "für mich" not in reply
 
 
 def test_the_day_of_a_point_is_read_once(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,32 +236,34 @@ def test_1_2_what_sleeps_comes_with_the_command_that_wakes_it(w: World) -> None:
     for sunday in (3, 10):
         keep.told(w.conn, M1, [n], date(2027, 1, sunday))
     message = "Kopf leeren: Turnbeutel, Schule finden"
-    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
+    assert f"• Turnbeutel, schon als Gedanke da ({n})" in say(w, message)
     keep.told(w.conn, M1, [n], TODAY)
     assert say(w, message).splitlines()[1:3] == [
-        f"{n} Turnbeutel, losgelassen, wieder aufnehmen: behalte {n}",
-        f"{far} „Schule finden?“, noch nicht festgehalten, festhalten: behalte {far}",
+        f"• Turnbeutel, losgelassen, wieder aufnehmen: behalte {n} ({n})",
+        f"• „Schule finden?“, noch nicht festgehalten, festhalten: behalte {far} ({far})",
     ]
     assert say(w, "zeig Gedanken").splitlines() == [
-        f"{n} „Turnbeutel“, nur für dich, losgelassen",
-        f"{far} „Schule finden?“, noch nicht festgehalten",
+        "Gedanken",
+        "",
+        f"• „Turnbeutel“, nur für dich, losgelassen ({n})",
+        f"• „Schule finden?“, noch nicht festgehalten ({far})",
     ]
-    assert say(w, "zeig Gedanken", member=M2) == f"{far} „Schule finden?“, noch nicht festgehalten"
+    assert say(w, "zeig Gedanken", member=M2) == f"„Schule finden?“, noch nicht festgehalten ({far})"
     say(w, f"behalte {n}")
-    assert f"{n} Turnbeutel, schon als Gedanke da" in say(w, message)
+    assert f"• Turnbeutel, schon als Gedanke da ({n})" in say(w, message)
 
 
 def test_1_2_the_two_nearest_hits_and_at_most_ten_lines(w: World) -> None:
     for n in (3, 1, 2):
         lone_step(w, "Kuchen backen", date(2027, 2, n), f"Fest {n}")
     lines = say(w, "Kopf leeren: Kuchen").splitlines()
-    assert lines[0] == "Das habe ich schon:" and ["Mo 01.02." in lines[1], "Di 02.02." in lines[2]] == [True, True]
-    assert lines[3:] == [chat_head.NOTHING_DUE_TEXT]
+    assert lines[0] == "Das habe ich schon" and ["Mo 01.02." in lines[1], "Di 02.02." in lines[2]] == [True, True]
+    assert lines[3:] == ["", chat_head.NOTHING_DUE_TEXT]
     names = [f"Wort{letter}" for letter in "abcdefghijkl"]
     for name in names:
         thought(w.conn, name)
     lines = say(w, f"Kopf leeren: {', '.join(names)}").splitlines()
-    assert len(lines) == 13 and lines[11] == "und 2 weitere"
+    assert len(lines) == 14 and lines[11] == "• und 2 weitere"
 
 
 @pytest.mark.parametrize("kind", ["plan", "thought", "calendar"])
@@ -277,7 +280,7 @@ def test_1_3_what_only_the_other_parent_sees_is_new(w: World, kind: str) -> None
         [calendar] = store.calendars(w.conn)
         store.replace_appointments(w.conn, calendar, [("2027-01-15", None, None, "Fahrrad für Jonas")], NOW)
     assert say(w, message, member=M2) == before == f"{ALL_NEW} „Fahrrad für Jonas“.\n{ASKS}"
-    assert say(w, message).startswith("Das habe ich schon:")  # and the one who has it is told
+    assert say(w, message).startswith("Das habe ich schon\n")  # and the one who has it is told
 
 
 def test_1_4_due_until_tomorrow_counts_only_what_was_found(w: World) -> None:
@@ -292,7 +295,7 @@ def test_1_4_due_until_tomorrow_counts_only_what_was_found(w: World) -> None:
 def test_1_12_with_everything_known_moss_asks_nothing_and_never_says_done(w: World) -> None:
     lone_step(w, "Laterne basteln", date(2027, 2, 5))
     reply = say(w, "Kopf leeren: Laterne")
-    assert reply.startswith("Das habe ich schon:\n") and ASKS not in reply
+    assert reply.startswith("Das habe ich schon\n") and ASKS not in reply
     assert "erledigt" not in reply.lower()
 
 
@@ -340,12 +343,12 @@ def test_1_13_in_the_middle_of_the_first_questions(w: World) -> None:
 def test_the_commands_for_a_thought(w: World) -> None:
     n = thought(w.conn)
     assert say(w, f"zeig {n}") == (
-        f"{n} „Turnbeutel“ (Gedanke), nur für dich.\n"
+        f"„Turnbeutel“, Gedanke, nur für dich ({n}).\n"
         f"Aufheben: behalte {n}. Teilen: gemeinsam {n}. Planen: plane {n} am … Weg damit: Vergiss {n}."
     )
-    assert say(w, f"gemeinsam {n}") == f"Geteilt: {n} „Turnbeutel“. Das lest ihr jetzt beide."
+    assert say(w, f"gemeinsam {n}") == f"Geteilt: „Turnbeutel“ ({n}). Das lest ihr jetzt beide."
     assert texts(w, M2) == ["Turnbeutel"]
-    assert say(w, f"gemeinsam {n}") == f"{n} „Turnbeutel“ könnt ihr schon beide lesen."
+    assert say(w, f"gemeinsam {n}") == f"„Turnbeutel“ ({n}) könnt ihr schon beide lesen."
     assert say(w, f"gemeinsam {n} 99") == say(w, "gemeinsam 98 99").replace("98", str(n))  # not only a part of it
     say(w, "Fragen")
     say(w, f"streiche {n}")
@@ -443,9 +446,9 @@ def test_1_9_the_proposal_stands_and_the_thought_goes(conn: sqlite3.Connection, 
     claude.answers.append(answer())
     reply = chat_(f"plane {n} am 20.2.")
     [number] = open_plans(conn)
-    assert reply.startswith(f"Vorschlag {number}, nur für dich: „Theater“") and len(claude.sent) == 1
+    assert reply.startswith(f"Vorschlag nur für dich: „Theater“, Sa 20.02. ({number})\n") and len(claude.sent) == 1
     assert stored(conn, number, M1).private and content(conn, number, M1).target_on == date(2027, 2, 20)
-    assert reply.endswith(chat_head.BECOMES_TEXT.format(n=n)) and len(keep.thoughts(conn, M1)) == 1
+    assert chat_head.BECOMES_TEXT.format(n=n) in reply and len(keep.thoughts(conn, M1)) == 1
     assert open_plans(conn, M2) == [] and chat_head.weekly(conn, M1, date(2027, 1, 17), NOW) is not None
     chat_(f"ja {number}")
     assert chat_head.weekly(conn, M1, date(2027, 1, 17), NOW) is None
@@ -455,7 +458,7 @@ def test_1_9_the_proposal_stands_and_the_thought_goes(conn: sqlite3.Connection, 
 def test_1_9_what_is_missing_in_the_plan_stays_as_a_thought(conn: sqlite3.Connection, claude: Fake) -> None:
     n, chat_ = thought(conn, "Theater mit Oma, aber nicht am Montag"), Chat(conn)
     claude.answers.append(answer())
-    assert chat_(f"plane {n} am 20.2.").endswith(chat_head.NOT_ALL_TEXT.format(n=n))
+    assert chat_head.NOT_ALL_TEXT.format(n=n) in chat_(f"plane {n} am 20.2.")
     [number] = open_plans(conn)
     memory.set_marker(conn, f"thought-{number}", str(n))  # as if the words had been in it when it was made
     chat_(f"ja {number}")
@@ -517,7 +520,7 @@ def test_1_9b_a_shared_thought_stays_if_the_proposal_is_private(
     reply = Chat(conn)(f"plane {n} am 20.2.", me=M2)
     [number] = open_plans(conn, M2)
     assert stored(conn, number, M2).private is is_gift
-    assert reply.endswith(chat_head.STAYS_TEXT.format(n=n)) is is_gift
+    assert (chat_head.STAYS_TEXT.format(n=n) in reply) is is_gift
     chat_ = Chat(conn)
     chat_(f"ja {number}", me=M2)
     chat_("zeig Gedanken", me=M2 if is_gift else M1)
@@ -585,7 +588,7 @@ LAST = ". Ihn spreche ich danach nicht mehr an."
 def blocks(live: Live, member: int = M1) -> list[str]:
     """What each weekly briefing of this parent says about the thoughts."""
     found = [text for who, _, text in live.sent if who == member and text.startswith(("Eure Woche", "Nachgeholt"))]
-    said = ["\n".join(line for line in text.splitlines() if "Gedanke" in line) for text in found]
+    said = ["\n".join(line.removeprefix("• ") for line in text.splitlines() if "Gedanke" in line) for text in found]
     return [text.replace("1 Gedanke wartet, ansehen: zeig Gedanken", "1") for text in said]
 
 

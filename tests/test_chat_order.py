@@ -436,7 +436,7 @@ def test_unseen_the_whole_proposal_is_shown(w: World, monkeypatch: pytest.Monkey
     unseen(monkeypatch, number)
     shown = chat_plans.plan_text(w.conn, M1, number, NOW)
     assert shown is not None
-    assert say(w, f"ja {number}") == f"{cli_text.UNSEEN_TEXT}\n{shown}"
+    assert say(w, f"ja {number}") == f"{cli_text.UNSEEN_TEXT}\n\n{shown}"
 
 
 def test_unseen_nothing_left_to_show_and_an_error(

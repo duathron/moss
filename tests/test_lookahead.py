@@ -149,8 +149,8 @@ def test_o2_one_call_in_a_round_and_the_plans_are_in_the_week(live: Live, dates:
     minutes(live, f"{SUNDAY} 16:55", f"{SUNDAY} 18:00")
     assert claude.calls == [("judge", "02-07 17:01")] + [("think", f"02-07 17:0{n}") for n in (2, 3, 4)]
     text = week_text(live)
-    assert "Meine Vorschläge, einen ganz lesen: zeig 1\n1 „Straßenfest“, Mo 01.03.\n" in text
-    assert "Für später habe ich nichts vorbereitet, denkt bitte selbst daran: „Zoo“, Do 25.03.\n" in text
+    assert "Das braucht euch noch\n• Vorschlag: „Straßenfest“, Mo 01.03. (1)\n" in text
+    assert "Für später, denkt bitte selbst daran, vorbereitet ist nichts\n• Do 25.03. Zoo\n" in text
     assert not any(sentence in text for sentence in GAP_TEXTS.values())
     assert len(live.to(M1)) == 2  # no proposal in a message of its own
 
@@ -161,7 +161,7 @@ def test_o2_nothing_begins_after_five_to_six(live: Live, dates: Callable[..., No
     minutes(live, f"{SUNDAY} 17:53", f"{SUNDAY} 18:10")
     assert claude.calls == [("judge", "02-07 17:54"), ("think", "02-07 17:55")]
     text = week_text(live)
-    assert "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03." in text and "„Zoo“" in text and GAP_TEXTS["incomplete"] in text
+    assert "\n• Mi 10.03. Hochzeit\n• Sa 20.03. Ausflug\n• Do 25.03. Zoo\n" in text and GAP_TEXTS["incomplete"] in text
 
 
 def test_o1_a_reminder_comes_first_and_the_call_waits_a_round(live: Live, dates: Callable[..., None]) -> None:
@@ -196,7 +196,7 @@ def test_o1_each_reason_has_its_sentence_and_the_week_is_on_time(
     text = week_text(live)
     assert [sentence in text for sentence in GAP_TEXTS.values()] == [key == gap for key in GAP_TEXTS]
     assert live.to(M1, *WEEK) == ["02-07 18:00"]
-    assert all(f"„{title}“" in text for title, _ in FOUR[:count])
+    assert all(title in text for title, _ in FOUR[:count])
     assert len(claude.calls) <= 2 and MADE_UP not in caplog.text
 
 
@@ -291,8 +291,8 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     text = week_text(live)
     # the dates come back without a call, so each one without a plan is named, and the health date too
     assert (
-        "1 „Straßenfest“" in text
-        and "„Hochzeit“, Mi 10.03., „Ausflug“, Sa 20.03., „Zoo“" in text
+        "„Straßenfest“, Mo 01.03. (1)" in text
+        and "\n• Mi 10.03. Hochzeit\n• Sa 20.03. Ausflug\n• Do 25.03. Zoo\n" in text
         and GAP_TEXTS["incomplete"] in text
     )
 
@@ -335,7 +335,7 @@ def test_o8_jonas_on_monday_costs_no_second_outlook_and_loses_no_title(live: Liv
         minutes(live, f"{SUNDAY} {clock}", f"{end:%m-%d %H:%M}", 5)
     minutes(live, "02-08 16:00", "02-08 18:00", 5)
     assert len(claude.calls) == 4 and {when[:5] for _, when in claude.calls} == {SUNDAY}
-    assert live.to(M2, *WEEK) == ["02-08 18:00"] and "„Zoo“" in week_text(live, M2)
+    assert live.to(M2, *WEEK) == ["02-08 18:00"] and "• Do 25.03. Zoo\n" in week_text(live, M2)
     minutes(live, "02-14 17:00", "02-14 17:10")
     assert {when[:5] for _, when in claude.calls} == {SUNDAY, "02-14"}
 
@@ -356,8 +356,8 @@ def test_p3_a_present_that_failed_tells_the_other_nothing(live: Live, dates: Cal
     dates(("Überraschung für Jonas", "03-01"), *FOUR[1:3])
     Claude(live, None, cause)
     minutes(live, f"{SUNDAY} 17:00", f"{SUNDAY} 18:00")
-    assert "„Überraschung für Jonas“" in week_text(live, M1)
-    assert not any("Überraschung" in text or "7 " in text for who, _, text in live.sent if who == M2)
+    assert "Überraschung für Jonas" in week_text(live, M1)
+    assert not any("Überraschung" in text or "(7)" in text or "7 " in text for who, _, text in live.sent if who == M2)
     sentences = [[s in week_text(live, m) for s in GAP_TEXTS.values()] for m in (M1, M2)]
     assert sentences[0] == sentences[1]
 
@@ -375,7 +375,7 @@ def test_what_belongs_together_stands_in_the_week_of_both(
     if is_changed:  # what was said about the old calendar may be wrong by now
         live.w.conn.execute("UPDATE appointment SET day = '2027-03-02'")
     minutes(live, f"{SUNDAY} 17:31", f"{SUNDAY} 18:00")
-    said = "Was diese Woche zusammenhängt:\nZwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
+    said = "Was diese Woche zusammenhängt\n• Zwei Dinge liegen auf einem Tag. Wer geht wohin?\n"
     assert [said in week_text(live, member) for member in (M1, M2)] == [not is_changed] * 2
     now = datetime.fromtimestamp(live.now + 60, TZ)  # an "ok" to the question in it is no answer to anything stored
     assert [one.text for one in chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), "ok"), now)] == ["Gut."]

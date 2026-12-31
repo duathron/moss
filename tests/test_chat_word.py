@@ -421,7 +421,7 @@ COMMANDS = {
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
     "Regel: …": "Wie heißt eure Regel?",
-    "Was weißt du?": "Familie: „Erika Muster“, „Jonas Muster“\nNoch nicht bestätigt: 3 „Sommerfest“",
+    "Was weißt du?": "Familie: „Erika Muster“, „Jonas Muster“\nNoch nicht bestätigt: „Sommerfest“ (ja 3",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
     "Protokoll an": "Dein Protokoll ist an.",

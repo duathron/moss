@@ -89,15 +89,12 @@ def test_an_order_is_announced_sent_once_and_shown_in_full(say: Chat, claude: Fa
     assert say.waits == [chat_plans.WAITING] and len(claude.sent) == 1
     assert "Theater am 20.2." in claude.text and "plane" not in claude.text
     assert reply == (
-        "Bis dahin sind es gut fünf Wochen. Die Karten sind oft früh weg. Das schlage ich vor:\n"
-        "• Karten kaufen, bis 1. Februar\nWo?\nMit „passt“ plane ich es ein. Lesen könnt ihr es beide."
+        "Bis dahin sind es gut fünf Wochen. Die Karten sind oft früh weg. Das schlage ich vor:\n\n"
+        "• Karten kaufen, bis 1. Februar\n\nWo? Lesen könnt ihr es beide.\n\nMit „passt“ plane ich es ein"
     )
     reply = say("alles")
-    assert reply == (
-        f"{chat_plans.plan_text(say.conn, M1, number, NOW)}\n"
-        "Antworten kannst du bis morgen einfach so. "
-        "Das lest ihr dann beide."
-    )
+    how = "Antworten kannst du bis morgen einfach so. Das lest ihr dann beide."
+    assert reply == chat_plans.plan_text(say.conn, M1, number, NOW, how) and how in reply
     assert "a) „Wo?“" in reply
     assert content(say.conn, number).target_on == date(2027, 2, 20)
     assert say(f"ja {number}").startswith("Gut, „Theater“ ist eingeplant")  # it was read in full
@@ -132,7 +129,7 @@ def test_a_failed_run_keeps_what_the_parent_wrote(
     reply = say("plane Theater am 20.2.: Karten kaufen bis 1.2.")
     [number] = open_plans(say.conn)
     assert reply.startswith(f"{first} So merke ich es mir schon mal:\n")
-    assert reply.endswith(f"\nMeine Ideen dazu später mit: denk {number}")
+    assert f"\n\nMeine Ideen dazu später mit: denk {number}\n\nEinplanen: ja {number}. " in reply
     assert [s.text for s in content(say.conn, number).steps] == ["Karten kaufen"]
 
 
@@ -168,7 +165,7 @@ def test_a_private_order_is_shown_only_to_the_one_who_asked(say: Chat, claude: F
     claude.answers.append(answer(fragen=[]))
     reply = say("plane privat Theater am 20.2.")
     [number] = open_plans(say.conn)
-    assert stored(say.conn, number, M1).private and f"Vorschlag {number}, nur für dich" in reply
+    assert stored(say.conn, number, M1).private and "Vorschlag nur für dich" in reply
     assert open_plans(say.conn, M2) == []
 
 
@@ -501,8 +498,8 @@ def test_t32_answers_by_letter_go_with_their_question(say: Chat, claude: Fake) -
     assert claude.text.index("Wie viele kommen?") < claude.text.index("8") and "im Garten" in claude.text
     [new] = open_plans(say.conn)
     assert new != number and reply == (
-        "Neu dazu:\n• Stühle leihen, bis 3. Februar\nFällt weg: „Karten kaufen“.\n"
-        "Mit „passt“ plane ich es ein, „alles“ zeigt den Rest."
+        "Neu dazu\n• Stühle leihen, bis 3. Februar\n\nFällt weg\n• „Karten kaufen“\n\n"
+        "Mit „passt“ plane ich es ein, „alles“ zeigt den Rest"
     )
     assert say("fertig").startswith("Du hast noch nichts geantwortet.")
 
@@ -667,7 +664,7 @@ def test_t34_a_rejected_proposal_takes_no_answer(say: Chat, claude: Fake) -> Non
 def test_t34_denk_on_a_running_plan_makes_an_addition(say: Chat, claude: Fake) -> None:
     number = active(say.conn, plan())
     claude.answers.append(answer(step("Brot kaufen", "2027-02-03"), fragen=[]))
-    assert "Dazu käme noch:\n• Brot kaufen" in say(f"denk {number}")
+    assert "Dazu käme noch:\n\n• Brot kaufen" in say(f"denk {number}")
     assert len(say.waits) == len(claude.sent) == 1
 
 

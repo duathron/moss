@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Final, Literal
 
 from moss import chat_plans, confirm, keep, matching, receipt
-from moss.chat_back import ended, name_of, thing
+from moss.chat_back import ended, name_of, receipts, thing
 from moss.cli_text import (
     ASKED_ABOVE_HINT,
     ASKED_ABOVE_TEXT,
@@ -141,17 +141,21 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> str
 
 def chosen_text(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> str:
     """The reply to what `confirm.choose` has done."""
+    return receipts(chosen_lines(conn, member_id, answered, now))
+
+
+def chosen_lines(conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, now: int) -> list[str]:
     if answered.outcome == "kept":
-        return UNDONE_TEXTS["choice"]
+        return [UNDONE_TEXTS["choice"]]
     if answered.outcome == "entry_expired":
-        return ENTRY_EXPIRED_PREFIX + UNDONE_TEXTS["choice"]
+        return [ENTRY_EXPIRED_PREFIX + UNDONE_TEXTS["choice"]]
     if answered.outcome != "carried_out" or not answered.chosen:
-        return ENTRY_FAILED_TEXT
+        return [ENTRY_FAILED_TEXT]
     today = datetime.fromtimestamp(now, TZ).date()
     lines = [_said(conn, member_id, one, today) for one in answered.chosen]
     if any(one.outcome == "done" and one.option.action != "forget" for one in answered.chosen):
         lines.append(BACK_HINT)
-    return "\n".join(lines)
+    return lines
 
 
 def _said(conn: sqlite3.Connection, member_id: int, one: keep.Chosen, today: date) -> str:

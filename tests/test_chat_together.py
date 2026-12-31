@@ -30,7 +30,7 @@ def t(tmp_path: Path) -> Iterator[Talk]:
 def shown(t: Talk) -> int:
     """A proposal that this parent has just read in full."""
     number = add(t.conn, plan())
-    assert t.say(f"zeig {number}").startswith(f"Vorschlag {number}")
+    assert t.say(f"zeig {number}").startswith("Vorschlag für euch beide: ")
     return number
 
 
@@ -261,13 +261,15 @@ def test_no_question_about_a_word_below_an_answer_that_names_a_command(t: Talk) 
 def test_a_finished_plan_is_known_by_its_name_and_its_number(t: Talk) -> None:
     number = add(t.conn, plan())
     set_status(t.conn, number, "done")
-    line = f"{number} „Laternenfest“, bis 11.02.2027. Schon fertig, nachlesen: zeig {number}"
+    line = f"„Laternenfest“, bis 11.02.2027 ({number}). Schon fertig, nachlesen: zeig {number}"
     for about in ("Laternenfest", str(number)):
         assert t.say(f"Was weißt du über {about}?") == line
-    assert t.say(f"zeig {number}").startswith(f"Plan {number}, ")
+    assert t.say(f"zeig {number}").startswith("Plan für euch beide: „Laternenfest“") and f"({number})\n" in t.say(
+        f"zeig {number}"
+    )
     assert t.say("Was weißt du?") == cli_text.NOTHING_YET_TEXT
     again = active(t.conn, plan())
-    assert t.say("Was weißt du über Laternenfest?") == f"{again} „Laternenfest“, bis 11.02.2027."
+    assert t.say("Was weißt du über Laternenfest?") == f"„Laternenfest“, bis 11.02.2027 ({again})."
 
 
 def test_a_finished_plan_of_the_other_parent_alone_stays_unknown(t: Talk) -> None:
@@ -281,6 +283,6 @@ def test_zeig_names_what_else_waits_for_a_yes(t: Talk) -> None:
     add(t.conn, Word("Struppi"), by=M2, private=True)
     assert t.say("zeig") == empty
     t.say("Filou ist unser Hund")
-    assert t.say("zeig") == "Gerade ist nichts geplant. Noch nicht bestätigt: 2 „Filou“ (ja 2 oder nein 2)."
+    assert t.say("zeig") == "Gerade ist nichts geplant. Noch nicht bestätigt: „Filou“ (ja 2 oder nein 2)."
     assert t.say("ja 2") == "Notiert: „Filou“."
     assert t.say("zeig") == empty

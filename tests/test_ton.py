@@ -27,7 +27,7 @@ COMMAND = re.compile(
 # A parent chooses between two things here, or meets moss for the first time.
 A_CHOICE = {
     *("HELP_TEXT", "INTRO_TEXT", "FIRST_CONTACT_TEXT", "HELLO_TEXT", "CONFIRM_WORD_TEXT", "SHARE_ANEW_TEXT"),
-    *("_proposal_blocks", "_steps_too", "about_words", "_note", "_show", "followup_text", "moved_texts"),
+    *("_steps_too", "about_words", "_note", "_show", "followup_text", "moved_texts"),
 }
 # How moss works, said once: the help, what goes to Claude, what is written down or counted, what is damaged.
 MAY_BE_LONG = {

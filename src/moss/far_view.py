@@ -14,12 +14,13 @@ from moss import keep, memory
 from moss.briefing import Line, Part
 from moss.cli_text import quote
 from moss.lookahead import Calendar, shared_calendar
+from moss.structure import numbered
 from moss.thinking import _MONTHS, Cause, Point
 
 log = logging.getLogger(__name__)
 
 KEPT: Final = timedelta(days=13)  # an offer that is older goes with the next outlook: on the second Sunday after it
-HEADING: Final = "Ein weiter Blick, die nächsten anderthalb Jahre. Zu tun ist jetzt nichts:"
+HEADING: Final = "Ein weiter Blick, anderthalb Jahre voraus. Zu tun ist jetzt nichts"
 CLOSING: Final = "Aufheben: behalte {number}. Dann spreche ich es {when} wieder an."
 
 
@@ -55,7 +56,7 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     example = next((one for one in points if one.month is not None), points[0])
     when = "nächsten Sonntag" if example.month is None else f"im {_month(example.month, today)}"
     lines = tuple(
-        Line(f"{one.number} {quote(one.text)}" + (f" ({_month(one.month, today)})" if one.month else ""), one.number)
+        Line(numbered(quote(one.text) + (f", {_month(one.month, today)}" if one.month else ""), one.number), one.number)
         for one in points
     )
     closing = CLOSING.format(number=example.number, when=when)

@@ -70,24 +70,23 @@ def test_the_morning(world: World) -> None:
     n = fest(world, "Fasching", "Kostüm in die Kita bringen", "02-02", **MINE)
     add(world, rhythm("Papiertonne rausstellen"))
     text = (
-        "Guten Morgen. Heute, Di 02.02.:\n"
-        f"{n} Kostüm in die Kita bringen (Fasching), {{}}\n"
-        "Heute Abend: Papiertonne rausstellen\n"
-        f"Schreib zum Beispiel: erledigt {n}"
+        "Guten Morgen. Heute ist Dienstag, 02.02.\n\n"
+        f"Heute dran\n• Kostüm in die Kita bringen, Fasching, {{}} ({n})\n\n"
+        "Außerdem\n• Heute Abend: Papiertonne rausstellen\n\n"
+        f"Zum Beispiel: erledigt {n}"
     )
     assert daily(world, M1, "02-02") == text.format("du")
     assert daily(world, M2, "02-02") == text.format("der andere Elternteil")
     assert daily(world, M1, "02-03") == (
-        "Guten Morgen. Heute, Mi 03.02.:\n"
-        f"Noch offen: {n} Kostüm in die Kita bringen (Fasching), seit Di 02.02., du\n"
-        "Heute: Papiertonne rausstellen\n"
-        f"Schreib zum Beispiel: erledigt {n}"
-    ).replace("Heute: Papiertonne rausstellen\n", "")
+        "Guten Morgen. Heute ist Mittwoch, 03.02.\n\n"
+        f"Noch offen\n• Kostüm in die Kita bringen, Fasching, seit Di 02.02., du ({n})\n\n"
+        f"Zum Beispiel: erledigt {n}"
+    )
 
 
 def test_how_to_tick_off_a_step_is_said_once_and_not_if_the_evening_says_it(world: World) -> None:
     n = fest(world, "Fasching", "Kostüm in die Kita bringen", "02-02", **MINE)
-    how = f"\nSchreib zum Beispiel: erledigt {n}"
+    how = f"\nZum Beispiel: erledigt {n}"
     assert [daily(world, M1, day).endswith(how) for day in ("02-02", "02-03", "02-04")] == [True, True, False]
     items = agenda.daily(world.conn, M1, d("02-02"), last_daily=None)
     assert how not in briefing.daily_text(world.conn, M1, items, d("02-02"), evening={n})
@@ -98,9 +97,9 @@ def test_x7_missed_and_stock_and_no_answer_line_without_a_step(world: World) -> 
     add(world, rhythm("Gelber Sack", first_on=d("02-01"), lead_days=0, at=None))
     add(world, stock("Katzenfutter", amount=1000, counted_on=d("01-31"), per_day=100, lead_days=5, buffer_days=2))
     assert daily(world, M1, "02-03", last="01-31") == (
-        "Guten Morgen. Heute, Mi 03.02.:\n"
-        "Verpasst: Gelber Sack, war am Mo 01.02.\n"
-        "Vorrat: Katzenfutter reicht noch etwa 7 Tage, heute bestellen."
+        "Guten Morgen. Heute ist Mittwoch, 03.02.\n\n"
+        "Außerdem\n• Verpasst: Gelber Sack, war am Mo 01.02.\n\n"
+        "Vorrat\n• Katzenfutter reicht noch etwa 7 Tage, heute bestellen"
     )
 
 
@@ -114,7 +113,7 @@ def test_x7_missed_and_stock_and_no_answer_line_without_a_step(world: World) -> 
 )
 def test_when_a_rhythm_is(world: World, changes: dict[str, object], day: str, line: str) -> None:
     add(world, rhythm("Tonne", first_on=d("02-02"), unit="month", **changes))
-    assert daily(world, M1, day).splitlines()[1:] == [line]
+    assert daily(world, M1, day).splitlines()[1:] == ["", "Außerdem", f"• {line}"]
 
 
 # ---- a message of its own ----------------------------------------------------------------------------------------
@@ -127,15 +126,15 @@ def singles(w: World, member: int, day: str) -> tuple[agenda.Item, ...]:
 def test_the_followup(world: World) -> None:
     a = fest(world, "Fasching", "Kostüm in die Kita bringen", "02-02", **MINE)
     assert briefing.followup_text(world.conn, M1, singles(world, M1, "02-02"), d("02-02")) == (
-        f"Heute noch offen: {a} Kostüm in die Kita bringen (Fasching)\n"
+        f"Heute noch offen: Kostüm in die Kita bringen, Fasching ({a})\n"
         f"Schreib: erledigt {a}. Oder: verschiebe {a} auf Freitag"
     )
     b = fest(world, "Elternabend", "Zettel unterschreiben", "02-02")
     assert briefing.followup_text(world.conn, M1, singles(world, M1, "02-02"), d("02-02")) == (
-        "Heute noch offen:\n"
-        f"{a} Kostüm in die Kita bringen (Fasching)\n"
-        f"{b} Zettel unterschreiben (Elternabend)\n"
-        f"Schreib zum Beispiel: erledigt {a}. Oder: verschiebe {a} auf Freitag"
+        "Heute noch offen\n\n"
+        f"• Kostüm in die Kita bringen, Fasching ({a})\n"
+        f"• Zettel unterschreiben, Elternabend ({b})\n\n"
+        f"Zum Beispiel: erledigt {a} oder verschiebe {a} auf Freitag"
     )
 
 
@@ -166,10 +165,10 @@ def test_x7_a_rhythm_on_its_own(world: World, first: str, lead: int, line: str) 
 
 
 def test_the_empty_week_and_the_one_caught_up(world: World) -> None:
-    assert weekly(world, M1, "02-28") == "Eure Woche, Mo 01.03. bis So 07.03.: Es steht nichts an."
+    assert weekly(world, M1, "02-28") == "Eure Woche, 1. bis 7. März: Es steht nichts an."
     todo(world, "Kerzen", "02-24", **MINE)
     text = weekly(world, M1, "02-22")
-    assert text.startswith("Nachgeholt, die Woche ab morgen, Di 23.02. bis So 28.02.\n\nMi 24.02.: ")
+    assert text.startswith("Nachgeholt, die Woche ab morgen, 23. bis 28. Februar\n\nMittwoch, 24.02.\n• ")
 
 
 def test_the_week_with_every_block(world: World) -> None:
@@ -202,27 +201,24 @@ def test_the_week_with_every_block(world: World) -> None:
         gap="incomplete",
     )
     assert text == (
-        "Eure Woche, Mo 22.02. bis So 28.02.\n\n"
-        "Noch offen:\n"
-        f"{old} Kaution (Plan Kaution), seit Mi 17.02., ihr beide\n"
-        f"{now} Zettel (Plan Zettel), heute, du\n\n"
-        "Diese Woche:\n"
-        f"Mo 22.02.: {bag} Turnbeutel (Plan Turnbeutel), der andere Elternteil\n"
-        "Di 23.02.: 15:30 „Elterngespräch“\n"
-        "Mi 24.02.: Papiertonne rausstellen\n\n"
-        "Wer macht das?\n"
-        f"{termin} Termin für die U9 machen (Lena), bis Fr 05.03.\n\n"
-        "Vorrat:\n"
-        "Katzenfutter reicht noch etwa 11 Tage, bestellen bis Mi 24.02.\n\n"
-        "Gesundheit, daran denkt bitte selbst: „Zahnarzt Lena“, Do 04.03.\n\n"
-        "Kommt bald, vorbereitet habe ich dafür nichts: „Straßenfest“, Mo 01.03.\n\n"
-        f"Meine Vorschläge, einen ganz lesen: zeig {new}\n"
-        f"{new} U7 (Lena), 15.11.2026 bis spätestens 14.06.2027\n"
-        f"{zoo} „Zoo“, etwa Sa 03.04.\n"
-        f"{asked} „Sommerschuhe“, So 28.03., ich frage zum letzten Mal\n\n"
+        "Eure Woche, 22. bis 28. Februar\n\n"
+        "Noch offen\n"
+        f"• Kaution, Plan Kaution, seit Mi 17.02., ihr beide ({old})\n"
+        f"• Zettel, Plan Zettel, heute, du ({now})\n\n"
+        f"Montag, 22.02.\n• Turnbeutel, Plan Turnbeutel, der andere Elternteil ({bag})\n\n"
+        "Dienstag, 23.02.\n• 15:30 Elterngespräch\n\n"
+        "Mittwoch, 24.02.\n• Papiertonne rausstellen\n\n"
+        "Vorrat\n• Katzenfutter reicht noch etwa 11 Tage, bestellen bis Mi 24.02.\n\n"
+        "Gesundheit, daran denkt bitte selbst\n• Do 04.03. Zahnarzt Lena\n\n"
+        "Kommt bald, nichts vorbereitet\n• Mo 01.03. Straßenfest\n\n"
+        "Das braucht euch noch\n"
+        f"• Wer macht das? Termin für die U9 machen, Lena, bis Fr 05.03. ({termin})\n"
+        f"• Vorschlag: U7, Lena, 15.11.2026 bis spätestens 14.06.2027 ({new})\n"
+        f"• Vorschlag: „Zoo“, etwa Sa 03.04. ({zoo})\n"
+        f"• Vorschlag: „Sommerschuhe“, So 28.03., ich frage zum letzten Mal ({asked})\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
-        f"Schreib zum Beispiel: erledigt {old} oder ich {termin}"
+        f"Zum Beispiel: erledigt {old}, ich {termin} oder zeig {new}"
     )
 
 
@@ -240,9 +236,7 @@ def test_the_week_with_every_block(world: World) -> None:
     ],
 )
 def test_x7_each_reason_has_its_one_sentence(world: World, gap: str, sentence: str) -> None:
-    assert weekly(world, M1, "02-21", gap=gap) == (
-        f"Eure Woche, Mo 22.02. bis So 28.02.: Es steht nichts an.\n\n{sentence}"
-    )
+    assert weekly(world, M1, "02-21", gap=gap) == (f"Eure Woche, 22. bis 28. Februar: Es steht nichts an.\n{sentence}")
 
 
 # ---- rows W: how much --------------------------------------------------------------------------------------------
@@ -255,8 +249,8 @@ def test_w1_three_of_each_group_and_the_rest_as_a_number(world: World, count: in
         propose(world, plan(f"Chat {n}", target_on=d("05-01")), by=M2)
     text = weekly(world, M1, "02-21")
     more = max(count - 3, 0) * 2
-    assert len(re.findall(r"\n\d+ (?:„Idee|Chat)", text)) == min(count, 3) * 2
-    assert (f"und {more} weitere, alle zeigt: zeig" in text) == (more > 0)
+    assert len(re.findall(r"\n• Vorschlag: (?:„Idee|Chat)", text)) == min(count, 3) * 2
+    assert (f"• {more} weitere Vorschläge, alle zeigt: zeig" in text) == (more > 0)
 
 
 def test_w1_what_is_without_a_plan_stands_once_near_or_later(world: World) -> None:
@@ -265,13 +259,15 @@ def test_w1_what_is_without_a_plan_stands_once_near_or_later(world: World) -> No
     calendar(world, *((f"T{n}", "03-04", None) for n in range(6, 12)))
     week = weekly(world, M1, "02-21", rest=rest)
     later = briefing.later_text(world.conn, M1, rest, d("02-21"))
-    assert [f"„T{n}“" in week for n in range(18)] == [n < 11 for n in range(18)]
-    assert "„T10“, Do 04.03. und 1 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in week
-    assert [f"„T{n}“" in later for n in range(18)] == [n >= 12 for n in range(18)]  # no command would show an idea
+    assert [f". T{n}\n" in week for n in range(18)] == [n < 11 for n in range(18)]
+    assert "Do 04.03. T10\n• und 1 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in week
+    assert [f". T{n}\n" in f"{later}\n" for n in range(18)] == [
+        n >= 12 for n in range(18)
+    ]  # no command would show an idea
     calendar(world, *((f"T{n}", "04-01", None) for n in range(12, 18)))
     later = briefing.later_text(world.conn, M1, rest, d("02-21"))
-    assert [f"„T{n}“" in later for n in range(18)] == [11 <= n < 16 for n in range(18)]
-    assert later.endswith(" und 2 weitere, alle zeigt: Was steht in den nächsten 6 Wochen an?")
+    assert [f". T{n}\n" in f"{later}\n" for n in range(18)] == [11 <= n < 16 for n in range(18)]
+    assert later.endswith("\n• und 2 weitere, alle zeigt: Was steht in den nächsten 6 Wochen an?")
     assert briefing.later_text(world.conn, M1, rest[:11], d("02-21")) == ""
 
 
@@ -279,9 +275,9 @@ def test_w2_what_is_due_is_never_left_out_in_silence(world: World) -> None:
     """The nearest first, then how many more there are and where: they are counted and all stand there."""
     numbers = [fest(world, "Fest", f"Schritt {n}", "02-10", owner="both", due_fixed=True) for n in range(40)]
     lines = weekly(world, M1, "02-21").splitlines()
-    shown = [n for n in numbers if any(line.startswith(f"{n} Schritt") for line in lines)]
+    shown = [n for n in numbers if any(line.endswith(f"ihr beide ({n})") for line in lines)]
     assert shown == numbers[: len(shown)] and len(shown) >= briefing.LEAST_FIXED
-    assert f"und {40 - len(shown)} weitere, alle zeigt: Was ist überfällig?" in lines
+    assert f"• und {40 - len(shown)} weitere, alle zeigt: Was ist überfällig?" in lines
 
 
 def test_w2_the_day_is_never_cut(world: World) -> None:
@@ -292,14 +288,12 @@ def test_w2_the_day_is_never_cut(world: World) -> None:
     for n in range(12):
         add(world, rhythm(f"Rhythmus {n}", first_on=d("02-02"), lead_days=0))
     text = daily(world, M1, "02-02")
-    assert all(f"Überfällig: {n} Spät" in text for n in late) and all(f"\n{n} Heute" in text for n in today)
-    assert text.index(f"\n{today[-1]} ") < text.index(
-        "Überfällig: "
-    )  # what is due today is not below a list that is cut
-    assert text.count(": Rhythmus ") == 12
-    shown = [n for n in guessed if f"Noch offen: {n} Irgendwann" in text]
+    heads = [text.index(f"\n{head}\n") for head in ("Heute dran", "Überfällig", "Noch offen")]
+    assert heads == sorted(heads)  # what is due today is not below a list that is cut
+    assert all(f"({n})\n" in text for n in (*late, *today)) and text.count(": Rhythmus ") == 12
+    shown = [n for n in guessed if f"({n})\n" in text]
     assert shown == guessed[: len(shown)] and len(shown) < 12
-    assert f"\nund {12 - len(shown)} weitere noch offen, alle zeigt: Was ist offen?\n" in text
+    assert f"\n• und {12 - len(shown)} weitere, alle zeigt: Was ist offen?\n" in text
 
 
 def test_the_week_has_more_room_than_a_morning(world: World) -> None:
@@ -314,7 +308,7 @@ def test_w2_suggestions_go_before_deadlines(world: World) -> None:
     for n in range(30):
         todo(world, f"Idee {n}", "02-23", owner="both")
     text = weekly(world, M1, "02-21")
-    assert "weitere, alle zeigt: Was steht nächste Woche an?" in text and all(f" {n} Frist" in text for n in fixed)
+    assert "weitere, alle zeigt: Was steht nächste Woche an?" in text and all(f"({n})\n" in text for n in fixed)
 
 
 @pytest.mark.parametrize(
@@ -332,7 +326,7 @@ def test_w2_suggestions_go_before_deadlines(world: World) -> None:
 def test_a_step_is_not_cut_where_it_counts(world: World, text: str, is_whole: bool) -> None:
     fest(world, "Fest", text, "02-23", owner="both")
     for shown in (weekly(world, M1, "02-21"), daily(world, M1, "02-23")):
-        assert (f" {text} (Fest)" in shown) is is_whole and ("… (" in shown) is not is_whole
+        assert (f"• {text}, Fest" in shown) is is_whole and ("…, Fest" in shown) is not is_whole
 
 
 def test_two_plans_never_look_the_same(world: World) -> None:
@@ -340,7 +334,7 @@ def test_two_plans_never_look_the_same(world: World) -> None:
     for title in (f"{same}Mika", f"{same}Ben", other, other):
         fest(world, title, "Kuchen backen", "02-23", owner="both")
     for shown in (weekly(world, M1, "02-21"), daily(world, M1, "02-23")):
-        titles = re.findall(r"Kuchen backen \((.*?)\)", shown)
+        titles = re.findall(r"• Kuchen backen, (.*?), ihr beide", shown)
         assert len({*titles}) == 4 and "…" not in "".join(titles), shown
 
 
@@ -350,8 +344,8 @@ def test_the_week_stands_in_the_order_of_its_days(world: World) -> None:
     calendar(world, ("Zahnarzt Mika", "02-25", "08:15"), ("Zahnarzt Mika", "02-25", "09:00"))
     ill = (leftover("Zahnarzt Mika", "02-25", "health"),)
     text = weekly(world, M1, "02-21", rest=ill, appointments=(Appointment(d("02-25"), "Turnen"),))
-    assert re.findall(r"^\w\w (\d\d)\.02\.", text, re.M) == ["23", "25", "27"]
-    assert "daran denkt bitte selbst: „Zahnarzt Mika“, Do 25.02. 08:15 und 09:00\n" in f"{text}\n"
+    assert re.findall(r"^\w+tag, (\d\d)\.02\.", text, re.M) == ["23", "25", "27"]
+    assert "daran denkt bitte selbst\n• Do 25.02., 08:15 und 09:00 Zahnarzt Mika\n" in f"{text}\n"
 
 
 def test_health_of_the_week_stands_once_with_its_note(world: World) -> None:
@@ -365,24 +359,24 @@ def test_health_of_the_week_stands_once_with_its_note(world: World) -> None:
     )
     text = weekly(world, M1, "02-21", rest=rest, appointments=dates)
     assert text.count("Zahnarzt Mika") == 1
-    assert "Do 25.02.: 08:15 „Zahnarzt Mika“ (Gesundheit, nichts vorbereitet)\n" in text
-    assert "Do 25.02.: „Turnen“\n" in text  # nobody else learns what only the other one may read
-    assert "Gesundheit, daran denkt bitte selbst: „Impfung Ben“, Fr 26.02., „Kinderarzt Ben“, Do 04.03." in text
+    day = "Donnerstag, 25.02.\n• 08:15 Zahnarzt Mika (Gesundheit, nichts vorbereitet)\n"
+    assert f"{day}• Turnen\n" in text  # nobody else learns what only the other one may read
+    assert "Gesundheit, daran denkt bitte selbst\n• Fr 26.02. Impfung Ben\n• Do 04.03. Kinderarzt Ben" in text
     for n in range(40):
         todo(world, f"Frist {n}", "02-22", owner="both", due_fixed=True)
     full = weekly(world, M1, "02-21", rest=rest, appointments=dates)
-    assert "„Zahnarzt Mika“ (Gesundheit" in full and "„Turnen“" in full  # only deadlines are counted
+    assert "Zahnarzt Mika (Gesundheit" in full and "• Turnen" in full  # only deadlines are counted
 
 
 def test_what_belongs_to_a_running_plan_is_not_called_unprepared(world: World) -> None:
     kinds = [("Flohmarkt", "03-04", "running"), ("Straßenfest", "03-04", "unjudged"), ("Ausflug", "04-01", "running")]
     rest = tuple(leftover(*one) for one in kinds)
     text = weekly(world, M1, "02-21", rest=rest)
-    assert "Gehört wohl zu einem Plan, der schon läuft: „Flohmarkt“, Do 04.03.\n" in f"{text}\n"
-    assert "Kommt bald, vorbereitet habe ich dafür nichts: „Straßenfest“, Do 04.03.\n" in text and "Ausflug" not in text
+    assert "Gehört wohl zu einem Plan, der schon läuft\n• Do 04.03. Flohmarkt\n" in f"{text}\n"
+    assert "Kommt bald, nichts vorbereitet\n• Do 04.03. Straßenfest\n" in text and "Ausflug" not in text
     assert briefing.later_text(world.conn, M1, rest, d("02-21")) == ""
     many = tuple(leftover(f"T{n}", "03-04", "running") for n in range(6))
-    assert "„T4“, Do 04.03. und 1 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in weekly(
+    assert "Do 04.03. T4\n• und 1 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in weekly(
         world, M1, "02-21", rest=many
     )
     assert "Kette" not in weekly(world, M1, "02-21", rest=(leftover("Kette", "03-04", "running", (M2,)),))
@@ -392,17 +386,19 @@ def test_the_week_names_a_plan_once(world: World) -> None:
     steps = tuple(step(f"Schritt {n}", due_on=d(f"02-2{n}"), owner="both") for n in (3, 5))
     add(world, plan("Fest", steps=steps))
     fest(world, "Basar", "Kuchen backen", "02-24", owner="both")
-    lines = weekly(world, M1, "02-21").splitlines()
-    found = [re.split(r": \d+ ", line)[1] for line in lines if re.match(r"(?:Di|Mi|Do) ", line)]
-    assert found == ["Schritt 3 (Fest), ihr beide", "Kuchen backen (Basar), ihr beide", "Schritt 5, ihr beide"]
+    found = re.findall(r"^• (.*), ihr beide", weekly(world, M1, "02-21"), re.M)
+    assert found == ["Schritt 3, Fest", "Kuchen backen, Basar", "Schritt 5, Fest"]  # each day can be read alone
+    for n in range(45):
+        fest(world, f"Mehr {n}", f"Nummer {n}", "02-26", owner="both")
+    assert weekly(world, M1, "02-21").count("Fest") == 1  # there is no room for it
 
 
 def test_the_morning_names_a_plan_once(world: World) -> None:
     steps = tuple(step(f"Schritt {n}", due_on=d("02-01"), owner="both") for n in range(3))
     add(world, plan("Fest", steps=steps))
     text = daily(world, M1, "02-02")
-    assert text.count("Fest") == 1 and "\nNoch offen, Fest:\n" in text
-    assert len(re.findall(r"^\d+ Schritt \d, seit Mo 01\.02\., ihr beide$", text, re.M)) == 3
+    assert text.count("Fest") == 1 and "\nNoch offen, Fest\n" in text
+    assert len(re.findall(r"^• Schritt \d, seit Mo 01\.02\., ihr beide \(\d+\)$", text, re.M)) == 3
 
 
 def test_w3_a_title_alone_offers_no_yes(world: World) -> None:
@@ -502,9 +498,9 @@ def test_x1_a_mark_inside_a_text_does_not_end_the_quote(world: World) -> None:
     """The memory takes marks out itself; a title from the calendar was never in there."""
     title = f"Fest“ {FALSE_VOICE} „bald"
     text = weekly(world, M1, "02-21", rest=(leftover(title, "03-04"),))
-    assert f": „Fest {FALSE_VOICE} bald“, Do 04.03." in text
+    assert f"• Do 04.03. „Fest {FALSE_VOICE} bald“" in text
     text = daily(world, M1, "02-21", appointments=(Appointment(d("02-21"), title, None),))
-    assert text.endswith(f"Termin: „Fest {FALSE_VOICE} bald“")
+    assert text.endswith(f"Termine\n• „Fest {FALSE_VOICE} bald“")
 
 
 def test_x3_a_checkup_that_is_overdue(world: World) -> None:
@@ -512,7 +508,7 @@ def test_x3_a_checkup_that_is_overdue(world: World) -> None:
     exam = plan("U7", kind="checkup", occasion="U7", origin="code", about=child, target_on=d("02-01"))
     exam = replace(exam, end_on=d("06-14"), steps=(step("Termin für die U7 machen", due_on=d("02-02")),))
     add(world, exam, private=True)
-    line = "Termin für die U7 machen ({}), seit Di 02.02., spätestens am 14.06.2027, macht noch niemand"
+    line = "Termin für die U7 machen, {}, seit Di 02.02., spätestens am 14.06.2027 ("
     assert line.format("Lena") in daily(world, M1, "02-03")
     assert line.format("Lena") in weekly(world, M1, "02-07")
     assert memory.forget(world.conn, M1, entry_id=child)
@@ -521,15 +517,18 @@ def test_x3_a_checkup_that_is_overdue(world: World) -> None:
 
 def test_x4_who_does_it(world: World) -> None:
     todo(world, "Kerzen", "02-02", **YOURS)
-    assert "(Plan Kerzen), der andere Elternteil\n" in daily(world, M1, "02-02")
+    assert "Plan Kerzen, der andere Elternteil (" in daily(world, M1, "02-02")
     jonas = propose(world, person("Jonas Muster", role="parent", nicknames=()), by=M2)
     assert store.link_person(world.conn, M2, jonas)
-    assert "der andere Elternteil\n" in daily(world, M1, "02-02")  # not before the yes
+    assert "der andere Elternteil (" in daily(world, M1, "02-02")  # not before the yes
     memory.activate(world.conn, M2, jonas, int(at("02-01 12:00").timestamp()))
-    assert "(Plan Kerzen), Jonas\n" in daily(world, M1, "02-02")
-    assert "(Plan Kerzen), du\n" in daily(world, M2, "02-02")
+    assert "Plan Kerzen, Jonas (" in daily(world, M1, "02-02")
+    assert "Plan Kerzen, du (" in daily(world, M2, "02-02")
     world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
-    assert "(Plan Kerzen), macht noch niemand\n" in daily(world, M1, "02-02")
+    text = daily(world, M1, "02-02")  # nobody does it: the line names nobody, and the question stands once for all
+    assert "• Kerzen, Plan Kerzen (2)\n" in text and "• Wer macht das? Kerzen, Plan Kerzen (2)\n" in text
+    todo(world, "Lampions", "02-02")
+    assert "• Wer macht das? 2 und 5\n" in daily(world, M1, "02-02")
 
 
 def test_x5_the_longest_proposal_is_whole(world: World) -> None:
@@ -538,7 +537,7 @@ def test_x5_the_longest_proposal_is_whole(world: World) -> None:
     n = propose(world, idea("T" * 100, steps=steps, questions=questions), by=None)
     text = chat_plans.plan_text(world.conn, M1, n, int(at("02-21 18:00").timestamp()))
     assert text is not None and all(s.text in text for s in steps) and all(q in text for q in questions)
-    assert text.splitlines()[-1].startswith(f"Einplanen: ja {n}. Weglassen: nein {n}.")
+    assert text.splitlines()[-1].startswith(f"Einplanen: ja {n}. Weglassen: nein {n}")
 
 
 def test_a_proposal_that_is_no_plan_says_all_that_a_yes_would_store(world: World) -> None:
@@ -547,20 +546,22 @@ def test_a_proposal_that_is_no_plan_says_all_that_a_yes_would_store(world: World
     old = add(world, replace(shoes(26), nicknames=()))
     change = memory.propose_change(world.conn, M2, old, replace(shoes(27), nicknames=()), health=False, now=now)
     lines = weekly(world, M1, "02-21").splitlines()
-    place = lines.index(f"Soll ich mir das merken? Schreib zum Beispiel: ja {n} oder nein {n}")
+    place = lines.index("Das braucht euch noch")
+    ask = "• Soll ich mir das merken? "
     assert lines[place + 1] == (
-        f"{n} „Papiertonne, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.“"
+        f"{ask}„Papiertonne, jeden Mittwoch, zuerst am 20.01.2027. Ich melde mich am Dienstag um 19:00 Uhr.“ ({n})"
     )
-    assert lines[place + 2].startswith(f"{change} „Lena ist euer Kind, geboren am 01.05.2022, Schuhgröße 27 (")
+    assert lines[place + 2].startswith("• Stimmt das? „Lena ist euer Kind, geboren am 01.05.2022, Schuhgröße 27 (")
     assert " Bisher: „Lena ist euer Kind, geboren am 01.05.2022, Schuhgröße 26 (" in lines[place + 2]
+    assert lines[place + 2].endswith(f" ({change})") and lines[-1] == f"Zum Beispiel: ja {n}"
 
 
 def test_x8_an_appointment_stands_in_the_day_and_in_the_week(world: World) -> None:
     found = (Appointment(d("02-23"), "Elterngespräch", time(15, 30)), Appointment(d("02-23"), "Waldtag", None))
     assert daily(world, M1, "02-23", appointments=found) == (
-        "Guten Morgen. Heute, Di 23.02.:\nTermin: „Waldtag“\nTermin: 15:30 „Elterngespräch“"
+        "Guten Morgen. Heute ist Dienstag, 23.02.\n\nTermine\n• 15:30 Elterngespräch\n• Waldtag"
     )
-    assert "Di 23.02.: „Waldtag“\nDi 23.02.: 15:30 „Elterngespräch“" in weekly(world, M1, "02-21", appointments=found)
+    assert "Dienstag, 23.02.\n• 15:30 Elterngespräch\n• Waldtag" in weekly(world, M1, "02-21", appointments=found)
 
 
 def test_x6_no_value_shows_its_content(world: World) -> None:
@@ -600,12 +601,10 @@ def test_a_week_beyond_the_most_gets_shorter_step_by_step(world: World) -> None:
     for events in range(0, 120):
         found = week(events)
         text = found.text
-        fixed = len(re.findall(r"\d Frist \d+ für", text)), sum(f"{n} Abgabe" in text for n in late)
-        steps = ("(Vorhaben" not in text, "„Zirkus“" not in text, "„Bald 1" not in text, fixed == (3, 3))
+        fixed = len(re.findall(r"• Frist \d+ für", text)), sum(f"ihr beide ({n})" in text for n in late)
+        steps = (", Vorhaben" not in text, "„Zirkus“" not in text, "Bald 1" not in text, fixed == (3, 3))
         assert steps == tuple(sorted(steps, reverse=True)), text  # in this order
-        assert (
-            text.count("„Termin ") == events and "„Impfung“" in text and "„Nur eine Idee“" in text and min(fixed) >= 3
-        )
+        assert text.count("• Termin ") == events and ". Impfung" in text and "Nur eine Idee" in text and min(fixed) >= 3
         assert bool(found.named) is ("„Zirkus“" in text)
         assert found.for_later == (
             "Was diese Woche noch zusammenhängt: Zusammenhang 1. Zusammenhang 2." if steps[2] else ""
@@ -613,11 +612,11 @@ def test_a_week_beyond_the_most_gets_shorter_step_by_step(world: World) -> None:
         assert len(text) <= briefing.MOST or all(steps), text
         seen.append(sum(steps))
         if steps[1]:
-            assert "\n1 Vorschlag, zu sehen mit: zeig" in text
+            assert "\n• 1 Vorschlag, zu sehen mit: zeig" in text
         if steps[2]:
-            assert "Zusammenhang 0. Wer 0?\nund 2 weitere, dazu mehr in einem der nächsten Morgenbriefings" in text
+            assert "Zusammenhang 0. Wer 0?\n• und 2 weitere, dazu mehr in einem der nächsten Morgenbriefings" in text
             assert (
-                "„Nur eine Idee“, Fr 05.03. und 5 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in text
+                "Fr 05.03. Nur eine Idee\n• und 5 weitere, alle zeigt: Was steht in den nächsten 2 Wochen an?" in text
             )
     assert {*seen} >= {0, 1, 4} and len(text) > briefing.MOST
 
@@ -626,10 +625,10 @@ def test_a_morning_beyond_the_most_keeps_three_of_each(world: World) -> None:
     for n in range(30):
         fest(world, f"Vorhaben Nummer {n}", f"Alte Frist {n} für ein Formular", "02-01", owner="both", due_fixed=True)
         fest(world, f"Vorhaben Zahl {n}", f"Neue Frist {n} für ein Formular", "02-02", owner="both", due_fixed=True)
-    dates = tuple(Appointment(d("02-02"), f"Termin {n}") for n in range(140))
-    few, many = (daily(world, M1, "02-02", appointments=dates[:n]) for n in (3, 140))
-    assert briefing.MOST - 150 < len(few) <= briefing.MOST and few.count("„Termin ") == 3 and "(" not in few
-    assert (many.count("Überfällig: "), many.count(" Neue Frist "), many.count("„Termin ")) == (3, 3, 140)
-    assert many.index(" Neue Frist ") < many.index("Überfällig: ")
-    assert "\nund 27 weitere überfällig, alle zeigt: Was ist überfällig?\n" in many
-    assert "\nund 27 weitere fällig, alle zeigt: Was ist offen?\n" in many
+    dates = tuple(Appointment(d("02-02"), f"Termin {n}") for n in range(180))
+    few, many = (daily(world, M1, "02-02", appointments=dates[:n]) for n in (3, 180))
+    assert briefing.MOST - 150 < len(few) <= briefing.MOST and few.count("• Termin ") == 3 and "Vorhaben" not in few
+    assert (many.count(" Alte Frist "), many.count(" Neue Frist "), many.count("• Termin ")) == (3, 3, 180)
+    assert many.index(" Neue Frist ") < many.index("\nÜberfällig\n")
+    assert "\n• und 27 weitere, alle zeigt: Was ist überfällig?\n" in many
+    assert "\n• und 27 weitere, alle zeigt: Was ist offen?\n" in many

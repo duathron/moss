@@ -21,6 +21,7 @@ from moss.cli_text import quote
 from moss.keep import Thought
 from moss.scheduler import TZ
 from moss.store import CALENDAR_AHEAD
+from moss.structure import numbered
 
 MOST_WORD: Final = 60  # characters
 MOST_CHARS: Final = 200
@@ -127,7 +128,7 @@ def _note(conn: sqlite3.Connection, member_id: int, form: chat_forms.Form, now: 
         filter(
             None,
             (
-                f"Notiert, nur für dich: {number} {quote(thought.text)}.",
+                f"Notiert, nur für dich: {numbered(quote(thought.text), number)}.",
                 f"{says.removesuffix('.')}.",
                 unread,
                 f"Teilen: gemeinsam {number}. Weg damit: Vergiss {number}.",

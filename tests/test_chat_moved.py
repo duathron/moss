@@ -26,7 +26,7 @@ from moss.scheduler import TZ
 PARTY = "Kindergeburtstag Mia"
 OLD, NEW, LATER = "2027-02-20", "2027-02-27", "2027-03-06"
 WEEK = "2027-02-14 18:00"
-MOVED = f"„{PARTY}“: Der Termin ist jetzt am Sa 27.02. statt am Sa 20.02."
+MOVED = f"„{PARTY}“ (1): Der Termin ist jetzt am Sa 27.02. statt am Sa 20.02."
 SEKT = (step("Sekt", due_on=date(2027, 2, 20)),)
 NOTHING = "Geändert habe ich nichts."
 
@@ -119,7 +119,7 @@ def test_a_week_later_is_no_new_thing_and_stands_once_in_the_week_of_each_parent
     assert offered(home) == {"Taufe 02-27"}  # null control: the other title
     text = home.week()
     ids = [one.id for one in home.plan(n).steps]
-    lines = f"Fristen bleiben stehen: {ids[2]} „Halle bezahlen“ (Mo 15.02.)\n{n} {MOVED} Alles mitnehmen: nimm {n} mit"
+    lines = f"• Fristen bleiben stehen: „Halle bezahlen“, Mo 15.02. ({ids[2]})\n• {MOVED} Alles mitnehmen: nimm {n} mit"
     assert sorted(lines.split("\n")) == sorted(
         line for line in text[M1].split("\n") if "nimm " in line or "Frist" in line
     )
@@ -141,7 +141,8 @@ def test_the_command_takes_suggestions_and_extensions_and_leaves_deadlines(home:
     [music] = (one.id for one in home.plan(more).steps)
     assert home.say(f"nimm {n} mit") == (
         f"„{PARTY}“ ist jetzt am Sa 27.02. Mitgenommen: {letters} (Di 23.02.), {music} (Do 25.02.), "
-        f"{cake} (Fr 26.02.). Fristen stehen noch: {hall} „Halle bezahlen“ (Mo 15.02.). Ändern: verschiebe {hall} auf …"
+        f"{cake} (Fr 26.02.). Fristen stehen noch: „Halle bezahlen“, Mo 15.02. ({hall}). "
+        f"Ändern: verschiebe {hall} auf …"
     )
     assert (home.days(n), home.days(more)) == (["02-27", "02-26", "02-23", "02-15"], ["02-27", "02-25"])
     assert home.days(other) == ["02-20", "02-19", "02-16", "02-15"]
@@ -217,7 +218,7 @@ def test_between_briefing_and_command_it_moved_again(home: Home) -> None:
     home.week()
     home.then("2027-02-15 12:00", familie=[on(PARTY, LATER)])
     said = home.say(f"nimm {n} mit")
-    assert said.startswith(f"Geändert ist noch nichts.\n{n} „{PARTY}“: Der Termin ist jetzt am Sa 06.03. statt")
+    assert said.startswith(f"Geändert ist noch nichts.\n„{PARTY}“ ({n}): Der Termin ist jetzt am Sa 06.03. statt")
     assert home.days(n)[0] == "02-20"
     assert "ist jetzt am Sa 06.03." in home.say(f"nimm {n} mit")
 
@@ -251,7 +252,7 @@ def test_without_one_clear_new_day_moss_asks(home: Home, before: list[Event], af
     home.first(familie=(None, before))
     home.then(familie=after)
     home.then("2027-02-10 13:00")  # reading the same again makes nothing clearer
-    said = f"{n} „{PARTY}“: Der Termin steht nicht mehr am Sa 20.02. im Kalender, "
+    said = f"„{PARTY}“ ({n}): Der Termin steht nicht mehr am Sa 20.02. im Kalender, "
     said += "und beim neuen Tag bin ich nicht sicher. "
     assert f"{said}Schreib ihn mir: nimm {n} mit auf …" in home.week("2027-02-10 18:00")[M1] + home.week()[M1]
     assert offered(home) == set()  # none of these dates is a new thing
@@ -276,7 +277,7 @@ def test_gone_asks_whether_it_still_counts_and_back_is_silent(home: Home) -> Non
     home.first(familie=(None, [on(PARTY, OLD)]))
     home.then(familie=[])
     text = home.week()[M1]
-    question = f"{n} „{PARTY}“: Der Termin am Sa 20.02. steht nicht mehr im Kalender. Gilt er noch? "
+    question = f"„{PARTY}“ ({n}): Der Termin am Sa 20.02. steht nicht mehr im Kalender. Gilt er noch? "
     question += f"Wenn nicht: Vergiss {n}. "
     assert f"{question}Neuer Tag: nimm {n} mit auf …" in text and "Fristen" not in text
     asked = home.say(f"nimm {n} mit auf Sonntag")
@@ -377,7 +378,7 @@ def test_the_private_extension_of_the_other_parent_stays_and_nobody_hears_of_it(
     assert f"{music} (" not in home.say(f"nimm {n} mit")
     assert home.days(hidden, M2) == ["02-20", "02-18"]
     week = home.week("2027-02-21 18:00")
-    assert f"{hidden} „{PARTY}: Ergänzung“: Der Termin" in week[M2] and "Ergänzung" not in week[M1]
+    assert f"„{PARTY}: Ergänzung“ ({hidden}): Der Termin" in week[M2] and "Ergänzung" not in week[M1]
     home.say(f"nimm {hidden} mit", M2)
     assert home.days(hidden, M2) == ["02-27", "02-25"]
 
@@ -419,7 +420,7 @@ def test_with_a_long_title_the_command_is_there_whole(home: Home, state: str) ->
     n = party(home.conn, title, occasion=title)
     home.first(anna=(M1, [on(title, OLD)]))  # with the hint about the other parent it is longest
     home.then(anna={"moved": [on(title, NEW)], "unclear": [on(title, NEW), on(title, LATER)], "gone": []}[state])
-    [line] = [one for one in home.week()[M1].split("\n") if one.startswith(f"{n} „Sommerfest")]
+    [line] = [one for one in home.week()[M1].split("\n") if one.startswith("• „Sommerfest") and f"({n})" in one]
     assert line.endswith(f"nimm {n} mit" + ("" if state == "moved" else " auf …")) and "…“" in line
 
 
@@ -435,19 +436,19 @@ def test_moved_within_the_week_it_stands_once_in_the_next_morning(home: Home) ->
     n, far = party(home.conn, steps=SEKT), party(home.conn, "Turnfest", SEKT, occasion="Turnfest", target_on=d(NEW))
     home.first(familie=(None, [on(PARTY, OLD), on("Turnfest", NEW)]))
     home.then("2027-02-15 12:00", familie=[on(PARTY, "2027-02-18"), on("Turnfest", LATER)])
-    line = f"{n} „{PARTY}“: Der Termin ist jetzt am Do 18.02. statt am Sa 20.02. Alles mitnehmen: nimm {n} mit"
+    line = f"„{PARTY}“ ({n}): Der Termin ist jetzt am Do 18.02. statt am Sa 20.02. Alles mitnehmen: nimm {n} mit"
     assert morning(home, "2027-02-16") == dict.fromkeys((M1, M2), f"Guten Morgen. {line}")  # it alone is enough
     assert morning(home, "2027-02-17") == {M1: "", M2: ""}
     assert "ist jetzt am Do 18.02." in home.say(f"nimm {n} mit")
     week = home.week("2027-02-21 18:00")[M1]
-    assert f"„{PARTY}“: Der" not in week and f"{far} „Turnfest“: Der Termin ist jetzt am Sa 06.03." in week
+    assert f"„{PARTY}“: Der" not in week and f"„Turnfest“ ({far}): Der Termin ist jetzt am Sa 06.03." in week
 
 
 def test_when_the_new_day_is_over_moss_says_that(home: Home) -> None:
     n = party(home.conn)
     home.first(familie=(None, [on(PARTY, OLD)]))
     home.then("2027-02-17 12:00", familie=[on(PARTY, "2027-02-17")])
-    line = f"{n} „{PARTY}“: Der Termin war schon am Mi 17.02., nicht erst am Sa 20.02. Alles erledigt? "
+    line = f"„{PARTY}“ ({n}): Der Termin war schon am Mi 17.02., nicht erst am Sa 20.02. Alles erledigt? "
     line += f"Dann: Vergiss {n}. Neuer Tag: nimm {n} mit auf …"
     home.then("2027-02-18 05:00", familie=[on(PARTY, "2027-02-17"), on(PARTY, "2027-08-20")])  # the next one
     assert line in morning(home, "2027-02-18")[M1]
@@ -499,7 +500,7 @@ def test_a_week_has_room_for_three_and_only_what_was_shown_counts_as_read(home: 
     home.then(familie=[on(name, NEW) for name in names])
     week = home.week()[M1]
     assert [f"nimm {n} mit" in week for n in plans] == [True, True, True, False]
-    assert "(Di 16.02.) und 2 weitere\n" in week
+    assert " und 2 weitere\n" in week
     assert home.say(f"nimm {plans[3]} mit").startswith("Geändert ist noch nichts.")
     assert "ist jetzt am Sa 27.02." in home.say(f"nimm {plans[2]} mit")
 
@@ -566,7 +567,7 @@ def test_a_morning_with_a_question_and_a_thought_has_both_once(home: Home) -> No
     cake = home.plan(n).steps[0].id or 0
     home.say("Beim nächsten Schwimmen: Badekappe")
     home.say(f"{cake} wartet auf den Bäcker, bis 10.2.")
-    parts = f"{cake} „Kuchen backen“ sollte bis Mi 10.02. ruhen", "Zu „Schwimmen“ heute: "
+    parts = f"„Kuchen backen“ ({cake}) sollte bis Mi 10.02. ruhen", "Zu „Schwimmen“ heute: "
     first, second = (morning(home, day)[M1] for day in ("2027-02-10", "2027-02-11"))
     assert [first.count(part) for part in parts] == [1, 1]
     assert [second.count(part) for part in parts] == [0, 0]

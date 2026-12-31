@@ -37,21 +37,21 @@ def number(home: Home) -> int:
 
 
 def lines(text: str) -> list[str]:
-    return [line for line in text.split("\n") if line.startswith("Zu „")]
+    return [line.removeprefix("• ") for line in text.split("\n") if line.startswith("• Zu „")]
 
 
 def test_it_is_told_in_the_week_and_on_the_morning_and_then_rests(home: Home) -> None:
     home.first(familie=(None, SWIMS))
     said, n = home.say(CAP), number(home)
     assert said == (
-        f"Notiert, nur für dich: {n} „Badekappe ist zu klein“. Ich achte auf „Schwimmen“, das nächste Mal am "
+        f"Notiert, nur für dich: „Badekappe ist zu klein“ ({n}). Ich achte auf „Schwimmen“, das nächste Mal am "
         f"Mi 10.02. Teilen: gemeinsam {n}. Weg damit: Vergiss {n}."
     )
     week = home.week(WEEK)
-    assert lines(week[M1]) == [f"Zu „Schwimmen“ am Mi 10.02.: {n} „Badekappe ist zu klein“, nur für dich"]
+    assert lines(week[M1]) == [f"Zu „Schwimmen“ am Mi 10.02.: „Badekappe ist zu klein“, nur für dich ({n})"]
     assert lines(home.briefing("2027-02-09 06:45")[M1]) == []
     morning = home.briefing(MORNING)
-    assert lines(morning[M1]) == [f"Zu „Schwimmen“ heute: {n} „Badekappe ist zu klein“, nur für dich"]
+    assert lines(morning[M1]) == [f"Zu „Schwimmen“ heute: „Badekappe ist zu klein“, nur für dich ({n})"]
     assert "Badekappe" not in week[M2] + morning[M2]
     assert lines(home.week("2027-02-14 18:00")[M1] + home.briefing("2027-02-17 06:45")[M1]) == []
 
@@ -176,14 +176,14 @@ def test_shared_each_parent_hears_only_of_dates_they_see(home: Home) -> None:
     home.say(CAP)
     n = number(home)
     assert home.say(f"gemeinsam {n}") == (
-        f"Geteilt: {n} „Badekappe ist zu klein“, beim nächsten „Schwimmen“. Das lest ihr jetzt beide."
+        f"Geteilt: „Badekappe ist zu klein“ ({n}), beim nächsten „Schwimmen“. Das lest ihr jetzt beide."
     )
     week, morning = home.week(WEEK), home.briefing(MORNING)
     assert len(lines(week[M1])) == len(lines(morning[M1])) == 1
     assert lines(week[M2]) == lines(morning[M2]) == []
     morning = home.briefing("2027-02-17 06:45")  # in the calendar for both
     assert lines(morning[M1]) == []  # the note counts for each of them alone
-    assert lines(morning[M2]) == [f"Zu „Schwimmen“ heute: {n} „Badekappe ist zu klein“, vom anderen Elternteil"]
+    assert lines(morning[M2]) == [f"Zu „Schwimmen“ heute: „Badekappe ist zu klein“, vom anderen Elternteil ({n})"]
 
 
 def test_it_is_never_let_go_like_an_ordinary_thought(home: Home) -> None:
@@ -193,7 +193,7 @@ def test_it_is_never_let_go_like_an_ordinary_thought(home: Home) -> None:
     assert "1 Gedanke wartet, " in weeks[2] and "Gedanke" not in weeks[3]  # null control
     assert not any("Badekappe" in week for week in weeks)
     n = number(home) - 1
-    assert f"{n} „Badekappe ist zu klein“, nur für dich, beim nächsten „Schwimmen“\n" in home.say("zeig Gedanken")
+    assert f"„Badekappe ist zu klein“, nur für dich, beim nächsten „Schwimmen“ ({n})\n" in home.say("zeig Gedanken")
     home.then("2027-03-01 12:00") if home.events else home.first(familie=(None, [on("Schwimmen", "2027-03-03")]))
     assert len(lines(home.briefing("2027-03-03 06:45")[M1])) == 1
 
@@ -205,7 +205,7 @@ def test_the_commands_for_such_a_thought(home: Home) -> None:
     assert home.say(f"zeig {n}").endswith(f"\nTeilen: gemeinsam {n}. Planen: plane {n} am … Weg damit: Vergiss {n}.")
     home.briefing(MORNING)
     home.at("2027-02-10 12:00")
-    assert home.say("zeig Gedanken").endswith("beim nächsten „Schwimmen“, schon genannt")
+    assert home.say("zeig Gedanken").endswith(f"beim nächsten „Schwimmen“, schon genannt ({n})")
     assert home.say(f"behalte {n} bis Oktober") == (
         f"{n} wartet auf „Schwimmen“, nicht auf einen Monat. Geändert habe ich nichts."
     )

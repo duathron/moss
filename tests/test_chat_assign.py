@@ -292,7 +292,7 @@ def test_a_part_that_is_of_no_use_takes_nothing_else_along(home: Any) -> None:
 
         t.claude.script.append(answer)
         said, changed = t.heard(text)
-        assert changed == [] and "Kostüm für Mika besorgen“ erledigt?\n" in said, said
+        assert changed == [] and "Kostüm für Mika besorgen“ (7) erledigt?\n" in said, said
         assert said.endswith(named) and said.count("noch einmal allein") == 1, said
         assert t.heard("ja")[1] == ["Kostüm: done"]
 
@@ -307,7 +307,7 @@ def test_what_was_done_while_claude_was_reading_is_not_asked(home: Any) -> None:
 
     t.claude.script.append(answer)
     said = t.say("das Outfit hängt im Schrank")
-    assert said.endswith("„Kostüm für Mika besorgen“ ist schon erledigt.") and "?" not in said
+    assert said.endswith("„Kostüm für Mika besorgen“ (7) ist schon erledigt.") and "?" not in said
 
 
 def test_a_day_is_counted_from_the_time_after_the_answer(home: Any) -> None:
@@ -1278,14 +1278,14 @@ def test_a_need_becomes_a_small_plan_or_a_reminder(home: Any) -> None:
     for beside in ("der Wasserhahn im Bad tropft", "Ben hat keine Windeln mehr", "wann ist der Elternabend?"):
         for arts in (("neu", "neu"), ("neu", "unklar")):
             said = Talk(home(), UNCLEAR, quoted(*arts)).say(f"Mika braucht neue Stifte. {beside}")
-            assert "Einplanen" in said and said.endswith(f"noch einmal allein: „{beside}“"), beside
+            assert f"noch einmal allein: „{beside}“\n\nEinplanen: ja " in said, beside
 
     def halves(text: str) -> str:  # one sentence, and Claude is sure of the first half only
         first, second = text.split(" und ")
         return str(parts(("neu", None, [], first, None, None), ("unklar", None, [], second, None, None)))
 
     said = Talk(home(), UNCLEAR, halves).say("Mika braucht neue Stifte und Ben hat keine Windeln mehr")
-    assert said.endswith("noch einmal allein: „Ben hat keine Windeln mehr“")
+    assert "noch einmal allein: „Ben hat keine Windeln mehr“\n\nEinplanen: ja " in said
     for text in (
         *("wir brauchen keine Milch", "ich brauche Urlaub", "brauchen wir noch Brot?", "Ben hat Windeln gebraucht"),
         *("Mika braucht neue Tropfen vom Arzt", "vielleicht braucht Ben Schuhe", "Ben braucht Mittagsschlaf"),
@@ -1406,7 +1406,7 @@ def test_a_report_finds_the_step_of_a_need(home: Any) -> None:
     [step] = [
         one for e in memory.entries(h.conn, ANNA, "plan", "active") for one in e.content.steps if "Stifte" in one.text
     ]
-    assert f"{step.id} „Mika braucht neue Stifte" in Talk(h).say("stifte sind gekauft")
+    assert f"„Mika braucht neue Stifte für die Schule“ ({step.id})" in Talk(h).say("stifte sind gekauft")
 
 
 def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
@@ -1427,7 +1427,7 @@ def test_an_answer_of_the_other_parent_is_asked_about(home: Any) -> None:
     for answer in ("ja", "nein"):
         h = home()
         number = party(h)
-        assert hears(h, text, "neu", who=JONAS) == f"Gehört das zu {number} „Kinderfest“?"
+        assert hears(h, text, "neu", who=JONAS) == f"Gehört das zu „Kinderfest“ ({number})?"
         said = Talk(h, UNCLEAR, quoted("neu")).say(answer, JONAS)
         assert (said.startswith("Notiert für „Kinderfest“")) is (answer == "ja"), said
     for case in ("two", "private", "yesterday", "need", "report", "mine", "present"):
@@ -1498,7 +1498,7 @@ def test_the_other_parent_reads_what_is_done_only_after_a_yes(home: Any) -> None
                 assert keep.thoughts(h.conn, me) == (), answer
                 continue
             [kept] = keep.thoughts(h.conn, other)
-            line = f"{kept.number} „{EMIL}“ (von {{who}}, Di 02.02.2027)."
+            line = f"„{EMIL}“, von {{who}}, Di 02.02.2027 ({kept.number})."
             assert h.say(ASKS, other) == line.format(who=my_name) and h.say(ASKS, me) == line.format(who="dir")
             assert h.say("wann kommt das geschenk für emil?", other) == line.format(who=my_name)
             assert h.say("ist das geschenk da?", other) == line.format(who=my_name)
@@ -1580,7 +1580,7 @@ def test_the_next_sentence_about_the_same_present_belongs_to_it(home: Any) -> No
             first = keeps(h, EMIL, me)
             h.now += timedelta(days=1)
             said = tells(h, text, writer)
-            assert f"gehört wohl zu {first} „{EMIL}“" in said, said
+            assert f"gehört wohl zu „{EMIL}“, von " in said and f", Di 02.02.2027 ({first}). " in said, said
             command = re.search(r"plane \d+ am Freitag", h.say("ja", writer))
             assert command is not None
             newest, oldest = h.say(ASKS, other).splitlines()
@@ -1720,9 +1720,9 @@ def test_what_is_kept_for_both_can_be_shown_and_forgotten_and_is_no_task(home: A
     for me, other, my_name, _ in BOTH:
         h = home()
         number, second = keeps(h, EMIL, me), keeps(h, "Wolle ist bestellt", me)
-        assert h.say("zeig Gedanken", other).count(f"(von {my_name}, Di 02.02.2027)") == 2
+        assert h.say("zeig Gedanken", other).count(f", von {my_name}, Di 02.02.2027 (") == 2
         shown = h.say(f"zeig {number}", other)
-        assert f"(von {my_name}, Di 02.02.2027)" in shown and "behalte" not in shown
+        assert f", von {my_name}, Di 02.02.2027 (" in shown and "behalte" not in shown
         assert "schon für euch beide" in h.say(f"behalte {number}", me)
         assert "schon für euch beide" in tells(h, "Wolle ist bestellt", me) and len(keep.thoughts(h.conn, me)) == 2
         assert "Gedanke" not in tells(h, "Wolle ist da", other)  # nothing that waits, so nothing to let go of

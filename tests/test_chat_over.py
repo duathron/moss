@@ -169,7 +169,9 @@ def test_what_is_open_after_the_day_of_a_plan_is_told_once_to_each_parent(live: 
         live.go(when)
         live.restart()
     first = conn_step(live, number)
-    said = f"{PARTY} gestern. Offen ist noch: {first} „Bastelgeld mitgeben“. Ist alles erledigt, schreib: Fasching ist"
+    said = (
+        f"{PARTY} gestern. Offen ist noch: „Bastelgeld mitgeben“ ({first}). Ist alles erledigt, schreib: Fasching ist"
+    )
     for member in (M1, M2):
         [text] = [text for who, _, text in live.sent if who == member and PARTY in text]
         assert said in text and f"Nicht mehr nötig: streiche {first}" in text
@@ -199,14 +201,14 @@ def test_a_step_of_that_plan_stands_once_in_the_morning_and_the_named_sentence_o
     for member in (M1, M2):
         *_, text = [text for who, _, text in live.sent if who == member]
         assert text.count("Kuchen für Fasching backen") == 1 and text.count("Bastelgeld mitgeben") == 1
-        assert "Noch offen: " in text and text.count("Laterne holen") == 1  # its day is not over
+        assert "\nNoch offen\n" in text and text.count("Laterne holen") == 1  # its day is not over
     asked = say(live, "Fasching ist erledigt", "02-10 07:00")
     assert all(one.text in asked for one in steps) and "Laterne" not in asked
     assert not conn.execute("SELECT 1 FROM step WHERE status = 'done'").fetchall()
     live.go("02-11 06:45")
     # asked only once: what a parent has taken stands there as ever, a suggestion for a day that is over does not
     text = live.sent[-1][2]
-    assert "Noch offen: " in text and "Bastelgeld mitgeben" in text and "Kuchen für Fasching backen" not in text
+    assert "\nNoch offen\n" in text and "Bastelgeld mitgeben" in text and "Kuchen für Fasching backen" not in text
 
 
 def test_a_plan_that_was_called_off_is_not_asked_about_and_the_named_sentence_works(live: Live) -> None:

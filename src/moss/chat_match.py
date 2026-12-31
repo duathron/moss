@@ -61,6 +61,7 @@ from moss.cli_text import (
 )
 from moss.memory import Fact, Option, Plan, Rhythm, Step
 from moss.scheduler import TZ
+from moss.structure import below, numbered
 
 if TYPE_CHECKING:
     from moss.late import Knew
@@ -1083,7 +1084,7 @@ class _Desk:
             return self._ask_one(piece, (pairs[0][0],), False)
         said = _list(heading, pairs, self.today)
         if form == "give" and any(self._may_be_for_them(thing) for thing, _ in pairs):
-            said = f"{self._reads_it_then()}\n{said}"
+            said = below(self._reads_it_then(), said)
         return _Result(piece.text, ask=self._choice([o for _, o in pairs], said))
 
     def _may_be_for_them(self, thing: _Thing) -> bool:
@@ -1635,7 +1636,7 @@ def _sentence(desk: _Desk, text: str, *, only_now: bool = False) -> str | None:
             if again:
                 more = THEN_ONCE_MORE_TEXT if is_asked else ONCE_MORE_TEXT
                 lines.append(more.format(pieces=", ".join(map(quote, again))))
-            return "\n".join(lines)
+            return chat_back.receipts(lines)
     except _Failed:
         return ENTRY_FAILED_TEXT
 
@@ -1709,12 +1710,12 @@ def _with_appointment(desk: _Desk, text: str) -> str | None:
             except _Failed:
                 continue
             if is_asked:
-                return f"{done}\n{THEN_ONCE_MORE_TEXT.format(pieces=quote(appointment))}"
+                return below(done, THEN_ONCE_MORE_TEXT.format(pieces=quote(appointment)))
             if BACK_HINT in said:  # once is enough
                 done = done.removesuffix(BACK_HINT).rstrip()
             if BACK_HINT in f"{done}{said}":  # one half has changed something
                 said = said.replace(f" {chat_plans.NOTHING_CHANGED}", "")
-            return f"{done}\n{said}"
+            return below(done, said)
     return None
 
 
@@ -1744,7 +1745,7 @@ def _say(desk: _Desk, result: _Result | None) -> str | None:
             if result.ask is not None:
                 lines.append(result.ask())
                 chat_plans.end_talk(desk.me)
-            return "\n".join(lines)
+            return chat_back.receipts(lines)
     except _Failed:
         return ENTRY_FAILED_TEXT
 
@@ -2044,11 +2045,11 @@ def crossed(
         if all(map(knew.text, asked)):
             return None  # it has crossed no question
         said = _sentence(desk, text, only_now=True)
-        return None if said is None else f"{said}\n{STILL_ASKED_TEXT}"
+        return None if said is None else below(said, STILL_ASKED_TEXT)
     if short.kind == "thanks":
         return None
     if quote_of is not None and (said := _quoted(desk, short, quote_of, knew)) is not None:
-        return f"{said}\n{STILL_ASKED_TEXT}" if asked else said
+        return below(said, STILL_ASKED_TEXT) if asked else said
     if short.kind == "ok":
         _note_again(desk, knew)
     if asked or short.kind in ("ok", "take") or chat_plans.takes_ok(member_id, now, knew.text):
@@ -2064,7 +2065,7 @@ def crossed(
     form: Form = "later" if short.kind == "later" else "give" if short.kind == "give" else "done"
     waiting = [one for one in _waiting(desk, newest) if form == "done" or one.kind != "rhythm"]
     said = _say(desk, _of(desk, _Piece("", "", form, when=short.when), waiting)) if waiting else None
-    return None if said is None else f"{CROSSED_BARE_TEXT}\n{said}"
+    return None if said is None else below(CROSSED_BARE_TEXT, said)
 
 
 _again: dict[int, tuple[int, int]] = {}  # who -> when, and the reminder of "Meinst du die, antworte noch einmal."
@@ -2080,6 +2081,20 @@ def _note_again(desk: _Desk, knew: Knew) -> None:
         _again[desk.me] = (desk.now, found.unclear_id or numbers[-1])
 
 
+_BEFORE_IT: Final = re.compile(r"(?<![\d.])(\d{1,9}) „")  # as moss wrote until W12: such a message can still be quoted
+_BEHIND_IT: Final = re.compile(r"\((\d{1,9})\)")
+
+
+def _numbers_in(quote_of: str, kind: Bare) -> set[int]:
+    """The numbers of moss in a text of its own that a parent has quoted. Whatever stands in quotation marks there is of
+    somebody else, and it has them as soon as it has such a number itself (`chat_plans.sounds_like_moss`). An "ok" below
+    a longer message says that it was read, and not that all in it is done."""
+    before = {int(n) for n in _BEFORE_IT.findall(quote_of)}
+    if kind == "ok" and "\n\n" in quote_of:
+        return before
+    return before | {int(n) for n in _BEHIND_IT.findall(chat_plans._IN_QUOTES.sub("", quote_of))}
+
+
 def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None:
     """The thing in the text that was quoted, and nothing else."""
     if short.kind not in ("done", "ok", "later"):
@@ -2092,7 +2107,7 @@ def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None
     elif number is not None:
         return None
     else:
-        steps = {int(n) for n in re.findall(r"(?<![\d.])(\d{1,9}) „", quote_of)}
+        steps = _numbers_in(quote_of, short.kind)
         found = [one for one in desk.open_things if one.kind == "step" and one.number in steps]
         if not steps and form == "done":
             found = [one for one in desk.open_things if one.kind == "rhythm" and quote(one.text) in quote_of]
@@ -2178,7 +2193,7 @@ def answer(
                 is_told |= keep.report(conn, member_id, step.number, what, now)
 
     answered = confirm.choose(conn, member_id, places, now, report)
-    lines = chat_choice.chosen_text(conn, member_id, answered, now).split("\n")
+    lines = chat_choice.chosen_lines(conn, member_id, answered, now)
     stocks = {one.option.entry_id for one in answered.chosen if one.outcome == "done" and one.option.state in (1, 2)}
     for alarm in [one for one in desk.open_things if one.kind == "alarm"] if stocks else []:
         for stock in desk.open_things:
@@ -2194,7 +2209,7 @@ def answer(
                 lines.insert(1, desk._falls_away(alarm))
     if is_told:
         lines.insert(max(len(lines) - 1, 1), desk._reads())
-    return "\n".join(lines)
+    return chat_back.receipts(lines)
 
 
 def _by_words(desk: _Desk, text: str, options: Sequence[Option], size: int) -> tuple[int, ...] | None:
@@ -2254,7 +2269,7 @@ def _beside_the_question(desk: _Desk, text: str) -> str | None:
         if any((one.kind, one.number) in asked for one in found.things):
             return None
     said = _say(desk, result)
-    return None if said is None else f"{said}\n{STILL_ASKED_TEXT}"
+    return None if said is None else below(said, STILL_ASKED_TEXT)
 
 
 def _one_tick(desk: _Desk, text: str) -> tuple[_Result, _Found] | None:
@@ -2314,7 +2329,7 @@ def _in_talk(desk: _Desk, text: str) -> str | None:
     if plan is None or said is None:
         return said
     title = quote(memory.label(plan.content))
-    return f"{said}\nWar das eine Antwort zu {title}, schreib: antwort {plan.id}: {text.strip()}"
+    return below(said, f"War das eine Antwort zu {title}, schreib: antwort {plan.id}: {text.strip()}")
 
 
 def before_receipt(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> str | None:
@@ -2451,12 +2466,13 @@ def of_a_report(conn: sqlite3.Connection, member_id: int, text: str, now: int, *
         gone = memory.Gone("thought", one.number, one.state, one.month)
         if confirm.gather(conn, member_id, memory.Gathered("forget", gone), now):
             chat_plans.end_talk(member_id)
-            return f"Ist damit dein Gedanke {one.number} {quote(one.text)} erledigt? {GONE_TEXT}"
+            return f"Ist damit dein Gedanke {numbered(quote(one.text), one.number)} erledigt? {GONE_TEXT}"
     if len(found) == 1:
         [one] = found.values()
-        return f"Dazu passt dein Gedanke {one.number} {quote(one.text)}. Ist er erledigt, schreib: Vergiss {one.number}"
+        name = numbered(quote(one.text), one.number)
+        return f"Dazu passt dein Gedanke {name}. Ist er erledigt, schreib: Vergiss {one.number}"
     if found:
-        numbers = " und ".join(f"{number} {quote(one.text)}" for number, one in found.items())
+        numbers = " und ".join(numbered(quote(one.text), number) for number, one in found.items())
         return f"Dazu passen deine Gedanken {numbers}. Ist einer davon erledigt, schreib Vergiss und seine Nummer."
     hits = [one.hit for piece in pieces for one in desk.for_this(piece.form, desk.look(piece, desk.open_things))]
     # it would be untrue: something stands there that may be meant, and Claude may not have seen it

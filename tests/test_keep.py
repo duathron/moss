@@ -3,6 +3,7 @@ the briefings (`test_more.py`). Family Muster, all invented. `NOW` is Friday, 15
 """
 
 import ast
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import fields, replace
@@ -415,7 +416,7 @@ def test_06b_a_confirmed_rule_stays_and_the_question_says_so(t: Talk) -> None:
     t.say(f"ja {rule}")
     [offer] = keep.rule_offers(t.conn, NOW)
     assert offer.is_accepted and not offer.is_open and offer.entry == rule
-    assert f"Das bleibt: {rule} „{RULE}“." in t.say(f"Vergiss {plans[0]}")
+    assert f"Das bleibt: „{RULE}“ ({rule})." in t.say(f"Vergiss {plans[0]}")
     t.say("ja")
     assert rule in memory.rules(t.conn, M1)
     t.say(f"Vergiss {rule}")
@@ -436,7 +437,7 @@ def test_06b_an_open_offer_is_shown_to_the_parent_who_has_got_it(t: Talk) -> Non
     rule = keep.offer_rule(t.conn, ids, RULE, NOW)
     memory.set_marker(t.conn, f"shown-{M1}-{rule}", TODAY.isoformat())  # it stood in the week of this one only
     assert t.say(f"zeig {rule}") == (
-        f"Vorschlag {rule}, für euch beide: „{RULE}“. Soll das eure Regel sein? ja {rule} oder nein {rule}"
+        f"Vorschlag für euch beide: „{RULE}“ ({rule}). Soll das eure Regel sein? ja {rule} oder nein {rule}"
     )
     assert t.say(f"zeig {rule}", member=M2) == f"Unter {rule} finde ich nichts."
     t.say(f"ja {rule}")
@@ -472,7 +473,7 @@ def test_06c_what_stays_with_the_name_is_named_and_nothing_private_of_the_other(
     for member, numbers in ((M1, {secret, shared, trip, kita}), (M2, {shared, trip, kita})):
         said = t.say("Vergiss Mika", member=member)
         stays = said.partition("Das bleibt: ")[2]
-        assert all(f"{n} " in stays for n in numbers), said
+        assert all(f"({n})" in stays for n in numbers), said
         assert ("Geheimnis" in said) is (member == M1)
         assert "Mika springt selten jemand bei" in stays
         t.say("nein", member=member)
@@ -548,7 +549,8 @@ def test_18_a_private_thought_of_the_other_is_like_no_number_at_all(t: Talk, mes
 
 def test_18_what_moss_knows_names_everything_new_with_its_number(t: Talk) -> None:
     [thought] = think(t.conn, "Turnbeutel")
-    trip, kita = away(t.conn).numbers[0], closed(t.conn)
+    away(t.conn)
+    kita = closed(t.conn)
     t.say("Merke dir: Wir fahren Rad")
     t.say("ja")
     [rule] = [e.id for e in memory.entries(t.conn, M1, "fact", "active")]
@@ -563,18 +565,16 @@ def test_18_what_moss_knows_names_everything_new_with_its_number(t: Talk) -> Non
         assert line in said.splitlines()
     assert "Umstände" not in said
     assert t.say("Was weißt du über Regeln?") == (
-        f"{rule} Eure Regel: „Wir fahren Rad“.\nÄndern: Vergiss {rule}, dann Regel: … mit dem neuen Satz."
+        f"Eure Regel: „Wir fahren Rad“ ({rule}).\nÄndern: Vergiss {rule}, dann Regel: … mit dem neuen Satz."
     )
-    assert t.say("Was weißt du über Gedanken?") == f"{thought} „Turnbeutel“ (Gedanke), nur für dich."
+    assert t.say("Was weißt du über Gedanken?") == f"„Turnbeutel“, Gedanke, nur für dich ({thought})."
     assert t.say("Welche Regeln haben wir?") == t.say("Was weißt du über Regeln?")
     many = think(t.conn, *(f"Sache {n}" for n in range(16)))
     lines = t.say("Was weißt du über Gedanken?").splitlines()  # the newest first
-    assert [line.split()[0] for line in lines] == [*map(str, many[:0:-1]), "und"] and lines[-1] == "und 2 weitere"
-    assert t.say("Was weißt du über Unterwegs?", member=M2).startswith(
-        f"{trip} die Abwesenheit von dem anderen Elternteil"
-    )
+    assert re.findall(r"\((\d+)\)", "\n".join(lines)) == [*map(str, many[:0:-1])] and lines[-1] == "• und 2 weitere"
+    assert t.say("Was weißt du über Unterwegs?", member=M2).startswith("Die Abwesenheit von dem anderen Elternteil")
     assert "Da ist: 07.05. bis 10.05. „Oma Erna“." in t.say(f"Was weißt du über {kita}?")
-    assert f"{kita} " in t.say("Was weißt du über Oma Erna?")
+    assert f"({kita})" in t.say("Was weißt du über Oma Erna?")
 
 
 def test_one_day_is_no_span_and_equal_days_in_a_row_are_one(t: Talk) -> None:
@@ -605,10 +605,10 @@ def test_a_plan_called_like_one_of_the_new_groups_is_still_found(t: Talk) -> Non
     names = ("Reise", "Betreuung", "Unterwegs", "Regeln", "Gedanken", "Schließzeit", "Abwesenheit")
     plans = {name: active(t.conn, plan(name)) for name in names}
     for name, number in plans.items():
-        assert t.say(f"Was weißt du über {name}?").startswith(f"{number} „{name}“"), name
+        assert t.say(f"Was weißt du über {name}?").endswith(f" ({number})."), name
     trip = away(t.conn).numbers[0]
-    both = t.say("Was weißt du über Reise?").splitlines()
-    assert [line.split()[0] for line in both] == [str(trip), str(plans["Reise"])]
+    both = t.say("Was weißt du über Reise?")
+    assert re.findall(r"\((\d+)\)", both) == [str(trip), str(plans["Reise"])]
 
 
 def test_a_day_that_was_left_alone_ends_the_sentence_with_one_full_stop(t: Talk) -> None:

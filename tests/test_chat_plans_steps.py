@@ -118,14 +118,14 @@ def test_t6_two_steps_of_a_proposal_make_one_new_version(w: World) -> None:
     before = open_proposals(w)
     reply = say(w, f"ich {a} {b}")
     new = latest(w)
+    how = f"Einplanen: ja {new}. Weglassen: nein {new}"
     assert open_proposals(w) == [*before[:-1], new]
     c, d = ids(w, new)
-    shown = chat_plans.plan_text(w.conn, M1, new, NOW)
+    shown = chat_plans.plan_text(w.conn, M1, new, NOW, f"{chat_plans.ANSWER_FREELY} {chat_plans.BOTH_READ_ANSWERS}")
     assert shown is not None and shown.count("für dich") == 2
     assert reply == (
         "Gut, du machst „Ort buchen“ (Mo 01.02.), „Kuchen backen“ (Mo 01.02.).\n"
-        f"Das ist jetzt Vorschlag {new}, vorher {old}.\n{shown}\n{chat_plans.ANSWER_FREELY} "
-        f"{chat_plans.BOTH_READ_ANSWERS}\nZurücknehmen: offen {c} {d}"
+        f"Das ist jetzt Vorschlag {new}, vorher {old}.\n\n{shown.removesuffix(how)}Zurücknehmen: offen {c} {d}\n\n{how}"
     )
     found = memory.entry(w.conn, M1, new)
     assert found is not None and isinstance(found.content, Plan)
@@ -147,9 +147,9 @@ def test_t6_an_active_plan_and_a_proposal_in_one_command(w: World) -> None:
     [d] = ids(w, new)
     assert reply.startswith(
         f"Für euch beide: „Ort buchen“ (Mo 01.02.), „Kostüm nähen“ (Mo 01.02.).\n"
-        f"Das ist jetzt Vorschlag {new}, vorher {two}.\n"
+        f"Das ist jetzt Vorschlag {new}, vorher {two}.\n\n"
     )
-    assert reply.endswith(f"\nZurücknehmen: offen {a} {d}")
+    assert f"\n\nZurücknehmen: offen {a} {d}\n\nEinplanen: ja " in reply
     assert [s.owner for s in (*steps(w, one), *steps(w, new))] == ["both", "open", "both"]
 
 
@@ -321,8 +321,7 @@ def test_t8_a_step_of_a_proposal_goes_at_once(w: World) -> None:
     a, _ = ids(w, old)
     reply = say(w, f"streiche {a}")
     assert reply.startswith(
-        f"Gestrichen: „Ort buchen“.\nDas ist jetzt Vorschlag {latest(w)}, vorher {old}.\n"
-        f"Vorschlag {latest(w)}, für euch beide:"
+        f"Gestrichen: „Ort buchen“.\nDas ist jetzt Vorschlag {latest(w)}, vorher {old}.\n\nVorschlag für euch beide:"
     )
     assert [s.text for s in steps(w, latest(w))] == ["Kuchen backen"]
     assert questions(w) == 0
@@ -1035,8 +1034,8 @@ def test_zeig_lists_what_runs_and_what_is_open(w: World) -> None:
     one = active(w.conn, party())
     two = add(w.conn, plan("Winterschuhe", target_on=date(2027, 1, 29)))
     assert say(w, "zeig") == (
-        f"Geplant: {one} „Geburtstag Mika“, So 14.03.\nNoch offen: {two} „Winterschuhe“, Fr 29.01.\n"
-        f"Mehr dazu: zeig {one}."
+        f"Geplant\n• „Geburtstag Mika“, So 14.03. ({one})\n\nNoch offen\n• „Winterschuhe“, Fr 29.01. ({two})\n\n"
+        f"Mehr dazu: zeig {one}"
     )
 
 
@@ -1048,7 +1047,7 @@ def test_zeig_sorts_by_day_and_leaves_out_what_is_closed_or_not_for_this_parent(
     set_status(w.conn, add(w.conn, plan("Fertig")), "done")
     add(w.conn, plan("Vorbei", target_on=TODAY - timedelta(days=1)))
     assert say(w, "zeig") == (
-        "Geplant:\n4 „Fasching“, Fr 26.02., nur für dich\n1 „Geburtstag Mika“, So 14.03.\nMehr dazu: zeig 4."
+        "Geplant\n• „Fasching“, Fr 26.02., nur für dich (4)\n• „Geburtstag Mika“, So 14.03. (1)\n\nMehr dazu: zeig 4"
     )
 
 
@@ -1071,13 +1070,19 @@ def test_zeig_a_running_plan_shows_every_step(w: World) -> None:
     w.conn.execute("UPDATE step SET status = 'done' WHERE id = ?", (c,))
     w.conn.execute("UPDATE step SET status = 'dropped' WHERE id = ?", (d,))
     assert say(w, f"zeig {number}").split("\n") == [
-        f"Plan {number}, für euch beide: „Geburtstag Mika“, So 14.03.",
-        f"{a} Ort buchen, etwa bis Mo 01.02., für Jonas",
-        f"{b} Kuchen backen, bis Fr 12.03., für dich",
-        f"{c} „Saft kaufen“, erledigt",
-        f"{d} „Spiele“, gestrichen",
+        f"Plan für euch beide: „Geburtstag Mika“, So 14.03. ({number})",
+        "",
+        "Schritte",
+        f"• Ort buchen, etwa bis Mo 01.02., für Jonas ({a})",
+        f"• Kuchen backen, bis Fr 12.03., für dich ({b})",
+        "",
+        "Erledigt",
+        f"• „Saft kaufen“ ({c})",
+        f"• „Spiele“, gestrichen ({d})",
+        "",
         "Notiz: „Früher anfangen“",
-        "Ändern geht mit erledigt, verschiebe, streiche oder ich und der Nummer.",
+        "",
+        "Ändern geht mit erledigt, verschiebe, streiche oder ich und der Nummer",
     ]
     assert memory.marker(w.conn, f"shown-{M1}-{number}") is None
 
@@ -1117,10 +1122,10 @@ def invitations(w: World) -> tuple[int, int]:
 @pytest.mark.parametrize(
     ("text", "reply", "left"),
     [
-        ("streiche die Einladungen", "{} „Einladungen verteilen“ streichen?", ("open", CAKE.isoformat())),
+        ("streiche die Einladungen", "„Einladungen verteilen“ ({}) streichen?", ("open", CAKE.isoformat())),
         (
             "verschiebe die Einladungen auf 12.2.",
-            "{} „Einladungen verteilen“ liegt jetzt auf Fr 12.02." + BACK,
+            "„Einladungen verteilen“ ({}) liegt jetzt auf Fr 12.02." + BACK,
             ("open", "2027-02-12"),
         ),
     ],
@@ -1137,12 +1142,12 @@ def test_g9_a_command_without_a_number_finds_the_step_without_claude(
 @pytest.mark.parametrize(
     ("text", "reply"),
     [
-        ("Die Einladungen sind raus", "Danke, {} „Einladungen verteilen“ ist erledigt." + BACK),
-        ("Einladungen auf 12.2.", "Soll ich {} „Einladungen verteilen“ auf Fr 12.02. verschieben?"),
-        ("Einladung später", "Gut, {} „Einladungen verteilen“ bleibt offen bis Fr 12.03."),
+        ("Die Einladungen sind raus", "Danke, „Einladungen verteilen“ ({}) ist erledigt." + BACK),
+        ("Einladungen auf 12.2.", "Soll ich „Einladungen verteilen“ ({}) auf Fr 12.02. verschieben?"),
+        ("Einladung später", "Gut, „Einladungen verteilen“ ({}) bleibt offen bis Fr 12.03."),
         (
             "Die Einladungen macht Jonas",
-            "Gut, {} „Einladungen verteilen“ übernimmt Jonas. Jonas liest es im nächsten Briefing." + BACK,
+            "Gut, „Einladungen verteilen“ ({}) übernimmt Jonas. Jonas liest es im nächsten Briefing." + BACK,
         ),
     ],
 )
@@ -1154,7 +1159,7 @@ def test_g9_what_the_code_understands_is_not_sent_to_claude(w: World, text: str,
 
 def test_g9_the_named_command_acts_at_once_and_only_once(w: World) -> None:
     number, a = invitations(w)
-    assert say(w, "Die Einladungen sind raus").startswith(f"Danke, {a} „Einladungen verteilen“ ist erledigt.")
+    assert say(w, "Die Einladungen sind raus").startswith(f"Danke, „Einladungen verteilen“ ({a}) ist erledigt.")
     assert say(w, f"erledigt {a}", delay=1) == "„Einladungen verteilen“ ist schon erledigt."
 
 
@@ -1183,7 +1188,7 @@ def test_g9_words_find_a_step_of_a_proposal_too(w: World) -> None:
     a, _ = ids(w, number)
     before = dump(w.conn)
     not_yet = f"{a} gehört zu einem Vorschlag, der noch nicht eingeplant ist. Einplanen: ja {number}"
-    named = f"Meinst du {a} „Krapfen bestellen“ („Geburtstag Mika“)? Dann schreib: "
+    named = f"Meinst du „Krapfen bestellen“ aus „Geburtstag Mika“ ({a})? Dann schreib: "
     assert say(w, "verschiebe die Krapfen auf 12.2.") == f"{named}verschiebe {a} auf 12.02."
     for text in ("erledigt: Krapfen", "Krapfen sind bestellt"):
         assert say(w, text) == not_yet
@@ -1225,11 +1230,11 @@ def test_g9_a_parent_with_the_name_of_a_command(w: World, name: str) -> None:
             assert reply.endswith(f"schreib ich, beide oder offen und dahinter {number}.")
         elif member == M1:
             assert (
-                reply.startswith(f"Gut, {number} „Kuchen backen“ übernimmt {name}. ")
+                reply.startswith(f"Gut, „Kuchen backen“ ({number}) übernimmt {name}. ")
                 and f"{name} {number}" not in reply
             )
         else:
-            assert reply == f"Meinst du {number} „Kuchen backen“ („Geburtstag Mika“)? Dann schreib: {who} {number}."
+            assert reply == f"Meinst du „Kuchen backen“ aus „Geburtstag Mika“ ({number})? Dann schreib: {who} {number}."
     assert say(w, f"{number} macht {name}") == UNKNOWN_TEXT
 
 
@@ -1440,7 +1445,7 @@ NO_MESSAGE = [
     "answer_text: text",
     "_asks: ich ",
     *["split_answer: text"] * 2,  # a line that goes on with the one above
-    *["_question_after: occasion"] * 3,
+    *["_question_after: occasion"] * 4,
     "asks_by_itself: occasion",
     "_note: text",
     "_note: note",

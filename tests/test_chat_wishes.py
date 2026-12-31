@@ -298,7 +298,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
             h.put(one)
         return h
 
-    where = "„Feier von Mika“?"
+    where = "Gehört das zu „Feier von Mika“ ("
     other = Plan("Zoo", "occasion", "Zoo", day(2, 21), None, True, "person",
                  (step("Karten kaufen", day(2, 18)),), questions=("Wer kommt mit?",))  # fmt: skip
     for text, more, is_asked in (
@@ -355,7 +355,7 @@ def test_news_for_a_plan_and_a_day_far_ahead(home: Any) -> None:  # noqa: F811
     # what may be a surprise is not among them
     assert where in hears(feasts("Party zum 40."), news)
     (h := party(hidden=True)).put(other)  # no feast that both read: then the others
-    assert "„Zoo“?" in hears(h, news)
+    assert "Gehört das zu „Zoo“ (" in hears(h, news)
     round_one = Plan("Party zum 40.", "occasion", "Party", day(2, 20), None, True, "person",
                      (step("Ort klären", day(2, 10)),), questions=("Wie viele kommen?",))  # fmt: skip
     (h := home()).put(round_one)  # after the yes both would read what may be a surprise

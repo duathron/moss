@@ -12,6 +12,7 @@ from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import quote
 from moss.memory import Plan
+from moss.structure import numbered
 
 MOST_PLANS: Final = 3  # with their command
 _SWITCH: Final = re.compile(
@@ -50,7 +51,7 @@ def claim(
     first = memory.entry(conn, member_id, _original(conn, entry.id))
     if first is not None and first.id != entry.id and first.id in memory.marks(conn, member_id, "quiet"):
         memory.clear_marker(conn, f"quiet-{member_id}-{first.id}")
-        title = f"{entry.id} {title} und {first.id} {quote(memory.label(first.content))}"
+        title = f"{numbered(title, entry.id)} und {numbered(quote(memory.label(first.content)), first.id)}"
     memory.clear_marker(conn, f"quiet-{member_id}-{entry.id}")
     return f"Gut, die Fragen zu {title} nenne ich dir wieder am Sonntag."
 

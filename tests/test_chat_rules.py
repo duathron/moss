@@ -69,7 +69,8 @@ def thrice(live: Live, *does: dict[str, str]) -> list[int]:
 def offered(live: Live, member: int = M1) -> list[str]:
     """Every line of a weekly briefing that offers a rule, and nothing else may name the step."""
     texts = [text for who, _, text in live.sent if who == member]
-    return [line for text in texts for line in text.splitlines() if line.startswith((ASKS, AGAIN))]
+    lines = [line.removeprefix("• ") for text in texts for line in text.splitlines()]
+    return [line for line in lines if line.startswith((ASKS, AGAIN))]
 
 
 def number_in(line: str) -> int:
@@ -411,7 +412,7 @@ def test_4_14_the_offer_stands_in_its_line_and_nowhere_else(live: Live, caplog: 
     for member in (M1, M2):
         texts = [text for who, _, text in live.sent if who == member]
         assert sum(text.count("Buch besorgen") for text in texts) == 1
-        assert any(f"{other} „Oma kommt mittwochs" in text for text in texts)  # as before
+        assert any("„Oma kommt mittwochs, " in text and f"({other})" in text for text in texts)  # as before
     assert "Buch" not in caplog.text and "Geburtstag" not in caplog.text
 
 

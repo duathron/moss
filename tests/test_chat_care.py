@@ -371,14 +371,14 @@ def live(w: World) -> Live:
 
 
 def notices(live: Live) -> list[tuple[int, str]]:
-    return [(who, when) for who, when, text in live.sent if text.startswith(WEEK) and "\nBetreuung: " in text]
+    return [(who, when) for who, when, text in live.sent if text.startswith(WEEK) and "\n• Betreuung: " in text]
 
 
 def test_6_once_on_the_right_sunday_for_both(live: Live) -> None:
     kept(live.w, KITA)
     live.go(*(f"2027-{day} 18:00" for day in ("06-20", "06-27", "07-04", "07-11", "07-18")))  # 50, 43, 36, 29, 22
     assert notices(live) == [(M1, "07-04 18:00"), (M2, "07-04 18:00")]
-    assert NOTICE in live.sent[4][2].split("\n")
+    assert f"• {NOTICE}" in live.sent[4][2].split("\n")
 
 
 def test_6_a_gap_from_a_friday_and_a_second_one_in_the_week(w: World) -> None:

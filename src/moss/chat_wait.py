@@ -15,6 +15,7 @@ from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import GAP, NOTHING_CHANGED, Command, Day, DayAsk, _No, _Target
 from moss.cli_text import ENTRY_FAILED_TEXT, quote
+from moss.structure import numbered
 
 MAX_REASON: Final = 60
 HOW_TEXT: Final = "Das habe ich nicht verstanden. Schreib jeden Schritt einzeln, so: {n} wartet auf …, bis …"
@@ -56,7 +57,7 @@ def _command(number: int, reason: str | None, day: str) -> str:
 
 
 def _no_more(conn: sqlite3.Connection, member_id: int, target: _Target, now: int) -> str:
-    name = f"{target.number} {quote(target.step.text)}"
+    name = numbered(quote(target.step.text), target.number)
     if target.number not in keep.waits(conn, member_id):
         return f"{name} wartet auf niemanden. {NOTHING_CHANGED}"
     if not keep.end_wait(conn, member_id, target.number, now):
@@ -134,7 +135,7 @@ def _rests(conn: sqlite3.Connection, member_id: int, target: _Target, until: dat
     whom = ""
     if owner == "member" and other is not None and other != member_id:
         whom = f" bei {chat_load.called(conn, member_id, other, 'dem')}"
-    said = [f"{target.number} {quote(step.text)} ruht bis {rests} Dann frage ich einmal{whom} nach."]
+    said = [f"{numbered(quote(step.text), target.number)} ruht bis {rests} Dann frage ich einmal{whom} nach."]
     due = chat_plans.day_words(step.due_on, today)
     if step.due_fixed:
         is_over = step.due_on < today
@@ -169,7 +170,7 @@ def _question(conn: sqlite3.Connection, member_id: int, item: Item, today: date)
     if item.wait is None:
         raise RuntimeError("only a step that waits is asked about")
     due = item.on or today
-    name = chat_load._named(conn, member_id, item) if item.checkup else f"{item.number} {quote(item.text)}"
+    name = chat_load._named(conn, member_id, item) if item.checkup else numbered(quote(item.text), item.number)
     until, day = (chat_plans.day_words(one, today) for one in (item.wait.until, due))
     whom = "" if item.wait.reason is None else f", wartet auf {quote(item.wait.reason)}"
     said = [f"{name} sollte bis {until} ruhen{whom}."]

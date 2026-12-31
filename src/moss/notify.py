@@ -55,6 +55,7 @@ from moss.channel import NotSent, Outbound, Sender
 from moss.cli_text import CLAUDE_NOTICE
 from moss.lookahead import Lookahead, Thinking
 from moss.scheduler import AWAITING_SECONDS, BEFORE_WEEK, EVENING, LAST_CALL, TZ
+from moss.structure import below
 from moss.thinking import Connection, Leftover
 
 log = logging.getLogger(__name__)
@@ -752,7 +753,7 @@ class Round:
                 continue
             if kind == "followup":
                 text = briefing.followup_text(self._conn, member, items, today)
-                text += "" if notes is None else f"\n{notes[1]}"
+                text = below(text, None if notes is None else notes[1])
             else:
                 text = briefing.rhythm_text(items, at)
             self.deliver(member, kind, items[0].number, text, at, note)

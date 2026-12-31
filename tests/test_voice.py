@@ -94,7 +94,7 @@ def test_foreign_words_keep_their_marks_after_a_parent_has_moved_a_day(home: Hom
     for text in (said[0], *said[2:]):
         assert "Passwort schicken" in text and ("„Passwort schicken“" in text) is has_marks, text
     for text in said[2:]:
-        assert ("(„Konto gesperrt“)" in text, "(Konto gesperrt)" in text) == (has_marks, not has_marks), text
+        assert (", „Konto gesperrt“" in text, ", Konto gesperrt" in text) == (has_marks, not has_marks), text
 
 
 def test_a_plan_thought_through_anew_stays_foreign(home: Home) -> None:  # noqa: F811
@@ -106,10 +106,10 @@ def test_a_plan_thought_through_anew_stays_foreign(home: Home) -> None:  # noqa:
 
 @pytest.mark.parametrize("origin", [*ORIGINS, "person"])
 def test_the_title_of_a_foreign_proposal_has_its_marks_on_sunday(home: Home, origin: str) -> None:  # noqa: F811
-    number = add(home.conn, foreign(origin), by=None if origin == "outlook" else M1)
+    add(home.conn, foreign(origin), by=None if origin == "outlook" else M1)
     home.go("02-07 18:00")
     [week] = [text for who, _, text in home.sent if who == M1 and text.startswith("Eure Woche")]
-    assert (f"\n{number} „Konto gesperrt“, " in week, f"\n{number} Konto gesperrt, " in week) == (
+    assert ("\n• Vorschlag: „Konto gesperrt“, " in week, "\n• Vorschlag: Konto gesperrt, " in week) == (
         origin != "person",
         origin == "person",
     )
@@ -157,5 +157,5 @@ def test_after_a_gap_the_morning_says_again_how_to_tick_off(fresh: Callable[[], 
         number = active(new.conn, fixed)
         [one] = memory.entry(new.conn, M1, number).content.steps
         said = [new.morning(day) for day in days][-1]
-        assert f"Überfällig: {one.id} Zettel abgeben" in said
+        assert f"Überfällig\n• Zettel abgeben, Fasching, seit Mi 03.02. ({one.id})" in said
         assert (f"erledigt {one.id}" in said) is is_shown, days

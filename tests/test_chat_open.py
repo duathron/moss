@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, NOW
+from confirm_world import M1, M2, NOW, lines_of
 from memory_world import active, add, parents, plan, seen, step
 from test_agenda import at, d
 from test_chat_family import Talk
@@ -57,7 +57,7 @@ def test_7_the_next_three_with_their_numbers(t: Talk) -> None:
         party(t, "Zoo", "03-21"),
     )
     line = f"Ich habe noch 7 Fragen zu 4 Plänen: zeig {first}, zeig {second}, zeig {third}. Alle Pläne zeigt: zeig"
-    assert f"\n{line}\n" in week(t)
+    assert f"\n• {line}\n" in week(t)
     assert f"zeig {late}," not in week(t, day="02-14") and line in week(t, day="02-21")  # every week
 
 
@@ -76,7 +76,7 @@ def test_8_a_private_plan_shows_only_to_its_owner(t: Talk) -> None:
     assert "Zu Geburtstag Mika habe" in week(t)
     assert HEADING not in week(t, M2, "02-14")
     shared = party(t, "Zoo", "03-21")
-    assert f"\nZu Zoo habe ich noch 2 Fragen: zeig {shared}\n" in week(t, M2, "02-21")
+    assert f"\n• Zu Zoo habe ich noch 2 Fragen: zeig {shared}\n" in week(t, M2, "02-21")
 
 
 def test_7_finished_plans_are_read_only_for_a_question_about_a_day(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,12 +106,13 @@ def test_9_the_number_falls_with_every_answer_until_the_line_is_gone(t: Talk) ->
 
 def test_11_a_running_plan_shows_what_it_still_asks_with_the_letters_of_an_answer(t: Talk) -> None:
     number = party(t)
-    assert (f"\nNoch offen:\na) „Wo?“\nb) „Wie viele kommen?“\nAntworten: antwort {number}: a) …\n") in t.say(
-        f"zeig {number}"
-    )
+    shown = t.say(f"zeig {number}")
+    assert "\n\nNoch offen\na) „Wo?“\nb) „Wie viele kommen?“\n\n" in shown
+    assert shown.endswith(f" Antworten: antwort {number}: a) …")
     memory.settle_questions(t.conn, M1, [number], ["Wo?"])
     shown = t.say(f"zeig {number}")
-    assert f"\nNoch offen:\nb) „Wie viele kommen?“\nAntworten: antwort {number}: b) …\n" in shown and "a) " not in shown
+    assert "\n\nNoch offen\nb) „Wie viele kommen?“\n\n" in shown and "a) " not in shown
+    assert shown.endswith(f" Antworten: antwort {number}: b) …")
 
 
 def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,7 +123,7 @@ def test_11_an_answer_with_the_letter_from_zeig_settles_that_question(t: Talk, m
     assert "\nb) „Wie viele kommen?“\n" in say(f"zeig {number}")
     assert say(f"antwort {number}: b) 8 Kinder").startswith("Notiert für")
     say("fertig")
-    assert "8 Kinder" in claude.text and "\nNoch offen:\na) „Wo?“\nAntworten: " in say(f"zeig {number}")
+    assert "8 Kinder" in claude.text and "\n\nNoch offen\na) „Wo?“\n\n" in say(f"zeig {number}")
     assert "habe ich noch 1 Frage" in week(t)
 
 
@@ -151,7 +152,7 @@ def test_10_off_is_for_this_parent_and_this_plan_until_it_is_on_again(t: Talk) -
     )
     assert f"zeig {number}" not in week(t) and f"zeig {number}" in week(t, M2, "02-14")
     assert f"zeig {other}" in week(t, day="02-21")
-    assert "Noch offen:" in t.say(f"zeig {number}")
+    assert "\nNoch offen\n" in t.say(f"zeig {number}")
     assert t.say(f"Bitte keine Fragen zu {number}") == t.say(f"Keine Fragen zu {number}, bitte!")
     assert t.say(f"fragen zu {number}?") == f"Gut, die Fragen zu {title} nenne ich dir wieder am Sonntag."
     assert f"zeig {number}" in week(t, day="02-28")
@@ -166,7 +167,7 @@ def test_10_off_stays_when_the_plan_gets_a_new_number(t: Talk) -> None:
     assert HEADING not in week(t) and f"zeig {longer}" in week(t, M2, "02-14")
     t.say(f"Keine Fragen zu {longer}")
     assert t.say(f"Fragen zu {longer}") == (
-        f"Gut, die Fragen zu {longer} „Geburtstag Mika, Teil 2“ und {number} „Geburtstag Mika“ "
+        f"Gut, die Fragen zu „Geburtstag Mika, Teil 2“ ({longer}) und „Geburtstag Mika“ ({number}) "
         "nenne ich dir wieder am Sonntag."
     )
     assert "Teil 2“ nenne ich" in t.say(f"Fragen zu {longer}")  # the other one was on already
@@ -185,7 +186,7 @@ def test_10_a_private_number_is_like_none(t: Talk) -> None:
 
 
 def block(heading: str | None, count: int, first: int, closing: str | None = None) -> Any:
-    return lambda *args: Part(heading, tuple(Line(f"{n} „Punkt“", n) for n in range(first, first + count)), closing)
+    return lambda *args: Part(heading, tuple(Line(f"„Punkt“ ({n})", n) for n in range(first, first + count)), closing)
 
 
 def test_12_a_full_week_has_at_most_ten_new_lines(t: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,11 +197,13 @@ def test_12_a_full_week_has_at_most_ten_new_lines(t: Talk, monkeypatch: pytest.M
     monkeypatch.setattr(chat_rules, "weekly", block(None, 1, 700))
     keep.offer_points(t.conn, [(f"Was macht ihr in Woche {n}?", d("2027-03-01")) for n in range(5)], NOW)
     extra = more.weekly(t.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert sum(text.count("\n") + 1 for text in extra.blocks) == 10
+    assert len(lines_of(extra.blocks)) == 10
     text = week(t)
     assert text.count("„Was macht ihr") == 5 and far_view.HEADING in text
-    assert "500 „Punkt“" in text and "600 „Punkt“" in text and "700 „Punkt“" not in text  # the rule waits for a week
-    assert "700 „Punkt“" in week(t, day="02-14")
+    assert (
+        "„Punkt“ (500)" in text and "„Punkt“ (600)" in text and "„Punkt“ (700)" not in text
+    )  # the rule waits for a week
+    assert "„Punkt“ (700)" in week(t, day="02-14")
 
 
 def test_12_without_a_new_block_the_week_is_as_before(t: Talk) -> None:

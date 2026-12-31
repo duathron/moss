@@ -130,8 +130,8 @@ class _Blocks:
         self.parts: list[Part] = []
         self.has_failed = False
 
-    def read(self, part: Callable[[], Part | None]) -> bool:
-        """Did it have something to say?"""
+    def read(self, part: Callable[[], Part | None], *, asks: bool = False) -> bool:
+        """Did it have something to say? `asks`: it wants an answer or something to be done."""
         try:
             found = part()
         except Exception as exc:
@@ -140,20 +140,20 @@ class _Blocks:
             return False
         if found is None or not (found.lines or found.closing):
             return False
-        self.parts.append(found)
+        self.parts.append(replace(found, asks=asks))
         return True
 
 
 def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Extra:
     """In the order in which they get their room: first what cannot wait for a week."""
     blocks = _Blocks()
-    blocks.read(lambda: chat_care.weekly(conn, member_id, today, now))
-    blocks.read(lambda: chat_moved.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_care.weekly(conn, member_id, today, now), asks=True)
+    blocks.read(lambda: chat_moved.weekly(conn, member_id, today, now), asks=True)
     blocks.read(lambda: chat_next.weekly(conn, member_id, today, now))
-    blocks.read(lambda: chat_open.weekly(conn, member_id, today, now))
-    blocks.read(lambda: chat_head.weekly(conn, member_id, today, now))
+    blocks.read(lambda: chat_open.weekly(conn, member_id, today, now), asks=True)
+    blocks.read(lambda: chat_head.weekly(conn, member_id, today, now), asks=True)
     if not blocks.read(lambda: far_view.weekly(conn, member_id, today, now)):  # else the rule waits for a week
-        blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now))
+        blocks.read(lambda: chat_rules.weekly(conn, member_id, today, now), asks=True)
     room = MOST_LINES - blocks.has_failed
     fitting = []
     for part in blocks.parts:
@@ -165,10 +165,11 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> E
         fitting.append(
             Part(
                 None if part.heading is None else _short(part.heading),
-                tuple(Line(_short(line.text), line.number) for line in lines),
+                tuple(replace(line, text=_short(line.text)) for line in lines),
                 None if part.closing is None else _short(part.closing),
                 part.sends,
                 part.sent,
+                asks=part.asks,
             )
         )
     return _extra(conn, fitting, blocks.has_failed)
@@ -189,12 +190,12 @@ def daily(
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_goes.daily(conn, member_id, today, now))
     # a step that has waited until today is told in any case, what is left of an old plan has time until tomorrow
-    waits = blocks.read(lambda: chat_wait.daily(conn, member_id, today, now))
-    is_asked = is_asked or waits or blocks.read(lambda: chat_over.daily(conn, member_id, today, now))
-    blocks.read(lambda: chat_moved.daily(conn, member_id, today, now))
+    waits = blocks.read(lambda: chat_wait.daily(conn, member_id, today, now), asks=True)
+    is_asked = is_asked or waits or blocks.read(lambda: chat_over.daily(conn, member_id, today, now), asks=True)
+    blocks.read(lambda: chat_moved.daily(conn, member_id, today, now), asks=True)
     blocks.read(lambda: chat_next.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_away.daily(conn, member_id, today, last, now))
-    blocks.read(lambda: chat_care.daily(conn, member_id, today))
+    blocks.read(lambda: chat_care.daily(conn, member_id, today), asks=True)
     n = len(blocks.parts)
     is_plan = blocks.read(lambda: chat_talk.daily(conn, member_id, today, now, is_asked=is_asked))
     is_other = not (is_asked or is_plan) and (
@@ -237,12 +238,8 @@ def _extra(conn: sqlite3.Connection, parts: Sequence[Part], has_failed: bool) ->
                     raise
                 log.warning("part of a briefing not noted: %s", type(exc).__name__)
 
-    texts = [
-        "\n".join([*filter(None, (part.heading,)), *(line.text for line in part.lines), *filter(None, (part.closing,))])
-        for part in parts
-    ]
     return Extra(
-        (*texts, *((FAILED_TEXT,) if has_failed else ())),
+        (*parts, *((Part(None, (Line(FAILED_TEXT),)),) if has_failed else ())),
         has_failed or any(part.sends for part in parts),
         sent,
         frozenset().union(*(part.steps for part in parts)),

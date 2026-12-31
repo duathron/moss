@@ -176,13 +176,14 @@ def after_week(conn: sqlite3.Connection, member_id: int, today: date, now: int) 
     day, sunday = _week_of(conn, member_id, today), settling.sunday_of(today)
     if day is None or day == today or memory.noted(conn, member_id, "weekly", 0, sunday):
         return None
-    found = keep.later(conn, member_id, sunday), _figures(conn, now, sunday), briefing.USEFUL_TEXT
+    later = briefing.stored_lines(keep.later(conn, member_id, sunday))
+    found = [Line(text) for text in (_figures(conn, now, sunday), briefing.USEFUL_TEXT) if text]
 
     def sent(shown: tuple[int, ...]) -> None:
         memory.claim_notice(conn, member_id, "weekly", 0, sunday, counts=False, now=now)
         keep.clear_later(conn, member_id)
 
-    return Part(None, tuple(Line(text) for text in found if text), sends=True, sent=sent)
+    return Part(None, (*later, *found), sends=True, sent=sent)
 
 
 def _figures(conn: sqlite3.Connection, now: int, sunday: date) -> str:

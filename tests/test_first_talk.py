@@ -500,7 +500,11 @@ def test_all_yes_to_a_plan_that_the_other_parent_has_changed_shows_it_anew(talk:
     talk(f"streiche {first.id}", me=M2, after=1)
     said = talk("Alle ja", after=2)
     [new] = talk.open()
-    assert "inzwischen geändert" in said and f"Vorschlag {new}" in said and talk.running() == []
+    assert (
+        "inzwischen geändert" in said
+        and f"Vorschlag für euch beide: „Geburtstag“, Sa 20.02. ({new})" in said
+        and talk.running() == []
+    )
     talk("Alle ja", after=3)
     assert talk.running() == [new]
 

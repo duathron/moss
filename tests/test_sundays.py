@@ -12,7 +12,7 @@ from datetime import date, time, timedelta
 from pathlib import Path
 
 import pytest
-from confirm_world import M1, M2
+from confirm_world import M1, M2, under
 from memory_world import active, person, plan, rhythm, step, stock
 from test_agenda import MINE, at, d, todo
 from test_notify import DAY, FOLLOWUP, WEEK
@@ -323,7 +323,10 @@ def test_less_means_one_by_name_and_no_deadline_is_missing(home: Home) -> None:
     home.go("02-07 18:00", "02-07 18:15", "02-08 09:00")
     week, other = (next(text for text in texts(home, one) if text.startswith(WEEK)) for one in (M1, M2))
     assert (week.count(" „Idee "), other.count(" „Idee ")) == (1, 3) and "Reisepass abholen" in week
-    assert "und 3 weitere, alle zeigt: zeig" in week and "und 1 weitere, alle zeigt: zeig" in other
+    assert (
+        "\n• 3 weitere Vorschläge, alle zeigt: zeig\n" in week
+        and "\n• 1 weiterer Vorschlag, zu sehen mit: zeig\n" in other
+    )
     assert any("Zahnarzt" in text for text in texts(home)[-2:])
 
 
@@ -339,7 +342,7 @@ def test_a_proposal_for_this_week_is_always_named(home: Home) -> None:
     home.go("02-07 18:00", "02-07 18:15")
     [week] = [text for text in texts(home) if text.startswith(WEEK)]
     assert [week.count(f" „{name}") for name in ("Anmeldung", "Elternabend", "Idee")] == [1, 1, 0]
-    assert "und 3 weitere, alle zeigt: zeig" in week
+    assert "\n• 3 weitere Vorschläge, alle zeigt: zeig\n" in week
 
 
 def test_a_setting_ends_what_back_can_reach(home: Home) -> None:
@@ -483,8 +486,8 @@ def test_the_table_of_the_answers(fresh: Callable[[], Home]) -> None:
         home.go("02-07 18:00")
         for member, word in zip((M1, M2), seen, strict=True):
             [week] = [text for text in texts(home, member) if text.startswith(WEEK)]
-            [line] = [one for one in week.splitlines() if "Einkauf erledigen" in one]
-            assert line.endswith(f", macht noch niemand{word}")
+            [line] = [one for one in week.splitlines() if one.startswith("• Einkauf erledigen")]
+            assert re.search(rf"Einkauf erledigen(?:, Plan Einkauf erledigen)?{word} \(\d+\)$", line), line
         shown, other = (home.say("Einspielen", "02-07 20:00", member=member) for member in (M1, M2))
         is_apart = {first, second} in ({"me"}, {"other"})
         for text in (shown, other):
@@ -527,12 +530,12 @@ def test_the_word_stands_beside_steps_stock_and_rhythms_and_never_beside_these(
     week = lines(home, M1).splitlines()
     for text in (*with_word, "Katzenfutter", "Papiermüll rausstellen"):
         [line] = [one for one in week if text in one]
-        assert line.endswith(", meist Jonas"), line
+        assert re.search(r", meist Jonas(?: \(\d+\))?$", line), line
     for text in without:
-        [line] = [one for one in week if f" {text} (" in one]
+        [line] = [one for one in week if f"• {text}, " in one]
         assert "meist" not in line, line
     assert "Papiermüll rausstellen, meist Jonas" in home.morning("02-09")
-    assert "packen), macht noch niemand, meist Jonas\n" in home.morning("02-10")
+    assert "packen, meist Jonas (" in home.morning("02-10")
     assert "meist" not in "\n".join(text for _, _, text in home.sent if text.startswith(FOLLOWUP))
 
 
@@ -746,11 +749,9 @@ def test_a_full_week_is_one_message_and_leaves_nothing_out_in_silence(home: Home
     [week, *others] = [text for text in texts(home) if not text.startswith(DAY)]
     assert week.startswith(WEEK) and [text[: len(FIRST)] for text in others] == [FIRST]
     assert len(week) <= briefing.WEEK_GOAL * 1.25  # so many deadlines are more than the goal
-    assert all(re.search(rf"\b{number} [A-Z]", week) for number in (*fixed, *late))  # no deadline is missing
-    small = len(re.findall(r"\d Eine Kleinigkeit", week)) + int(
-        re.findall(r"und (\d+) weitere, alle zeigt: Was steht", week)[0]
-    )
-    assert small == 20 and week.count(" „Idee ") == 3 and "und 2 weitere, alle zeigt: zeig" in week
+    assert all(f"({number})" in week for number in (*fixed, *late))  # no deadline is missing
+    small = week.count("• Eine Kleinigkeit") + int(re.findall(r"Dazu (\d+) weitere, alle zeigt: Was steht", week)[0])
+    assert small == 20 and week.count(" „Idee ") == 3 and "2 weitere Vorschläge, alle zeigt: zeig" in week
     assert "9 Gedanken warten, ansehen: zeig Gedanken" in week and not re.search(r"Gedanke \d", week)
 
 
@@ -788,8 +789,8 @@ def test_only_a_day_that_somebody_has_set_can_be_overdue(home: Home) -> None:
         ("Anmeldung abgeben", "Überfällig", "Noch offen"),
         ("Farbe aussuchen", "Noch offen", "Überfällig"),
     ):
-        assert re.search(rf"{word}: \d+ {text} ", morning) and not re.search(rf"{other}: \d+ {text} ", morning)
-        assert re.search(rf"{word}:\n\d+ {text} ", week), week
+        for said in (morning, week):
+            assert text in "".join(under(said, word)) and text not in "".join(under(said, other)), said
 
 
 FITS = ("passt", "Passt so", "zu viel", "eher zu wenig", "Das war zu viel", "ja, passt")
@@ -886,15 +887,17 @@ def test_what_belongs_together_comes_on_sunday_and_the_rest_is_never_lost(
             home.go("02-07 18:00")
         for member in (M1, M2):
             week = next(text for text in texts(home, member) if text.startswith(WEEK))
-            assert "\nZwei Dinge liegen auf einem Tag. Wer geht wohin?" in week and line not in week
+            assert "\n• Zwei Dinge liegen auf einem Tag. Wer geht wohin?" in week and line not in week
         if restarts:
             home.restart()
         monkeypatch.setattr(notify.Round, "_outlook", outlook((), None, ()))  # as after a change in the calendar
         anna, after = (home.morning(f"02-{day:02}") for day in (8, 9))
-        assert "„Klassenfest“" in anna and "„Nestersuche“, Sa 27.03. (Ostern ist früh)" in anna and "„Kette" in anna
+        assert all(
+            one in anna for one in ("Do 01.04. Klassenfest\n", "Sa 27.03. Nestersuche", "Ostern ist früh", "Kette")
+        )
         assert line not in after and anna.count("?") == 1
         jonas = "\n".join(texts(home, M2)[-2:])
-        assert "„Klassenfest“" in jonas and "Kette" not in "\n".join(texts(home, M2))
+        assert "Klassenfest" in jonas and "Kette" not in "\n".join(texts(home, M2))
         assert home.conn.execute("SELECT * FROM week_later").fetchall() == []
 
 
@@ -934,7 +937,7 @@ def test_a_proposal_that_was_only_counted_was_not_announced(
 
 def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable[[], Home]) -> None:
     def numbers(text: str) -> set[int]:
-        return {int(one) for one in re.findall(r"(?:^|\s)(\d+) (?:„|Etwas)", text)}
+        return {int(one) for one in re.findall(r" \((\d+)\)", text)}
 
     def days(fixed: bool, *some: str) -> Sequence[memory.Step]:
         return [step(f"Etwas {day}", due_on=d(day), due_fixed=fixed) for day in some]
@@ -954,13 +957,13 @@ def test_the_command_beside_a_number_shows_all_that_was_left_out(fresh: Callable
         everything = {one.id for e in memory.entries(home.conn, M1, "plan", "active") for one in e.content.steps}  # type: ignore[union-attr]
         found = set()
         for block in week.split("\n\n"):
-            left = re.search(
-                r"(?:und (\d+) weitere, a|früher sind noch (\d+) Schritte .*\. A)lle(?:s Offene)? zeigt: (.*)", block
-            )
+            all_of_it = r"(?:und|Dazu) (\d+) weitere, alle zeigt: (.*)"
+            left = re.search(rf"{all_of_it}|(\d+) ältere Schritte .*\. Alles Offene zeigt: (.*)", block)
             if left is not None:
-                more = numbers(home.say(left[3])) - numbers(week)
-                assert len(more) >= int(left[1] or left[2]), left[3]
+                command = left[2] or left[4]
+                more = numbers(home.say(command)) - numbers(week)
+                assert len(more) >= int(left[1] or left[3]), command
                 found |= more
-                seen.add(left[3])
+                seen.add(command)
         assert found | numbers(week) >= everything
     assert seen == {"Was ist offen?", "Was ist überfällig?", "Was steht nächste Woche an?"}

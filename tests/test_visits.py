@@ -166,11 +166,11 @@ def test_a_damaged_health_list_costs_only_the_question(
     privacy._health_list.cache_clear()
     with monkeypatch.context() as m:
         m.setattr(words, "_DIR", tmp_path)
-        assert family.briefing(MORNING)[M1] == "Guten Morgen. Heute, Mi 24.02.:\nTermin: 15:30 „Waldtag“"
+        assert family.briefing(MORNING)[M1] == "Guten Morgen. Heute ist Mittwoch, 24.02.\n\nTermine\n• 15:30 Waldtag"
         with pytest.raises(words.WordListError):  # the filter itself says no
             privacy.is_health("Waldtag", ())
     text = family.briefing("2027-02-25 06:45")[M1]  # repaired: nothing is missing
-    assert "„Zoo“" in text and "Am Di 23.02. war „Kinderarzt Mika“. Gibt es einen Folgetermin?" in text
+    assert "• 15:30 Zoo\n" in text and "Am Di 23.02. war „Kinderarzt Mika“. Gibt es einen Folgetermin?" in text
 
 
 # ---- the answer --------------------------------------------------------------------------------------------------
@@ -225,7 +225,7 @@ def test_the_answers_lead_to_the_plan(family: Family, say: Say, sent: list[str])
     family.briefing(MORNING)
     say("ja")
     offered = say(say("12.3.").removeprefix("Dann schreib: "))
-    assert "Vorschlag 1, für euch beide: „Folgetermin Kinderarzt Mika“, Fr 12.03.\n" in offered
+    assert "Vorschlag für euch beide: „Folgetermin Kinderarzt Mika“, Fr 12.03. (1)\n" in offered
     assert "ist eingeplant" in say("ja 1")
     assert sent == []
 
@@ -503,7 +503,7 @@ def test_the_sentence_says_whose_it_is_and_comes_back_as_it_is(
     assert sentence == f"{first}Folgetermin {title} am 10.03." if is_plain else f"{first}Folgetermin am 10.03."
     readers = "nur für dich" if private else "für euch beide"
     name = f"Folgetermin {title}" if is_plain else "Folgetermin"
-    assert f"Vorschlag 1, {readers}: „{name}“, Mi 10.03.\n2 {name}, bis Mi 10.03.\n" in say(sentence)
+    assert f"Vorschlag {readers}: „{name}“, Mi 10.03. (1)\n\nSchritte\n• {name}, bis Mi 10.03. (2)\n" in say(sentence)
     assert sent == []
 
 
@@ -527,7 +527,7 @@ def test_a_title_that_is_more_than_a_name_never_gets_into_the_sentence(
     family.have(familie=(None, [on(title, "2027-02-23")]))
     sentence = family.briefing(MORNING)[M1].rpartition("Beispiel: ")[2]
     assert sentence == "plane Folgetermin am 10.03."
-    assert "Vorschlag 1, für euch beide: „Folgetermin“, Mi 10.03.\n" in say(sentence)
+    assert "Vorschlag für euch beide: „Folgetermin“, Mi 10.03. (1)\n" in say(sentence)
     assert sent == []
 
 
@@ -536,10 +536,10 @@ def test_a_title_that_is_more_than_a_name_never_gets_into_the_sentence(
 
 def test_a_holiday_that_got_longer_is_told_again(family: Family) -> None:
     family.have(familie=(None, [whole("Urlaub", "2027-02-22", "2027-02-26")]))
-    assert "„Urlaub“" in family.briefing("2027-02-22 06:45")[M1]
+    assert "• Urlaub, bis Do 25.02." in family.briefing("2027-02-22 06:45")[M1]
     family.events = {"familie": [whole("Urlaub", "2027-02-22", "2027-03-02")]}
     family.read()
-    assert "„Urlaub“, seit Mo 22.02., bis Mo 01.03." in family.briefing("2027-02-23 06:45")[M1]
+    assert "• Urlaub, seit Mo 22.02., bis Mo 01.03." in family.briefing("2027-02-23 06:45")[M1]
 
 
 def test_a_clock_that_ran_ahead_loses_no_question(family: Family) -> None:

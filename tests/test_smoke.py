@@ -455,9 +455,9 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     ]
     second = run_moss(start, b"ja\nja 1\nja\nja 1\nnein 4\nja 1\n", at=today)
     assert (second.returncode, second.stderr) == (0, b"")
-    before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
+    before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\n\nVorschlag für euch beide: „Laternenfest“, ")
     assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
-    _, _, after = rest.partition(f"Einplanen: ja 1. Weglassen: nein 1.\n{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n")
+    _, _, after = rest.partition(f"{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n\nEinplanen: ja 1. Weglassen: nein 1\n")
     assert after == (
         "Schreib bitte die Nummer dazu: ja 1.\nGut, „Laternenfest“ ist eingeplant.\nGut, „Papiertonne“ lasse ich weg.\n"
         + "Unter der Nummer ist kein Vorschlag offen.\n"

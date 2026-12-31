@@ -184,7 +184,7 @@ FORMS: dict[str, tuple[Said, Said]] = {
     ),
     "done, step of the plan with the same word": (
         ("Kuchen ist bestellt", ["Kuchen: done"], "„Kuchen bestellen“"),
-        ("Kuchen ist doch nicht bestellt", [], "„Kuchen bestellen“ bleibt offen"),
+        ("Kuchen ist doch nicht bestellt", [], "„Kuchen bestellen“ (12) bleibt offen"),
     ),
     "done, reminder before its time": (
         ("überwiesen", ["Elternbeitrag: done"], "Die Erinnerung am Do 04.02. entfällt."),
@@ -351,7 +351,7 @@ NO_REPORT: dict[str, tuple[Said, ...]] = {
     ),
     "denied": (
         ("Kostüm ist noch nicht fertig", [], "bleibt offen"),
-        ("Kostüm hab ich vergessen", [], "„Kostüm für Mika besorgen“ bleibt offen"),
+        ("Kostüm hab ich vergessen", [], "„Kostüm für Mika besorgen“ (7) bleibt offen"),
         ("Kostüm ist jetzt fertig", ["Kostüm: done"], "ist erledigt"),
     ),
     "denied behind the report": (
@@ -507,7 +507,7 @@ RULE: dict[str, tuple[Callable[[Home], None], tuple[Said, ...]]] = {
             ("Kostüm besorgt, Leo hat Fieber", [], ALONE.format("Leo hat Fieber")),
             ("Kostüm ist besorgt und bin morgen weg", [], ALONE.format("bin morgen weg")),
             ("Kostüm ist besorgt und der Ausflugszettel ist rosa", [], ALONE.format("der Ausflugszettel ist rosa")),
-            ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“ ist erledigt.\nDoch"),
+            ("Kostüm ist besorgt, danke", ["Kostüm: done"], "„Kostüm für Mika besorgen“ (7) ist erledigt.\nDoch"),
         ),
     ),
     "the word itself, and not one that is nearly it": (
@@ -601,7 +601,7 @@ def test_a_step_of_the_other_is_taken_over_and_moved_in_one_receipt(home: Any) -
     number = h.step("Turnhalle anfragen")
     was = h.things()
     said, changed = h.changed_by(lambda: h.say("Turnhalle mach ich morgen"))
-    assert said.startswith(f"{number} „Turnhalle anfragen“ machst jetzt du, bis Mi 03.02. Jonas liest es im nächsten")
+    assert said.startswith(f"„Turnhalle anfragen“ ({number}) machst jetzt du, bis Mi 03.02. Jonas liest es im nächsten")
     assert "Turnhalle: told assigned" in changed
     h.say("zurück")
     assert h.things() == was
@@ -610,7 +610,7 @@ def test_a_step_of_the_other_is_taken_over_and_moved_in_one_receipt(home: Any) -
     assert said.endswith("Das ist nach „Kindergeburtstag Mika“ (Sa 13.03.). Jonas liest es im nächsten Briefing.")
     part = chat_match.daily(h.conn, JONAS, day(2, 3), ts(day(2, 3), 7))
     assert part is not None and [line.text for line in part.lines] == [
-        f"Anna hat {number} „Turnhalle anfragen“ verschoben, auf Di 16.03."
+        f"Anna hat „Turnhalle anfragen“ ({number}) verschoben, auf Di 16.03."
     ]
     assert "Jonas" not in h.say(f"verschiebe {number} auf 16.3.")
     assert "Das ist nach „Kindergeburtstag Mika“" in h.say("verschieb die Turnhalle auf 17.3.")
@@ -890,7 +890,7 @@ def test_the_other_reads_a_report_once_and_can_open_the_step_again(home: Any) ->
     assert part is not None and part.sent is not None
     [line] = part.lines
     assert line.text == (
-        f"Anna sagt, {number} „Turnhalle anfragen“ ist erledigt. Stimmt nicht? Schreib: {number} ist noch offen"
+        f"Anna sagt, „Turnhalle anfragen“ ({number}) ist erledigt. Stimmt nicht? Schreib: {number} ist noch offen"
     )
     assert chat_match.daily(h.conn, ANNA, today, now) is None
     part.sent((number,))
@@ -1000,7 +1000,7 @@ def test_what_is_done_is_not_asked_about_for_another_word(home: Any) -> None:
     h.conn.execute("DELETE FROM reminder WHERE id = ?", (GLOVES,))
     said, news = h.changed_by(lambda: h.say("Kostüm, Schuhe und Handschuhe sind gekauft"))
     assert news == ["Kostüm: done", "Schuhe: done"] and "Meinst du" not in said
-    assert said.endswith("noch einmal allein: „Handschuhe sind gekauft“")
+    assert "noch einmal allein: „Handschuhe sind gekauft“\n\n" in said
     h.say("zurück")
     said, news = h.changed_by(lambda: h.say("Kostüm und Handschuhe sind gekauft"))
     assert news == ["Kostüm: done"] and said.endswith("Meinst du „Schuhe für Mika kaufen“?")

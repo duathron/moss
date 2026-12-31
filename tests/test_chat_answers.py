@@ -89,7 +89,7 @@ def test_an_answer_stands_beside_the_plan_for_both(say: Chat, claude: Fake) -> N
     assert new != number and told(say.conn, number) == [] and told(say.conn, new) == [("Wo?", HALL)]
     say(f"ja {new}")
     for me in (M1, M2):
-        assert f"\nDas weiß ich schon:\n„Wo?“ {HALL}" in say(f"zeig {new}", me=me)
+        assert f"\nDas weiß ich schon\n• „Wo?“ {HALL}" in say(f"zeig {new}", me=me)
 
 
 @pytest.mark.parametrize(
@@ -99,7 +99,7 @@ def test_an_answer_without_a_letter(say: Chat, claude: Fake, asks: list[str], li
     started(say, claude, fragen=[question(text) for text in asks])
     say(HALL)
     finish(say, claude)
-    assert f"\nDas weiß ich schon:\n{line}" in say("alles")
+    assert f"\nDas weiß ich schon\n• {line}" in say("alles")
 
 
 def test_what_was_not_finished_is_not_stored(say: Chat, claude: Fake) -> None:
@@ -149,11 +149,11 @@ def test_answers_do_not_go_along_when_a_plan_is_shared(say: Chat, claude: Fake) 
 def test_only_the_newest_ten_are_shown(say: Chat) -> None:
     number = running(say.conn, "Turnfest", *[(None, f"Sache {n}") for n in range(12)], (None, "x" * 150))
     lines = say(f"zeig {number}").splitlines()
-    at = lines.index("Das weiß ich schon:")
-    assert lines[at + 1] == "Außerdem: Sache 3" and lines[at + 9 : at + 12] == [
-        "Außerdem: Sache 11",
-        f"Außerdem: {'x' * 99}…",
-        "und 3 weitere",
+    at = lines.index("Das weiß ich schon")
+    assert lines[at + 1] == "• Außerdem: Sache 3" and lines[at + 9 : at + 12] == [
+        "• Außerdem: Sache 11",
+        f"• Außerdem: {'x' * 99}…",
+        "• und 3 weitere",
     ]
 
 
@@ -231,7 +231,7 @@ def test_a_private_plan_with_answers_shows_only_to_its_owner(say: Chat) -> None:
     say.engine = None  # what is not understood here would go to Claude
     asked = f"Was ist mit der {HALL}?"
     assert f"„Wo feiert ihr?“ {HALL}" in say(f"zeig {number}")
-    assert f"Zu {number} „Turnfest“ hast du gesagt: „Wo feiert ihr?“ {HALL}" in say(asked)
+    assert f"Zu „Turnfest“ ({number}) hast du gesagt: „Wo feiert ihr?“ {HALL}" in say(asked)
     assert [keep.answers(say.conn, who) for who in (M2, SHARED)] == [{}, {}]
     known = f"Zu 1 Plan habe ich deine Antworten aufgehoben. Ansehen: zeig {number}."
     assert known in say(KNOWN)
@@ -254,7 +254,7 @@ def test_a_question_about_a_thing_finds_the_answer(say: Chat) -> None:
     before = say("Wann ist die Halle?")
     assert "gesagt" not in say("Was ist mit der Halle?")
     memory.keep_answers(say.conn, M1, number, [("Wo feiert ihr?", "In der Halle")], NOW)
-    line = f"Zu {number} „Kindergeburtstag“ habt ihr gesagt: „Wo feiert ihr?“ In der Halle"
+    line = f"Zu „Kindergeburtstag“ ({number}) habt ihr gesagt: „Wo feiert ihr?“ In der Halle"
     assert line in say("Was ist mit der Halle?", me=M2)
     assert say("Wann ist die Halle?") == before
 
@@ -394,7 +394,7 @@ def test_to_forget_an_extension_says_where_its_answers_are(say: Chat) -> None:
     number = running(say.conn, "Turnfest", ("Wer kocht?", "Oma"))
     extra = running(say.conn, "Turnfest", questions=("Wer kocht?",))
     memory.set_marker(say.conn, f"extends-{extra}", str(number))
-    assert "Das weiß ich schon:\n„Wer kocht?“ Oma" in say(f"zeig {extra}")
+    assert "Das weiß ich schon\n• „Wer kocht?“ Oma" in say(f"zeig {extra}")
     assert f"Antworten dazu bleiben bei {number}." in say(f"Vergiss {extra}")
     say("ja")
     assert told(say.conn, number) == [("Wer kocht?", "Oma")]
@@ -429,11 +429,11 @@ def test_a_thought_for_the_next_time_says_when(say: Chat) -> None:
     once = keep.note_thought(say.conn, M1, "Badekappe ist zu klein", "Schwimmen", NOW, is_always=False)
     each = keep.note_thought(say.conn, M1, "Haargummi", "Turnen", NOW, is_always=True)
     known = say("Was weißt du über Gedanken?")
-    assert f"{once} „Badekappe ist zu klein“, beim nächsten „Schwimmen“, nur für dich." in known
-    assert f"{each} „Haargummi“, jedes Mal bei „Turnen“, nur für dich." in known
+    assert f"„Badekappe ist zu klein“, beim nächsten „Schwimmen“, nur für dich ({once})" in known
+    assert f"„Haargummi“, jedes Mal bei „Turnen“, nur für dich ({each})" in known
     keep.told(say.conn, M1, [once, each], TODAY)
     known = say("Was weißt du über Gedanken?")
-    assert "beim nächsten „Schwimmen“, schon genannt, nur für dich." in known and known.count("schon genannt") == 1
+    assert "beim nächsten „Schwimmen“, schon genannt, nur für dich (" in known and known.count("schon genannt") == 1
     assert "Badekappe" not in say("Was weißt du über Gedanken?", me=M2)
 
 

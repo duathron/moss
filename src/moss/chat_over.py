@@ -42,6 +42,7 @@ from moss.cli_text import WELCOME_TEXT, quote
 from moss.memory import Fact, Gathered, Plan, Step
 from moss.parse import Proposal
 from moss.scheduler import TZ
+from moss.structure import below, numbered
 
 MOST_CHARS: Final = 200  # of a thought
 LATEST: Final = store.SAID_DAYS  # what is over for longer nobody is asked about, however long moss was off
@@ -251,7 +252,7 @@ def offer(conn: sqlite3.Connection, member_id: int, text: str, now: int, reason:
     if occasion is None:
         return KEEP_TEXT
     hint = OCCASION_TEXT if reason in ("asked", "refusal", "schema", "length") else OCCASION_ALONE_TEXT
-    return f"{hint.format(what=occasion)}\n{KEEP_TEXT}"
+    return below(hint.format(what=occasion), KEEP_TEXT)
 
 
 # ---- a need, and the new part of a message ------------------------------------------------------------------------
@@ -610,7 +611,7 @@ def ask_for_both(
             return None
         own = chat_match.of_a_report(conn, member_id, text, now, is_new=bool(found.new))
         if own != chat_match.NOTHING_TEXT:
-            return "\n".join(filter(None, (own, beside_a_report(conn, member_id, text, now, found))))
+            return below(own, beside_a_report(conn, member_id, text, now, found))
     if not chat_plans.may_offer_both(conn, member_id, typed, goes_on=before is not None):
         return None
     alone = only_own.of(conn, member_id, _day(now), with_what_both_would_see=False)
@@ -624,7 +625,7 @@ def ask_for_both(
     for one in everything:
         if one.is_report and one.day == _day(now) and one.text.casefold() == kept.casefold():
             is_there = IS_THERE_TEXT.format(name=chat_known._short(conn, member_id, one, now))
-            return "\n".join(filter(None, (is_there, more)))
+            return below(is_there, more)
     if not confirm.gather(conn, member_id, Gathered("thoughts", (kept,), for_both=True), now):
         return None
     question = (FOR_BOTH_TEXT if before is None else NEXT_FOR_BOTH_TEXT).format(
@@ -632,7 +633,7 @@ def ask_for_both(
         name=chat_match._called(conn, member_id, other),
         before="" if before is None else chat_known._short(conn, member_id, before, now),
     )
-    return "\n".join(filter(None, (question, more)))
+    return below(question, more)
 
 
 def _not_reported(conn: sqlite3.Connection, member_id: int, text: str, found: chat_match.Unfound) -> list[str]:
@@ -670,18 +671,18 @@ def take_up(
     names = list(chat_plans._names(conn, member_id).values())
     # what moss counts, or can count, is no project
     if may_plan and (short := chat_facts.runs_out(conn, member_id, text, now)) is not None:
-        return Taken("\n".join(filter(None, (short[0], once_more(short[1])))))
+        return Taken(below(short[0], once_more(short[1])))
     if may_plan and (need := next((one for one in parts if is_need(one, people, names)), None)) is not None:
         rest = [one for one in parts if one != need and not _is_only_a_wish(one, people)]
         proposal = None if chat_plans._REGULAR.search(need) else _with_a_time(need, now)
         if proposal is not None and chat_match._CLOCK.search(proposal.text):
             halves = [half.strip(" ,.") for half in re.split(r"\s+und\s+", need)]
-            return Taken(f"{TWO_TIMES_TEXT}\n{_once_more([*halves, *rest], is_asked=False)}")
+            return Taken(below(TWO_TIMES_TEXT, _once_more([*halves, *rest], is_asked=False)))
         if proposal is not None:
             return Taken(_once_more(rest), proposal)
         planned = chat_plans.small_plan(conn, member_id, need, now, message=typed)
         if planned is not None:
-            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+            return Taken(below(planned, _once_more(rest)))
     if may_plan and found is not None and (asked := ask_for_both(conn, member_id, text, now, found, only_next=True)):
         return Taken(asked)
     if may_plan and found is not None and (wish := _wish(parts, found.new, people, names, now)) is not None:
@@ -690,12 +691,12 @@ def take_up(
         )
         if planned is not None:
             rest = [one for one in wish.rest if not _is_only_a_wish(one, people)]
-            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+            return Taken(below(planned, _once_more(rest)))
     if may_plan and found is not None and (left := _still_to_do(parts, found.new, names)) is not None:
         left = next((one for one in _sentences(typed) if left in one), left)  # "muss noch eingepackt werden": what?
         if (planned := chat_plans.small_plan(conn, member_id, left, now, message=typed)) is not None:
             rest = [one for one in parts if one not in left and not _is_only_a_wish(one, people)]
-            return Taken("\n".join(filter(None, (planned, _once_more(rest)))))
+            return Taken(below(planned, _once_more(rest)))
     if reason == "health" and is_free and not is_letter and _is_ahead(typed, people):
         if (planned := chat_plans.in_a_while(conn, member_id, typed, now)) is not None:
             return Taken(planned)
@@ -717,7 +718,7 @@ def take_up(
     for part in parts if found is not None and found.new and not is_letter else ():
         if (offered := offer(conn, member_id, part, now, reason)) is not None:
             more = _once_more([one for one in parts if one != part])
-            said = "\n".join(filter(None, (PART_IS_NEW_TEXT.format(part=quote(part)), offered, more)))
+            said = below(PART_IS_NEW_TEXT.format(part=quote(part)), offered, more)
             return Taken(said, is_kept=True, is_whole_answer=True)
     return None
 
@@ -838,9 +839,10 @@ def _over_lines(conn: sqlite3.Connection, member_id: int, today: date, now: int)
         steps = [one for one in plan.steps if one.status == "open" and one.due_on <= last]
         if steps:
             when = "gestern" if last == today - timedelta(days=1) else f"am {day_words(last, today)}"
+            left = [numbered(f"{quote(one.text)}{chat_dates.whose(conn, member_id, one)}", one.id) for one in steps]
             text = OVER_TEXT.format(
                 was=chat_back.ended(f"{quote(plan.title)} war {when}"),
-                steps=", ".join(f"{one.id} {quote(one.text)}{chat_dates.whose(conn, member_id, one)}" for one in steps),
+                steps=", ".join(left),
                 done=_all_done(conn, member_id, number, plan, steps, now),
                 number=steps[0].id,
             )

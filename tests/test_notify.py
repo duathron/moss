@@ -199,7 +199,7 @@ def test_d4_the_bin(live: Live) -> None:
     add(live.w, rhythm("Papiertonne rausstellen", first_on=d("02-03")))
     live.through("02-02 06:00", "02-03 22:45")
     assert [(when, text) for who, when, text in live.sent if who == M1] == [
-        ("02-02 06:45", "Guten Morgen. Heute, Di 02.02.:\nHeute Abend: Papiertonne rausstellen"),
+        ("02-02 06:45", "Guten Morgen. Heute ist Dienstag, 02.02.\n\nAußerdem\n• Heute Abend: Papiertonne rausstellen"),
         ("02-02 19:00", "Papiertonne rausstellen, morgen ist es so weit."),
     ]
 
@@ -219,7 +219,7 @@ def test_d5_a_week_that_was_missed(live: Live, start: str, comes: str) -> None:
     live.through(start, "02-21 19:00")
     weeks = live.to(M1, *WEEK)[1:]
     assert weeks == ([comes] if comes == "02-21 18:00" else [comes, "02-21 18:00"])
-    named = [(when, text) for who, when, text in live.sent if who == M1 and f"\n{number} „Zoo“" in text]
+    named = [(when, text) for who, when, text in live.sent if who == M1 and "„Zoo“" in text and f"({number})" in text]
     assert [when for when, _ in named] == weeks
     assert ["ich frage zum letzten Mal" in text for _, text in named] == [False, True][: len(named)]
 
@@ -316,7 +316,7 @@ def test_g2_four_steps_are_one_followup(live: Live) -> None:
     live.through("02-02 19:00", "02-02 22:45")
     assert live.to(M1, FOLLOWUP) == ["02-02 18:00"]
     text = next(text for who, _, text in live.sent if who == M1)
-    assert all(f"\n{n} Schritt" in text for n in numbers)
+    assert all(f"({n})" in text for n in numbers)
     assert memory.counted(live.w.conn, M1, d("02-02")) == 1
 
 
@@ -395,7 +395,7 @@ def test_n1_a_yes_or_no_to_a_step_decides_nothing_else(live: Live, word: str, wh
     before = live.w.conn.execute("SELECT id, status FROM entry ORDER BY id").fetchall()
     printed = next(text for who, _, text in live.sent if who == M1)
     for number in steps:
-        assert f"{number} Schritt" in printed
+        assert f"({number})" in printed
         [reply] = chat.respond(live.w.conn, M1, Inbound(Sender("cli", "local"), f"{word} {number}"), at(when))
         assert reply.text == (
             f"{number} ist ein Schritt, kein Vorschlag. Wenn er gemacht ist, schreib: erledigt {number}."
@@ -551,7 +551,7 @@ def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
     assert memory.marks(live.w.conn, M1, "announced") == {} != memory.marks(live.w.conn, M2, "announced")
     live.go("02-14 18:00")
     [text] = [text for who, _, text in live.sent if who == M1 and text.startswith(WEEK)]
-    assert f"{number} „Zoo“" in text and "zum letzten Mal" not in text
+    assert "„Zoo“" in text and f"({number})" in text and "zum letzten Mal" not in text
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -704,8 +704,8 @@ def test_a_title_on_sunday_is_nothing_that_was_read(live: Live) -> None:
     numbers = [propose(live.w, idea(f"Idee {n}"), by=None) for n in range(4)]
     live.go("02-07 18:00")
     [text] = [text for who, _, text in live.sent if who == M1]
-    assert [f"\n{n} „Idee" in text for n in numbers] == [True, True, True, False]
-    assert "\nund 1 weitere, alle zeigt: zeig" in text
+    assert [f"({n})" in text for n in numbers] == [True, True, True, False]
+    assert "\n• 1 weiterer Vorschlag, zu sehen mit: zeig\n" in text
     assert memory.marks(live.w.conn, M1, "shown") == {}
     assert memory.marks(live.w.conn, M1, "announced") == dict.fromkeys(numbers[:3], "2027-02-07")
     say = Inbound(Sender("cli", "local"), f"ja {numbers[0]}")
@@ -718,10 +718,8 @@ def test_a_title_on_sunday_is_nothing_that_was_read(live: Live) -> None:
         assert reply.text.startswith(part), reply.text
     live.go("02-14 18:00")
     text = [text for who, _, text in live.sent if who == M1][-1]
-    said = [
-        line.endswith("zum letzten Mal") for line in text.splitlines() if line.startswith(tuple(map(str, numbers[1:])))
-    ]
-    assert said == [False, True, True]
+    said = ["zum letzten Mal" in line for n in numbers[1:] for line in text.splitlines() if f"({n})" in line]
+    assert said == [True, True, False]
 
 
 def test_a_proposal_read_in_the_chat_today_is_not_asked_for_the_last_time(live: Live) -> None:
@@ -764,7 +762,7 @@ def test_w5_a_version_nobody_has_seen_does_not_begin_to_close(live: Live) -> Non
     live.go("02-14 18:20")
     assert asked_again(live, new) is None
     live.go("02-21 18:00")
-    [line] = [line for line in live.sent[-1][2].splitlines() if line.startswith(f"{new} „Zoo teuer“")]
+    [line] = [line for line in live.sent[-1][2].splitlines() if "„Zoo teuer“" in line and f"({new})" in line]
     assert "zum letzten Mal" not in line
 
 
@@ -1099,7 +1097,9 @@ def counted(text: str) -> int:
 def soon(text: str) -> list[tuple[str, str, str]]:
     """Of each line about a plan that is near: its title, the day and how many steps are open."""
     return re.findall(
-        r"^Für (.+) \((.+)\) (?:ist|sind) (\d+) älterer? Schritte? noch nicht übernommen: zeig \d+$", text, re.M
+        r"^• Für (.+?), (.+), (?:ist|sind) (\d+) älterer? Schritte? noch nicht übernommen, ansehen: zeig \d+$",
+        text,
+        re.M,
     )
 
 
@@ -1134,10 +1134,10 @@ def test_14a_a_suggestion_is_named_once_and_then_counted_for_each_parent(live: L
         asked = [text for who, _, text in live.sent if who == member and text.startswith(FOLLOWUP)]
         assert [("Gäste einladen" in text, "Spiele planen" in text) for text in asked] == [(True, False), (False, True)]
         shown = says(live, member, "Was ist offen?", "02-05 23:00").splitlines()
-        free = [line for line in shown if " offen seit " in line and "macht noch niemand" in line]
+        free = [line for line in shown if re.search(r" offen seit \S+ \S+ \(\d+\)$", line)]  # nobody behind it
         assert len([line for line in free if "Raum bezahlen" not in line]) == 2 + seen
     heard = [text for who, _, text in live.sent if who == M2]
-    assert not any("Musik" in text or "Überraschung" in text or f" {secret} " in text for text in heard)
+    assert not any("Musik" in text or "Überraschung" in text or f"({secret})" in text for text in heard)
     # a parent who deals with it finds it again by name
     says(live, M2, f"ich {guessed[3]}", "02-05 23:01")
     says(live, M2, f"verschiebe {guessed[0]} auf Sonntag", "02-05 23:02")
@@ -1225,7 +1225,7 @@ def test_14a_the_last_two_days_name_the_plan_and_a_command_that_works(live: Live
                 left if text == week else 0
             )
             assert not any(word in text for word in ("Hut", "Kisten", "Preise", "Musik", "Karte"))
-        found = re.findall(r"^Für (.+) \(.+\) .+: (.+)$", week, re.M)
+        found = re.findall(r"^• Für (.+?), .+: (.+)$", week, re.M)
         assert len(found) == 3
         words = {"Fasching": "Hut", "Flohmarkt": "Preise", "Überraschung": "Musik", "Ausflug": "Karte"}
         for title, command in found:
@@ -1263,7 +1263,8 @@ def test_14a_the_week_names_those_of_the_day_and_counts_the_older_ones(live: Liv
         assert counted(week) == n and "Gäste" not in week and "Deko" not in week and "Kostüme" not in week
         assert all(word in week for word in ("Raum bezahlen", "Spiele planen", "Kuchen backen"))
         assert ("Musik" in week, f"ich {old}" in week) == (False, False)
-        assert says(live, member, "Was ist offen?", "02-07 18:30").count("macht noch niemand") == n + 3
+        shown = says(live, member, "Was ist offen?", "02-07 18:30").splitlines()[2:]
+        assert len([line for line in shown if ", für " not in line]) == n + 3  # nobody does it
 
 
 @pytest.mark.parametrize(("evening", "guess"), [("02-07", "etwa Mi 10.02."), ("02-10", "etwa heute")])

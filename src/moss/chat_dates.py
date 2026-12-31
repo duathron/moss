@@ -22,6 +22,7 @@ from moss.cli_text import BACK_HINT, quote
 from moss.keep import SaidDate
 from moss.memory import Fact, Option, Plan, Step
 from moss.scheduler import TZ
+from moss.structure import below
 
 MOST_CHARS: Final = 120
 CALENDAR_TEXT: Final = "Im Kalender bitte selbst ändern."
@@ -318,7 +319,7 @@ def _off(
     said = f"{quote(found.title)} {_span(found, today)} fällt aus. {CALENDAR_TEXT} {BACK_HINT}"
     plan = _plan_for(conn, member_id, found.title, found.day, today)
     steps = None if plan is None else _steps_too(conn, member_id, plan[0], now)
-    return said if steps is None else f"{said}\n{steps}"
+    return below(said, steps)
 
 
 def _name(words: Iterable[str]) -> str:
@@ -448,7 +449,7 @@ def _moved(
     plan = _plan_for(conn, member_id, found.title, found.day, today) if day != found.day else None
     if plan is not None:
         extra.append(_take_along(plan[0], day, now))
-    return "\n".join([said, *extra])
+    return below(said, *extra)
 
 
 def _as_before(
@@ -473,7 +474,7 @@ def _as_before(
     ]
     if new_on is None and any(step.status == "dropped" for plan in plans for step in plan.steps):
         lines.append("Schritte, die weggefallen sind, bleiben gestrichen.")
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def _on(

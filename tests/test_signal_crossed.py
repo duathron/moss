@@ -174,7 +174,7 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
 def test_a_plan_that_a_briefing_only_names_is_shown_before_a_yes_counts(chat: Chat) -> None:
     number = proposed(chat, now=int(at("02-01 12:00").timestamp()))
     chat.go("02-07 18:00", "02-07 18:01")
-    assert f"\n{number} „Fest“" in chat.to(MIKA)[-1]
+    assert f"\n• Vorschlag: „Fest“, Di 20.04. ({number})" in chat.to(MIKA)[-1]
     assert "Laterne basteln" in chat.say("02-07 18:02", f"ja {number}")
     assert chat.say("02-07 18:04", f"ja {number}", sent="02-07 18:01") == f"„ja {number}“ {UNREAD}"
     assert "ist eingeplant" in chat.say("02-07 18:05", f"ja {number}")
@@ -460,7 +460,7 @@ def test_a_message_that_crossed_the_question_after_a_doctor_keeps_its_meaning(ch
     chat.say("01-15 06:48", "ja")  # to the question: no yes that stores anything
     assert chat.rows(SAVED_ROWS) == [(M, "den Zahnarzt")] and chat.rows("SELECT id FROM entry") == []
     offered = chat.say("01-15 06:49", "plane Folgetermin am 12.3.", JONAS)
-    assert offered.startswith("Vorschlag 1, für euch beide: „Folgetermin“, Fr 12.03.")
+    assert offered.startswith("Vorschlag für euch beide: „Folgetermin“, Fr 12.03. (1)")
 
 
 def test_an_answer_that_crossed_the_question_after_a_doctor_is_none_to_it(chat: Chat) -> None:

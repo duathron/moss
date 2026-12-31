@@ -282,6 +282,7 @@ SNOOZE_UNCLEAR_TEXT = (
     "Stunden. Sagst du nichts dazu, sind es 30 Minuten."
 )
 NOTHING_OPEN_TEXT = "Gerade wartet nichts auf dich."
+NO_ALARM_OPEN_TEXT = "Gerade wartet keine Erinnerung auf dich."  # if a proposal waits
 LATER_FAILED_TEXT = "Das Verschieben hat nicht geklappt, die Erinnerung bleibt offen."
 
 # What the parents tell about the family (part V9). `chat_facts` reads every example here; a test holds that.

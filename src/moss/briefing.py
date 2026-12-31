@@ -27,7 +27,7 @@ from moss import agenda, chat_facts, chat_plans, keep, memory, parse, store, str
 from moss.agenda import Item
 from moss.cli_text import quote
 from moss.memory import Fact, Plan, Rhythm, Stock
-from moss.scheduler import LATE_AFTER_SECONDS, TZ
+from moss.scheduler import EVENING, LATE_AFTER_SECONDS, TZ
 from moss.structure import below, numbered
 from moss.thinking import Connection, Leftover
 
@@ -50,6 +50,7 @@ NEEDS: Final = "Das braucht euch noch"  # the part for everything that waits for
 MOST_FREE: Final = 6  # steps in the one question who does them. A single one more is named too
 MORE_FREE_TEXT: Final = "Auch frei: {n} weitere, alle zeigt: Was ist offen?"
 NEWS: Final = "Gut zu wissen"
+NO_DATE_TEXT: Final = "Kein Termin und kein Schritt steht an."  # if a proposal waits
 RUNS: Final = "Läuft schon"  # what takes several days and began before this week
 LATER: Final = "Für später, denkt bitte selbst daran, vorbereitet ist nichts"
 MOST_WAYS: Final = 3  # examples of what a parent can write, in the one hint
@@ -1122,6 +1123,8 @@ def weekly_text(
     offers = [i for i in items if i.block in ("new", "again")]
     only_counted = [replace(i, block="more") if i in offers else i for i in items]
     headed, news, asked = _sorted(extra)
+    evening = int(datetime.combine(today, EVENING, TZ).timestamp())
+    waits_for_yes = chat_plans.waiting_text(chat_plans.waiting(conn, member_id, evening))
 
     def written(shorter: int) -> str:
         """`shorter`: how many of the four steps beyond `MOST` it takes."""
@@ -1156,6 +1159,8 @@ def weekly_text(
         text = whole(fitted, [row for one in fitted for row in one.rows])
         missing = "" if gap is None else GAP_TEXTS[gap]
         is_empty = text == below(structure.message(head, ()), missing)
+        if is_empty and waits_for_yes:  # said since the last week, so it is in none of these blocks
+            return below(structure.message(head, [NO_DATE_TEXT]), missing, waits_for_yes)
         return below(f"{head}: Es steht nichts an.", missing) if is_empty else text
 
     shorter = 0

@@ -584,7 +584,8 @@ class Round:
         if has_news or settling.comes_daily(self._conn, member, today):
             if not (has_news or extra.blocks or extra.last):
                 counted = "" if knows else briefing.counted_text(len(items))
-                text = "\n".join(filter(None, (settling.NOTHING_DUE_TEXT, counted)))
+                waits = chat_plans.waiting_text(chat_plans.waiting(self._conn, member, int(at.timestamp())))
+                text = below(settling.NO_DATE_TEXT if waits else settling.NOTHING_DUE_TEXT, counted, waits)
             self.deliver(member, "daily", 0, text, at, done)
         else:
             with memory._transaction(self._conn):

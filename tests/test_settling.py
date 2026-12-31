@@ -337,6 +337,25 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     home.w.close()
 
 
+@pytest.mark.parametrize("waits", [False, True])
+def test_an_empty_morning_tells_of_a_proposal_that_waits(tmp_path: Path, waits: bool) -> None:
+    home = Home(World(tmp_path, greeted=False))
+    home.thinking = OFF._replace(is_on=False)
+    home.restart()
+    home.say("Hilfe", "02-02 12:00")
+    feast = plan("Kinderfest", target_on=d("04-28"), steps=(step("Gäste einladen", due_on=d("04-03")),))
+    number = memory.propose(home.w.conn, feast, created_by=M1, private=False, health=False, now=home.now)
+    if waits:
+        memory.set_marker(home.w.conn, f"shown-{M1}-{number}", "2027-02-02")
+    home.through("02-02 12:15", "02-16 12:00")  # until its questions of the first days are asked
+    said = [text for who, _, text in home.sent if who == M1 and text.startswith("Guten Morgen! Heute steht bei mir ")]
+    line = f"Kinderfest ({number}). Mehr dazu: zeig {number}"
+    first, later = said
+    assert (first == settling.NOTHING_DUE_TEXT, line in first) == (not waits, waits), first
+    assert settling.NOTHING_DUE_TEXT not in later and line in later  # the week between them has named it
+    home.w.close()
+
+
 # ---- the questions of the mornings (rows 9 to 13) ----------------------------------------------------------------
 
 

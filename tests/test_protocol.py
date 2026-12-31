@@ -912,7 +912,7 @@ def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
     lists += "|Was ist am wichtigsten?|Was kann ich dir abnehmen?|Was weißt du?|Was weißt du über Vorhaben?"
     lists += f"|Was weißt du über Vorräte?|zeig|zeig {number}|zeig {offered}|Land unter|Wer macht mehr?"
     lists += f"|Was habe ich verpasst?|Was ist mit den Blumen?|Wann ist das Essen?|ich {first + 2}|erledigt {first}"
-    lists += f"|Kita zu: {today:%d.%m.}"
+    lists += f"|Kita zu: {today:%d.%m.}|Was ist offen?"  # once more, now with the proposal
     for text in lists.split("|"):
         before = len(on.notes())
         assert in_clear.search(on.say(text)), text  # null control: moss itself says it

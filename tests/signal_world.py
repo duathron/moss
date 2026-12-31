@@ -71,6 +71,8 @@ class Bridge:
         self.version = version
         self.asked: list[dict[str, Any]] = []  # the parameters of every `receive`
         self.sent: list[tuple[list[str], str]] = []
+        self.styles: list[list[str]] = []  # of each of them
+        self.no_styles: dict[str, Any] | None = None  # the error of every `send` with styles
         self.slept: list[float] = []
         self.limits: set[tuple[str, float | None]] = set()  # how long moss waits for each answer
         self.refuse: dict[str, Any] | None = None  # the error every `send` gets
@@ -118,7 +120,9 @@ class Bridge:
         return self._line(result=[{"id": 1}]) if self.has_net else self._line(error=NO_NET)
 
     def _send(self, params: dict[str, Any]) -> bytes | None:
-        assert set(params) == {"recipient", "message"}
+        assert {"recipient", "message"} <= set(params) <= {"recipient", "message", "textStyle"}
+        if "textStyle" in params and self.no_styles is not None:
+            return self._line(error=self.no_styles)
         if params["recipient"] == [self.unreachable]:
             return self._line(error={"code": -3, "message": f"Failed to send to {self.unreachable}", "data": None})
         if not self.has_net:
@@ -128,6 +132,7 @@ class Bridge:
         if self.stuck is not None and self.stuck in params["message"]:
             return self._line(error={"code": self.stuck_code, "message": "geheim", "data": None})
         self.sent.append((params["recipient"], params["message"]))
+        self.styles.append(params.get("textStyle", []))
         if params["recipient"] == [self.unclear]:
             return None
         done = [{"recipientAddress": {"uuid": who, "number": None}, "type": "SUCCESS"} for who in params["recipient"]]

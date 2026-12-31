@@ -161,7 +161,7 @@ def test_what_the_other_one_changed_since_stays(t: Talk) -> None:
     t.say(f"verschiebe {first} auf 05.02.2027")
     t.say(f"verschiebe {first} auf 08.02.2027", member=M2)
     before = without_undo(t)
-    assert t.say("zurück") == f"{first} „Buffet planen“ hat sich inzwischen geändert, ich lasse es so."
+    assert t.say("zurück") == f"„Buffet planen“ ({first}) hat sich inzwischen geändert, ich lasse es so."
     assert without_undo(t) == before
     # the same for a stock, a routine and a date; of the second one of each nobody has said anything since
     food, flour = active(t.conn, stock()), active(t.conn, stock("Mehl"))
@@ -435,10 +435,10 @@ def test_a_thing_of_the_choice_that_is_done_meanwhile_is_named(t: Talk) -> None:
     ask(t, *(Option("done", step_id=n) for n in (first, second, third)))
     t.all(f"erledigt {first}", f"streiche {third}", "ja", member=M2)
     said = t.say("alle 3")
-    assert f"{third} „Zelt leihen“ ist schon gestrichen." in said
+    assert f"„Zelt leihen“ ({third}) ist schon gestrichen." in said
     assert (
-        f"{first} „Buffet planen“ ist schon erledigt." in said
-        and f"Danke, {second} „Kuchen backen“ ist erledigt." in said
+        f"„Buffet planen“ ({first}) ist schon erledigt." in said
+        and f"Danke, „Kuchen backen“ ({second}) ist erledigt." in said
     )
 
 

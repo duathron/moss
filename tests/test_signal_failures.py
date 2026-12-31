@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from memory_world import add, plan, set_status, step
 from signal_world import JONAS, MIKA, Bridge, data, item, text
-from test_agenda import at
+from test_agenda import at, d
 from test_signal import home as home  # a fixture
 from test_signal_chat import RECEIPTS, SAVED, SAVED_ROWS, SENTENCE, Chat, J, M
 from test_signal_chat import chat as chat  # a fixture
@@ -921,6 +922,49 @@ def test_a_reply_to_something_else_counts_like_no_reply(chat: Chat, quote: Any) 
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00")
     assert "Danke, „Laterne“ ist erledigt" in chat.get("01-15 09:01", reply("erledigt", quote))[0]
+
+
+def two_steps(chat: Chat) -> tuple[int, int]:
+    """One step for today and one for next month. Their numbers."""
+    today, later = step("Ort buchen", due_on=d("01-15")), step("Kuchen backen", due_on=d("02-19"))
+    number = add(chat.conn, plan("Fest", target_on=d("02-20"), steps=(today, later)), by=M)
+    set_status(chat.conn, number, "active", by=M)
+    first, second = memory.entry(chat.conn, M, number).content.steps  # type: ignore[union-attr]
+    return first.id, second.id
+
+
+def is_done(chat: Chat, *numbers: int) -> list[bool]:
+    return [memory.find_step(chat.conn, M, n)[-1].status == "done" for n in numbers]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("line", "counts"),
+    [
+        ("{0} „Ort buchen“ („Fest“), bis Fr 15.01., macht noch niemand", True),  # as moss wrote until W12
+        ("• Ort buchen, Fest, bis Fr 15.01. ({0})", True),
+        ("• 09:30 „Zahnarzt ({0})“", False),  # what somebody else has written is no number of moss
+        ("Fr 15.01.: 09:{0:02} „Zahnarzt“", False),  # and the minutes are none
+    ],
+)
+def test_a_reply_to_one_line_settles_its_step_in_the_old_form_and_in_the_new(
+    chat: Chat, line: str, counts: bool
+) -> None:
+    now, later = two_steps(chat)
+    chat.get("01-15 09:00", reply("erledigt", line.format(now)))
+    assert is_done(chat, now, later) == [counts, False]
+
+
+def test_a_reply_to_the_whole_morning_settles_the_step_of_moss_and_no_number_of_a_title(chat: Chat) -> None:
+    now, later = two_steps(chat)
+    chat.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, ?, NULL, NULL)", (int(chat.clock.timestamp()),))
+    titles = (f"Zahnarzt ({later})", f"• Kuchen backen ({later})", f"Zum Beispiel: erledigt {later}", "**Heute dran**")
+    for title in titles:
+        chat.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-01-15', ?)", (title,))
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    assert all(f"• „{title}“" in morning.splitlines() for title in titles)
+    chat.get("01-15 09:00", reply("erledigt", morning))
+    assert is_done(chat, now, later) == [True, False]
 
 
 def test_a_reply_never_settles_a_reminder_its_writer_cannot_have_seen(chat: Chat) -> None:

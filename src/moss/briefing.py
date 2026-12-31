@@ -522,7 +522,8 @@ def daily_text(
         fresh = [item for item in shown if item.on is None or item.on >= before]
         example = None if any(item.number in evening for item in shown) else _own_first(fresh, member_id)
         parts: list[structure.Part | str] = [*filter(None, (unread,)), structure.Part("Termine", dates)]
-        for word in (_OVERDUE, _DUE, _STILL_OPEN):  # what is late first
+        # what is late first, but what is due today never stands below a list that is cut
+        for word in (_DUE, _OVERDUE, _STILL_OPEN) if left else (_OVERDUE, _DUE, _STILL_OPEN):
             command = "Was ist überfällig?" if word == _OVERDUE else "Was ist offen?"
             rest = f"und {left[word]} weitere, alle zeigt: {command}" if left[word] else ""
             rows = [row for one, _, row in steps if one == word]

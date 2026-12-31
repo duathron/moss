@@ -16,7 +16,7 @@ from moss import chat as talk
 from moss import keep, notify
 from moss.channel import Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
-from moss.structure import Part, Text, joined, message
+from moss.structure import Part, Text, below, joined, message
 
 WEEK = message(
     "Eure Woche 🎈, 18. bis 24. Januar",
@@ -85,6 +85,16 @@ def test_styles_move_with_the_text_or_are_gone() -> None:
     assert pieces(twice) == STYLED * 2
     changed = (WEEK[3:], WEEK.replace("Eure", "Unsere"), f"Oh {WEEK}", "\n".join(["davor", WEEK]), WEEK.strip())
     assert [type(one) for one in changed] == [str] * len(changed)
+
+
+def test_answers_put_together_keep_their_styles_and_one_hint_stands_last() -> None:
+    hint = [("Zum Beispiel: ja 1", "ITALIC")]
+    plan = message("Schritte", [Part("", ["Ort buchen (1)"])], hint[0][0])
+    said = below("Gut, ist notiert.", plan, None, "Das lest ihr beide.")
+    assert said == "Gut, ist notiert.\n\nSchritte\n\n• Ort buchen (1)\n\nDas lest ihr beide.\n\nZum Beispiel: ja 1"
+    assert pieces(said) == [("Schritte", "BOLD"), *hint]
+    assert pieces(below(plan, "Passt das so?"))[-1:] == hint and below(plan, "Passt das so?").endswith("so?")
+    assert below("Gut.", "Das lest ihr beide.") == "Gut.\nDas lest ihr beide."  # short answers stay as they are
 
 
 def test_the_styles_reach_signal_also_behind_a_line_about_a_late_message(

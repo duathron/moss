@@ -359,7 +359,9 @@ def test_the_last_question_comes_on_day_13_and_none_about_who_if_there_is_only_o
     home.conn.execute("UPDATE member SET active = 1 WHERE id = ?", (M2,))
     number = todo(home.w, "Kerzen", "02-13", **MINE)
     morning = home.morning("02-13")
-    assert f"\n{number} Kerzen" in morning and WHO in morning.splitlines()[-1]  # below everything else
+    assert (
+        f"\n• Kerzen, Plan Kerzen, du ({number})" in morning and WHO in morning.splitlines()[-1]
+    )  # below everything else
 
 
 def test_another_question_in_the_briefing_goes_first(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:

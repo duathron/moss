@@ -291,7 +291,7 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
             like = _nearest(point, everything)
             if like is not None:
                 near[point] = like
-    known, lines = _known(len(points) - len(new), len(points), hits), list[str]()
+    known, lines = _known_part(len(points) - len(new), len(points), hits), list[str]()
     if new:
         named = (quote(one) + (f" (ähnlich: {near[one].line})" if one in near else "") for one in new)
         lines.append(f"{'Neu' if hits else 'Das ist alles neu'} für mich: {', '.join(named)}.")
@@ -311,7 +311,7 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
     return structure.message("", [known, "\n".join(lines)])
 
 
-def _known(known: int, points: int, hits: dict[str, _Known]) -> structure.Part:
+def _known_part(known: int, points: int, hits: dict[str, _Known]) -> structure.Part:
     if known == points:
         head = "Das habe ich schon"
     else:

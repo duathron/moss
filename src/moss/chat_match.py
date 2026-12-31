@@ -2081,7 +2081,7 @@ def _note_again(desk: _Desk, knew: Knew) -> None:
         _again[desk.me] = (desk.now, found.unclear_id or numbers[-1])
 
 
-_BEFORE_IT: Final = re.compile(r"(?<![\d.])(\d{1,9}) „")  # as moss wrote until W12: such a message can still be quoted
+_BEFORE_IT: Final = re.compile(r"(?<![\d.:])(\d{1,9}) „")  # as moss wrote until W12: such a message can still be quoted
 _BEHIND_IT: Final = re.compile(r"\((\d{1,9})\)")
 
 

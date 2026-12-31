@@ -27,7 +27,7 @@ from moss import agenda, chat_facts, chat_plans, keep, memory, parse, store, str
 from moss.agenda import Item
 from moss.cli_text import quote
 from moss.memory import Fact, Plan, Rhythm, Stock
-from moss.scheduler import EVENING, LATE_AFTER_SECONDS, TZ
+from moss.scheduler import LATE_AFTER_SECONDS, TZ
 from moss.structure import below, numbered
 from moss.thinking import Connection, Leftover
 
@@ -1123,8 +1123,8 @@ def weekly_text(
     offers = [i for i in items if i.block in ("new", "again")]
     only_counted = [replace(i, block="more") if i in offers else i for i in items]
     headed, news, asked = _sorted(extra)
-    evening = int(datetime.combine(today, EVENING, TZ).timestamp())
-    waits_for_yes = chat_plans.waiting_text(chat_plans.waiting(conn, member_id, evening))
+    begins = int(datetime.combine(first, time.min, TZ).timestamp())  # one that lapses this very evening waits no more
+    waits_for_yes = chat_plans.waiting_text(chat_plans.waiting(conn, member_id, begins))
 
     def written(shorter: int) -> str:
         """`shorter`: how many of the four steps beyond `MOST` it takes."""

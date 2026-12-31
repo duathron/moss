@@ -4296,7 +4296,10 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
 
 
 WAITS_HEAD: Final = "Diese Vorschläge warten noch auf deine Antwort"
-WAITS_LINE: Final = "Ein Vorschlag wartet noch auf deine Antwort: {title}. Mehr dazu: {how}"
+WAITS_LINE: Final = "Ein Vorschlag wartet noch auf deine Antwort: {title}."
+# No `ja` here: beside a bare title nobody knows what they agree to.
+WAITS_PLAN: Final = "Mehr dazu: {show}. Nicht mehr nötig: {no}"
+WAITS_OTHER: Final = "Was ich mir merken soll, zeigt: Was weißt du?"
 MOST_WAITING: Final = 5
 
 
@@ -4327,14 +4330,19 @@ def waiting_text(found: Sequence[memory.Entry]) -> str:
             return numbered(unmarked(text) if is_list else quote(text), entry.id)
         return numbered((in_a_list if is_list else in_a_sentence)(text, entry.content), entry.id)
 
-    how = _cmd("zeig", found[0].id) if isinstance(found[0].content, Plan) else "Was weißt du?"
+    more, how = len(found) - MOST_WAITING, []
+    if isinstance(first := found[0].content, Plan):
+        show = _cmd("zeig") if more > 0 else _cmd("zeig", found[0].id)
+        how.append(WAITS_PLAN.format(show=show, no=_cmd("nein", found[0].id)))
+    if not isinstance(first, Plan) or not isinstance(found[-1].content, Plan):  # plans come first
+        how.append(WAITS_OTHER)
+    hint = ". ".join(how)
     if not is_list:
-        return WAITS_LINE.format(title=title(found[0]), how=how)
-    lines, more = [title(entry) for entry in found[:MOST_WAITING]], len(found) - MOST_WAITING
+        return f"{WAITS_LINE.format(title=title(found[0]))}\n{hint}"
+    lines = [title(entry) for entry in found[:MOST_WAITING]]
     if more > 0:
         lines.append(f"und {more} weitere")
-        how = _cmd("zeig") if isinstance(found[0].content, Plan) else how
-    return structure.message("", [structure.Part(WAITS_HEAD, lines)], f"Mehr dazu: {how}")
+    return structure.message("", [structure.Part(WAITS_HEAD, lines)], hint)
 
 
 def nothing_waits(conn: sqlite3.Connection, member_id: int, now: int) -> str:

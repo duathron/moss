@@ -242,6 +242,8 @@ _SPOKEN: Final = (
     chat_plans.NO_MATCH_TEXT,
     chat_plans.WAITS_HEAD,
     chat_plans.WAITS_LINE,
+    chat_plans.WAITS_PLAN,
+    chat_plans.WAITS_OTHER,
     chat_plans.NOT_ASSIGNED_TEXT,
     chat_plans.UNSURE_TEXT,
     chat_plans.WAITING,

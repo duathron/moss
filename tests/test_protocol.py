@@ -924,6 +924,14 @@ def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
     assert "Blumen" in shared and not in_clear.search(shared)
 
 
+def test_the_hint_below_a_proposal_that_waits_is_kept(on: Desk) -> None:
+    """The filter takes no word of it for a name."""
+    number = propose(on.w, plan("Ostsee über Ostern", target_on=d("04-28")), by=M1)
+    memory.set_marker(on.conn, f"shown-{M1}-{number}", "2027-02-02")
+    on.say("Was ist offen?")
+    assert f"Mehr dazu: zeig {number}. Nicht mehr nötig: nein {number}" in str(on.notes()[-1][3])
+
+
 def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:
     """The filter knows no word that moss begins a sentence with; a name is a name in every sentence."""
     says = (

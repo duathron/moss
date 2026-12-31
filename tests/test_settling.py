@@ -337,22 +337,25 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     home.w.close()
 
 
-@pytest.mark.parametrize("waits", [False, True])
-def test_an_empty_morning_tells_of_a_proposal_that_waits(tmp_path: Path, waits: bool) -> None:
+@pytest.mark.parametrize("proposal", ["none", "waits", "damaged"])
+def test_an_empty_morning_does_not_say_nothing_while_a_proposal_waits(tmp_path: Path, proposal: str) -> None:
     home = Home(World(tmp_path, greeted=False))
     home.thinking = OFF._replace(is_on=False)
     home.restart()
     home.say("Hilfe", "02-02 12:00")
+    home.through("02-02 12:15", "02-06 23:45")
+    home.sent.clear()
     feast = plan("Kinderfest", target_on=d("04-28"), steps=(step("Gäste einladen", due_on=d("04-03")),))
     number = memory.propose(home.w.conn, feast, created_by=M1, private=False, health=False, now=home.now)
-    if waits:
-        memory.set_marker(home.w.conn, f"shown-{M1}-{number}", "2027-02-02")
-    home.through("02-02 12:15", "02-16 12:00")  # until its questions of the first days are asked
-    said = [text for who, _, text in home.sent if who == M1 and text.startswith("Guten Morgen! Heute steht bei mir ")]
-    line = f"Kinderfest ({number}). Mehr dazu: zeig {number}"
-    first, later = said
-    assert (first == settling.NOTHING_DUE_TEXT, line in first) == (not waits, waits), first
-    assert settling.NOTHING_DUE_TEXT not in later and line in later  # the week between them has named it
+    if proposal != "none":  # else this parent has not seen it
+        memory.set_marker(home.w.conn, f"shown-{M1}-{number}", "2027-02-06")
+    if proposal == "damaged":  # it must not cost the briefing
+        home.w.conn.execute("PRAGMA ignore_check_constraints = ON")
+        home.w.conn.execute("UPDATE plan SET target_on = 'kaputt' WHERE entry_id = ?", (number,))
+    home.through("02-07 06:30", "02-07 12:00")
+    # without its name: else the same list would come every morning
+    expected = settling.NO_DATE_TEXT if proposal == "waits" else settling.NOTHING_DUE_TEXT
+    assert [text for who, _, text in home.sent if who == M1] == [expected]
     home.w.close()
 
 

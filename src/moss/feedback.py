@@ -98,7 +98,8 @@ _COMPLAINS: Final = chat_plans._set(
     "nicht nichts nie kein keine keinen kann kannst konnte laesst wird werden falsch zu"
 )
 _JUDGES: Final = chat_plans._set(
-    "gut super toll prima klasse schoen hilfreich schlecht doof bloed nervig nervt langsam lang falsch kompliziert"
+    """gut super toll prima klasse schoen hilfreich schlecht doof bloed nervig nervt langsam lang falsch kompliziert
+    viel viele oft spaet frueh wenig wenige kurz"""
 )
 
 
@@ -138,7 +139,8 @@ def _is_about_moss(rest: str, now: int) -> bool:
     words = chat_plans._words(rest)
     if settling._names_a_day(rest, now) or not _ORDERS.isdisjoint(words):
         return False
-    if words[0] in _TIES and _OF_MOSS.search(" ".join(words)) is None:
+    is_too_much = words[0] == "zu" and not _JUDGES.isdisjoint(words[1:2])  # "zu viele Fragen", not "zu Mikas Referat"
+    if words[0] in _TIES and not is_too_much and _OF_MOSS.search(" ".join(words)) is None:
         return False
     if words[-1] in _TO_DO and _COMPLAINS.isdisjoint(words):
         return False

@@ -89,12 +89,14 @@ def test_which_sentence_is_feedback(room: Room) -> None:
         ("Rückmeldung: am Freitag um 9 kam nichts", "am Freitag um 9 kam nichts"),
         ("Fedback:zu viele Fragen", "zu viele Fragen"),
         ("Feedback zum Wochenbriefing, viel zu lang", "zum Wochenbriefing, viel zu lang"),
+        ("Feedbak zu viele Fragen", "zu viele Fragen"),
         ("Feedback\nDas Briefing ist lang\nund kam zweimal", "Das Briefing ist lang\nund kam zweimal"),
     ):
         assert (found := feedback.meant(text, room.now)) is not None and (found.kind, found.text) == ("say", kept), text
     for text in (
         "Feedback vom Elterngespräch am Freitag um 9 abholen",
         "Feedback an die Lehrerin schicken",
+        "Feedback zu Mikas Referat war gut",
         "Feedback Elternabend ausfüllen",
         "Feedback Kita morgen",
         "Feedback von Jonas zur Einladung war gut",

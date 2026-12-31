@@ -273,8 +273,8 @@ class LastText:
     (`time`; `about` is the message it is about and `thing` what it wants to be reminded of, if known),
     a question or a command about a plan (`plan`), one of the family round (`facts`), a change that `zurück` takes back
     (`changed`), the answer to `zurück` (`back`), or anything else (`info`; `thing` is the command that removes what
-    was stored, if there is one, or with `setting` in `about` the one that changes a setting again; `number` is the own
-    reminder that was saved).
+    was stored, if there is one, or with `setting` in `about` the one that changes a setting again; `enter` in `about`:
+    an appointment that goes to Google; `number` is the own reminder that was saved).
     `is_kept`: it asks for a missing piece of a message that is private, and so is what comes of the answer.
     """
 

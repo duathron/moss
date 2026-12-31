@@ -366,6 +366,11 @@ def _holds_back(asking: Asking | None, now: int, text: str = "") -> bool:
     return asking.mode != "single" or asking.topic not in _NO_NAMES
 
 
+def waits_for_a_name(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
+    asking = _asking(conn, member_id, now)
+    return asking is not None and asking.topic not in _NO_NAMES and _holds_back(asking, now, text)
+
+
 def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_message: bool) -> str | None:
     """As `chat_facts.hold`. A message that the code reads by itself does not leave the device; a stored text can."""
     asking = _asking(conn, member_id, now)

@@ -1,16 +1,17 @@
 # Google Calendar (operator)
 
 **Done once on a real Pi 5** (29 December 2026): the login at Google and a test calendar with invented appointments. The
-rest is read, not tried: the way on a Mac, a login that ends, and which entries of a real calendar appear (step 5). The
-steps marked **G** come from Google's documentation, the ones marked **?** from nothing but experience: names of buttons
-may differ.
+rest is read, not tried: the way on a Mac, a login that ends, which entries of a real calendar appear (step 5), and
+entering appointments (step 7), which has only run against a stand-in for Google. The steps marked **G** come from
+Google's documentation, the ones marked **?** from nothing but experience: names of buttons may differ.
 
-On the Pi set up with `docs/pi.md` you need only step 2 here. Instead of the commands with `uv run` type there
-`sudo mossd calendar login`, `sudo mossd calendar show`, `sudo mossd calendar read`, `sudo mossd calendar allow N both`
-and `sudo mossd calendar forget N`.
+On the Pi set up with `docs/pi.md` you need only steps 2 and 7 here. Instead of the commands with `uv run` type there
+`sudo mossd calendar login`, `sudo mossd calendar show`, `sudo mossd calendar read`, `sudo mossd calendar allow N both`,
+`sudo mossd calendar forget N`, `sudo mossd calendar login-write` and `sudo mossd calendar write N`.
 
-What you get: the appointments of the calendars you allow stand in the briefings. moss only reads. It cannot change or
-delete anything in Google, and it reads no calendar you have not allowed by its number.
+What you get: the appointments of the calendars you allow stand in the briefings. It reads no calendar you have not
+allowed by its number. With this login moss only reads. If you want, it also enters appointments in one calendar, each
+after a parent's yes (step 7, with a login of its own). It has no command to change or delete anything in Google.
 
 **Use invented appointments** until all conditions for real family data are met.
 
@@ -174,8 +175,44 @@ refuses the login, otherwise after 24 hours without a good run. What was read be
 | `andere Rechte gegeben` | Step 2.1, then step 3 and `--read` |
 | nothing is wrong | Then nobody runs `--read` often enough |
 
+## 7. Let moss enter appointments (voluntary)
+
+A parent writes "Trag am 14.2. um 10 Uhr den Zahnarzt ein", moss shows the day, the time and the title, and enters it
+after the yes. From then on it stands in the briefings of both. Google has it about two minutes later on the Pi,
+elsewhere with the next `--read`. What Google does not take is tried again every time, and the parent who asked is told
+once.
+
+**The title stands in Google Calendar in the clear, also that of a visit to the doctor:** the parents want to see it
+there. moss sends the title, the time and a number of its own, nothing else. What moss takes for health never goes to
+Claude.
+
+1. **A calendar that belongs to the moss account.** Signed in as this account create it as in step 2.4, for example
+   "moss", and share it with both parents ("See all event details"). In a calendar of yours moss enters nothing.
+2. Allow it for both: `--show`, then `--allow N --for both`.
+3. **A second login, for entering.** As in step 3, with `--login-write` instead of `--login`. Google says that moss may
+   see, change and delete the events of the calendars the moss account owns (G). moss itself only adds and looks. The
+   key lies in `~/.config/moss/google-events-token.json`. The login for reading stays as it is.
+4. Choose the calendar, here number 2, and answer `ja`:
+
+   ```sh
+   uv run python -m moss.calendar --db "$D/moss.db" --write 2
+   ```
+
+What moss has entered you change or delete in Google yourselves. If you give a visit to the doctor a new title there,
+moss treats it like any other appointment: only what it recognises as health stays away from Claude.
+
+| It says | What to do |
+|---|---|
+| `Eintragen geht nur in einem Kalender, der dem moss-Konto gehört ...` | Points 1 and 2. moss looks at this before every entry |
+| `Bitte neu anmelden mit --login-write` | Point 3 again, then `--read` |
+| `Google antwortet beim Eintragen mit Status ...` | 403: was it the moss account in point 3? Otherwise wait, moss tries again |
+| `Es warten noch Einträge auf den Kalender von vorher` | `--read` until nothing waits, then choose again |
+
+## 8. End the access
+
 **To end the access for good:** step 2.1, then `--forget` with every number from `--show`, or the appointments stay in the
-database (do `--show` first: without access it lists nothing). Last the key, with the copy a crash can leave behind:
+database (do `--show` first: without access it lists nothing). Last the key, with the copy a crash can leave behind. The
+key of step 7, `google-events-token.json`, lies in the same folder and goes the same way:
 
 ```sh
 rm -f ~/.config/moss/google-token.json ~/.config/moss/google-token.json.new

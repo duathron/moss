@@ -6,13 +6,15 @@ FEHLER=0
 
 GEHEIM=(bruecke/signal-cli chat/.config/moss/claude.env chat/.config/moss/claude-release.json daten/moss.db leben/moss
     kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json
+    kalender/.config/moss/google-events-token.json
     drive/.config/moss/google-client.json drive/.config/moss/google-drive-token.json modell)
 
 darf() { # what a service may read
     case $1 in
         bridge) sag bruecke/signal-cli ;;
         chat) sag chat/.config/moss/claude.env chat/.config/moss/claude-release.json daten/moss.db leben/moss ;;
-        calendar) sag kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json daten/moss.db ;;
+        calendar) sag kalender/.config/moss/google-client.json kalender/.config/moss/google-token.json \
+            kalender/.config/moss/google-events-token.json daten/moss.db ;;
         backup) sag daten/moss.db ;;
         upload) sag drive/.config/moss/google-client.json drive/.config/moss/google-drive-token.json ;;
         model) sag modell ;; # the folder of its socket. The chat sees it too, at another place

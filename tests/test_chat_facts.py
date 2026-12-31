@@ -602,6 +602,7 @@ PLACES = {
     "waiting",
     "asked_at",
     "stop_asking",
+    "waits_for_a_name",
 }  # what `chat.py` and `chat_plans.py` call
 
 

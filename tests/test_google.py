@@ -60,6 +60,7 @@ class Google(Family):
 
     keys: Any = Reply(200, KEYS)
     api: Any = None
+    sent: tuple[str, bytes | None] = ("", None)
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
         super().__init__(tmp_path, monkeypatch, capsys)
@@ -109,6 +110,7 @@ class Connection:
         pass
 
     def request(self, method: str, target: str, body: bytes | None, headers: dict[str, str]) -> None:
+        self._world.sent = method, body
         path, _, query = target.partition("?")
         form = urllib.parse.parse_qs(query if body is None else body.decode())
         self._world.asked.append((method, self._host, path, form, headers))
@@ -182,7 +184,7 @@ def test_the_list_and_every_request_have_the_whole_form(world: Google) -> None:
         {
             "minAccessRole": ["reader"],
             "maxResults": ["250"],
-            "fields": ["kind,nextPageToken,items(id,summary,summaryOverride)"],
+            "fields": ["kind,nextPageToken,items(id,summary,summaryOverride,accessRole)"],
         },
         {"Accept-Encoding": "identity", "Authorization": f"Bearer {HOUR}"},
     )

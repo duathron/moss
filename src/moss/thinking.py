@@ -1646,7 +1646,10 @@ def shared_calendar(conn: sqlite3.Connection, today: date, *, as_said: bool = Tr
 
     `as_said`: what a parent has said of one counts already, called off it is not there, and moved it stands on its new
     day. Nobody learns who has said it, and what was said of a parent's own calendar is not known here.
+
+    Every run begins here, so here the marks of what moss has entered reach the one place that is asked for them.
     """
+    local.here().hold(store.health_titles(conn))
     said = {(one.title, one.old_on): one for one in keep.said_dates(conn, memory.SHARED)} if as_said else {}
     found = []
     rows = store.shared_appointments(conn, (today - HALF_YEAR).isoformat(), (today + AHEAD).isoformat())

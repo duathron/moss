@@ -8,7 +8,7 @@
      "id": "familie-muster",
      "summary": "Familie Muster",
      "timeZone": "Europe/Berlin",
-     "accessRole": "reader"
+     "accessRole": "owner"
     },
     {
      "kind": "calendar#calendarListEntry",

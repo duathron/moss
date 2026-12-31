@@ -1,13 +1,16 @@
-"""The one way to Google (part V11, task 2; Drive since W10): the login, the key of the hour, two calls that only read
-calendars, and `drive_call` for the Drive.
+"""The one way to Google (part V11, task 2; Drive since W10; entering since W12): the login, the key of the hour, two
+calls that only read calendars, two for what moss enters in one of them, and `drive_call` for the Drive.
 
 `calendar.py` and `drive.py` are the only callers, `drive_call` belongs to `drive.py`. The chat process never has access
 to Google.
 
 - Two hosts, both constants: `AUTH_HOST` gives keys, `API_HOST` gives calendars and the Drive. An address that Google
   names for an upload counts only if it is on `API_HOST` too.
-- Two logins, each a `Grant` with its scope and a key file of its own: `CALENDAR` can only read, `DRIVE` reaches only
-  files that moss has made itself. If Google grants more or less, nothing is stored and nothing is read.
+- Three logins, each a `Grant` with its scope and a key file of its own: `CALENDAR` can only read, `ENTER` can write in
+  the calendars that the moss account owns, `DRIVE` reaches only files that moss has made itself. If Google grants more
+  or less, nothing is stored and nothing is read.
+- With `ENTER` moss does two things: `enter` puts one new event in, `is_entered` looks whether an event with this id is
+  there. Google would allow more with it; here is no call that changes or deletes an event.
 - On the device lie only the long-lived keys of the moss account. The key of the hour stays in memory.
 - Of an event Google is asked for exactly the fields in `EVENT_FIELDS`. Of the guests that is one entry at most, without
   a name or an address: only whether it is this calendar and what it answered.
@@ -46,11 +49,13 @@ AUTH_HOST: Final = "oauth2.googleapis.com"
 API_HOST: Final = "www.googleapis.com"
 CONSENT: Final = "https://accounts.google.com/o/oauth2/v2/auth"  # only printed, for the browser of the owner
 SCOPE: Final = "https://www.googleapis.com/auth/calendar.readonly"
+ENTER_SCOPE: Final = "https://www.googleapis.com/auth/calendar.events.owned"
 DRIVE_SCOPE: Final = "https://www.googleapis.com/auth/drive.file"  # only what was made with this very login
 UPLOAD_PATH: Final = "/upload/drive/v3/files"
 FOLDER: Final = "~/.config/moss"
 CLIENT_FILE: Final = "google-client.json"  # as the Google console gives it for a desktop program
 KEY_FILE: Final = "google-token.json"
+ENTER_KEY_FILE: Final = "google-events-token.json"
 DRIVE_KEY_FILE: Final = "google-drive-token.json"
 
 SECONDS: Final = 20.0  # for one call
@@ -63,7 +68,7 @@ MAX_LINE: Final = 8192
 
 READERS: Final = ("reader", "writerWithoutPrivateAccess", "writer", "owner")  # who sees more than "busy"
 KINDS: Final = ("default",)  # birthdays of Google are private there and stay out; moss keeps its own
-LIST_FIELDS: Final = "kind,nextPageToken,items(id,summary,summaryOverride)"
+LIST_FIELDS: Final = "kind,nextPageToken,items(id,summary,summaryOverride,accessRole)"
 EVENT_FIELDS: Final = (
     "kind,nextPageToken,accessRole,items(status,summary,start(date,dateTime),end(date,dateTime),visibility,eventType,"
     "guestsCanModify,organizer(self),attendees(self,responseStatus))"
@@ -83,10 +88,17 @@ class Grant(NamedTuple):
     scope: str
     key_file: str
     wrong: str
+    option: str = "--login"  # what the operator types for it
 
 
 CALENDAR: Final = Grant(
     SCOPE, KEY_FILE, "Google hat andere Rechte gegeben als nur Kalender lesen. Es wurde nichts gespeichert."
+)
+ENTER: Final = Grant(
+    ENTER_SCOPE,
+    ENTER_KEY_FILE,
+    "Google hat andere Rechte gegeben als nur Termine in eigenen Kalendern. Es wurde nichts gespeichert.",
+    "--login-write",
 )
 DRIVE: Final = Grant(
     DRIVE_SCOPE,
@@ -309,7 +321,7 @@ def _keys(grant: Grant, form: dict[str, str]) -> dict[str, Any]:
         raise GoogleError(str(exc), None) from None
     if status != 200:
         if status in (400, 401):  # revoked, expired, or a client that is gone
-            raise GoogleError(REFUSED, "login")
+            raise GoogleError(REFUSED.replace("--login", grant.option), "login")
         raise GoogleError(f"Google antwortet bei der Anmeldung mit Status {status}.", None)
     scope, access = found.get("scope"), found.get("access_token")
     if not isinstance(scope, str) or set(scope.split()) != {grant.scope}:
@@ -322,7 +334,9 @@ def _keys(grant: Grant, form: dict[str, str]) -> dict[str, Any]:
 def access(grant: Grant = CALENDAR) -> str:
     """The key of the hour."""
     client = _client()
-    refresh = _private(grant.key_file, "moss ist nicht bei Google angemeldet. Bitte --login.").get("refresh_token")
+    refresh = _private(grant.key_file, f"moss ist nicht bei Google angemeldet. Bitte {grant.option}.").get(
+        "refresh_token"
+    )
     if not isinstance(refresh, str) or not _VISIBLE.fullmatch(refresh):
         raise GoogleError(f"{grant.key_file} ist unbrauchbar.", "login")
     return str(_keys(grant, client | {"grant_type": "refresh_token", "refresh_token": refresh})["access_token"])
@@ -358,6 +372,10 @@ def calendars(key: str) -> Iterator[dict[str, Any]]:
     return _pages(key, "users/me/calendarList", query, "calendar#calendarList")
 
 
+def _events_of(source_id: str) -> str:
+    return f"calendars/{urllib.parse.quote(source_id, safe='')}/events"
+
+
 def events(key: str, source_id: str, first: date, last: date) -> Iterator[dict[str, Any]]:
     """The events of these days, each date of a series for itself."""
     query = [
@@ -369,11 +387,38 @@ def events(key: str, source_id: str, first: date, last: date) -> Iterator[dict[s
         *(("eventTypes", kind) for kind in KINDS),
         ("fields", EVENT_FIELDS),
     ]
-    path = f"calendars/{urllib.parse.quote(source_id, safe='')}/events"
-    for page in _pages(key, path, query, "calendar#events"):
+    for page in _pages(key, _events_of(source_id), query, "calendar#events"):
         if page.get("accessRole") not in READERS:  # only "busy" is shared now: that is no empty calendar
             raise GoogleError("Der Kalender ist nicht mehr zum Lesen geteilt.")
         yield page
+
+
+# ---- entering ----------------------------------------------------------------------------------------------------
+
+
+def is_entered(key: str, source_id: str, event_id: str) -> bool:
+    """Is there an event with this id? Also one that a parent has deleted since: it was entered."""
+    target = f"/calendar/v3/{_events_of(source_id)}/{event_id}?fields=id"
+    answer = _call("GET", API_HOST, target, None, {"Authorization": f"Bearer {key}"}, MAX_KEY_ANSWER)
+    if answer.status in (404, 410):
+        return answer.status == 410
+    return _is_that_event(answer, event_id)
+
+
+def enter(key: str, source_id: str, event: dict[str, Any]) -> None:
+    """One new event. If the answer gets lost, only `is_entered` can say whether it is there."""
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    body = json.dumps(event).encode()
+    answer = _call("POST", API_HOST, f"/calendar/v3/{_events_of(source_id)}?fields=id", body, headers, MAX_KEY_ANSWER)
+    if not _is_that_event(answer, event["id"]):
+        raise GoogleError(USELESS)
+
+
+def _is_that_event(answer: Answer, event_id: str) -> bool:
+    if answer.status != 200:
+        text = f"Google antwortet beim Eintragen mit Status {answer.status}."
+        raise GoogleError(text, "login" if answer.status == 401 else "unreadable")
+    return object_in(answer.body).get("id") == event_id
 
 
 def drive_call(

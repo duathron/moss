@@ -9,7 +9,15 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
 from moss import chat_facts, chat_plans, confirm, keep, memory, pilot, receipt, state, store
-from moss.cli_text import CHANGE_TEXT, CROSSED_TEXT, NOT_BACK_TEXT, NOTHING_BACK_TEXT, WAY_OUT_TEXT, quote
+from moss.cli_text import (
+    CHANGE_TEXT,
+    CROSSED_TEXT,
+    NOT_BACK_TEXT,
+    NOT_ENTERED_BACK_TEXT,
+    NOTHING_BACK_TEXT,
+    WAY_OUT_TEXT,
+    quote,
+)
 from moss.scheduler import TZ
 
 if TYPE_CHECKING:
@@ -35,6 +43,8 @@ def claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: K
                 return NOTHING_BACK_TEXT
             if chat_plans.has_plan(member_id) and (last is None or last.kind == "plan"):
                 return None
+            if last is not None and last.about == "enter":
+                return NOT_ENTERED_BACK_TEXT
             way_out = None if last is None or last.kind != "info" else last.thing
             text = CHANGE_TEXT if last is not None and last.about == "setting" else WAY_OUT_TEXT
             return NOT_BACK_TEXT + ("" if way_out is None else text.format(how=way_out))

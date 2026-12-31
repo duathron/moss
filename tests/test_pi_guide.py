@@ -94,6 +94,7 @@ STEPS = {
     "Datei von Google": "offen",
     "Anmeldung beim Kalender": "offen",
     "Kalender": "offen",
+    "Termine eintragen": "freiwillig",
     "moss": "offen",
     "Sicherung": "offen",
     "Google Drive": "freiwillig",
@@ -119,13 +120,14 @@ def all_done(pi) -> None:
     with_family(pi)
     (pi.folder / "etc/moss/sicherung.asc").write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\nMuster\n")
     texts = {"chat": ("claude.env", "claude-release.json"), "drive": ("google-drive-token.json",)}
-    texts["kalender"] = ("google-client.json", "google-token.json")
+    texts["kalender"] = ("google-client.json", "google-token.json", "google-events-token.json")
     for service, names in texts.items():
         for name in names:
             path = pi.data / service / ".config/moss" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}")
     calendar(pi, "INSERT INTO calendar (id, source_id, read_at) VALUES (1, 'familie-muster', 1)")
+    calendar(pi, "INSERT INTO calendar_target (one, calendar_id) VALUES (1, 1)")
     (pi.outbox / time.strftime("moss-%Y%m%dT%H%M%SZ.db.gpg", time.gmtime())).touch()
     for name in ("moss-stand/upload/gut", "moss-abholen/angekommen"):
         path = pi.folder / "var/lib" / name
@@ -175,16 +177,28 @@ def test_and_a_step_that_fails_does_not_end_it(pi, key):  # noqa: F811
         *("ja",),  # file of Google
         *("ja", "ja"),  # the login fails once
         *("ja", "ja", "1", "ja", "ja", "3", "nein", "1", "ja", ""),  # one for both, one for the first parent
+        *("nein",),  # to enter appointments
         *["ja"] * 4,  # start, backup, Drive, the Mac that fetches
     )
     said = guide(pi, *answers, folder=folder)
     left = {"Abholen durch den Mac": "nicht zu sehen", "Sprachmodell": "freiwillig"}  # it has not fetched yet
+    left["Termine eintragen"] = "freiwillig"
     assert states(said)[1] == DONE | left
     assert headings(said) == [one for one in STEPS if one not in FAMILY]
     assert "Google hat nicht geantwortet" in part(said, "Anmeldung beim Kalender")
     assert "8765:127.0.0.1:8765" not in said  # the tunnel is open
     assert "Nicht alles war zu sehen: Abholen durch den Mac." in said
     assert "sk-ant-kunstwort" not in said + (pi.folder / "calls.jsonl").read_text()
+
+
+def test_entering_appointments_needs_a_login_and_a_calendar_of_moss(pi):
+    all_done(pi)
+    token = pi.data / "kalender/.config/moss/google-events-token.json"
+    token.rename(pi.folder / "gone")
+    calendar(pi, "DELETE FROM calendar_target")
+    said = guide(pi, "ja", "ja", "2", "ja", "1", "ja")  # the second one does not belong to moss
+    assert [one["Termine eintragen"] for one in states(said)] == ["freiwillig", "fertig"]
+    assert "der dem moss-Konto gehört" in part(said, "Termine eintragen") and token.exists()
 
 
 def test_where_all_is_done_it_asks_and_changes_nothing(pi):
@@ -207,13 +221,15 @@ def test_what_cannot_be_seen_leads_to_no_backup_and_is_not_nothing(pi):
     all_done(pi)
     (pi.deploy / "look.py").write_text("raise SystemExit(1)\n")
     said = guide(pi)
-    hidden = {*FAMILY, "Anmeldung beim Kalender", "Kalender"}
+    hidden = {*FAMILY, "Anmeldung beim Kalender", "Kalender", "Termine eintragen"}
     assert states(said)[0] == DONE | dict.fromkeys(hidden, "nicht zu sehen")
     assert "mossd restore" not in said.split("Das kann nur ein Mensch")[0]
     assert "mossd reset" not in said
-    assert said.count("noch einmal: sudo mossd setup") == 4  # `status` does not show these parts
+    assert said.count("noch einmal: sudo mossd setup") == 5  # `status` does not show these parts
     assert "Mehr ist nicht zu tun" not in said
-    assert "Nicht alles war zu sehen: Signal-Konto, Eltern, Anmeldung beim Kalender, Kalender." in said
+    assert (
+        "Nicht alles war zu sehen: Signal-Konto, Eltern, Anmeldung beim Kalender, Kalender, Termine eintragen." in said
+    )
 
 
 @pytest.mark.parametrize(

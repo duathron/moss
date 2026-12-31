@@ -1,5 +1,5 @@
 [Unit]
-Description=moss: read the calendar
+Description=moss: read the calendar and enter what waits
 After=time-sync.target
 
 [Service]

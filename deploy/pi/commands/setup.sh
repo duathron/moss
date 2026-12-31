@@ -15,7 +15,7 @@ KOMMT=${1:-}
     halt "Diesen Ordner kenne ich nicht. Hier auf dem Pi reicht: sudo mossd setup"
 WER=${SUDO_USER:-NAME}
 [[ $WER =~ ^[a-z_][a-z0-9_-]*$ ]] || WER=NAME
-SCHRITTE=(bereich abgebrochen einrichtung schluessel konto name eltern claude freigabe google anmeldung kalender moss
+SCHRITTE=(bereich abgebrochen einrichtung schluessel konto name eltern claude freigabe google anmeldung kalender eintragen moss
     sicherung drive mac modell)
 
 schritt() { # TITEL; WOZU: one sentence; DAVOR: what must be done first; DATEI: what the Mac brings, and WOHER it has it
@@ -65,11 +65,16 @@ Halte Account ID und Recovery Key aus dem Passwortmanager bereit."
             ;;
         anmeldung)
             TITEL="Anmeldung beim Kalender" DAVOR="google jemand"
-            WOZU="moss liest eure Termine, ändern kann es dort nichts. Nimm im Browser das Konto von moss, nicht dein eigenes."
+            WOZU="Mit dieser Anmeldung liest moss eure Termine, ändern kann es damit nichts. Nimm im Browser das Konto von moss, nicht dein eigenes."
             ;;
         kalender)
             TITEL="Kalender" DAVOR="anmeldung"
             WOZU="moss liest nur Kalender, die du hier erlaubst."
+            ;;
+        eintragen)
+            TITEL="Termine eintragen" DAVOR="kalender"
+            WOZU="moss trägt dann Termine in euren gemeinsamen Kalender ein, immer erst nach eurem Ja. Ändern und löschen
+wird es dort nichts. Der Kalender muss dem moss-Konto gehören: docs/calendar.md, Schritt 7. Es geht auch ohne."
             ;;
         moss)
             TITEL="moss" DAVOR="abgebrochen konto jemand"
@@ -251,6 +256,22 @@ Anmeldung das falsche Konto: docs/calendar.md, Schritt 3."
         [[ $KALENDER != 0 ]] || return 5
     fi
     mach calendar read
+}
+tu_eintragen() {
+    local nummer
+    if [[ $ZUSTAND == frei ]]; then
+        tunnel
+        mach calendar login-write || return 1
+        pruefe_eintragen
+    fi
+    if [[ $ZUSTAND == offen ]]; then
+        mach calendar show || return 1
+        frag_sichtbar nummer "In welchen davon soll moss eintragen? Die Nummer (leer = später)"
+        [[ -n $nummer ]] || return 5
+        mach calendar write "$nummer"
+        return
+    fi
+    [[ $ZUSTAND == fertig ]] || mach calendar read
 }
 tu_moss() {
     local ende=$((SECONDS + GEDULD)) # after that the reason is not the start

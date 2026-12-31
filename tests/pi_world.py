@@ -163,9 +163,10 @@ elif name == "systemd-run" and args[-1] == "modell":  # the path of its socket w
 elif name == "systemd-run":
     at = args.index("--")
     if is_there("google") and {"moss.calendar", "moss.drive"} & set(args):  # Google: a file instead of the network
-        if "--login" in args:
+        if "--login" in args or "--login-write" in args:
             home = next(one for one in args if one.startswith("Environment=HOME=")).split("=", 2)[2]
             token = "google-drive-token.json" if "moss.drive" in args else "google-token.json"
+            token = "google-events-token.json" if "--login-write" in args else token
             if is_there("login-fails"):  # once
                 os.rename(world / "login-fails", world / "login-failed")
                 sys.exit("moss-calendar: Google hat nicht geantwortet. Bitte noch einmal.")
@@ -191,7 +192,7 @@ elif name == "systemd-run":
     folder = env["TMPDIR"] = tempfile.mkdtemp(prefix="pi-", dir="/tmp")  # PrivateTmp
     line = b""
     # Python would take all that is in a pipe, not only its line as at a terminal.
-    if "--allow" in args and not os.isatty(0):
+    if {"--allow", "--write"} & set(args) and not os.isatty(0):
         while not line.endswith(b"\n") and (letter := os.read(0, 1)):
             line += letter
     status = subprocess.run(args[at + 1:], env=env, **({"input": line} if line else {})).returncode

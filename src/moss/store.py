@@ -9,6 +9,7 @@ import errno
 import fcntl
 import logging
 import os
+import secrets
 import sqlite3
 import stat
 from collections.abc import Callable, Collection, Iterator
@@ -678,6 +679,42 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
   CHECK ((asked_of IS NULL) = (asked_on IS NULL))
 ) STRICT""",
     ),
+    (  # part W12-1: moss enters an appointment in one calendar of both parents, after the yes of one of them
+        # the one calendar that an operator has chosen for it. `problem`: of the last try, if it did not work
+        """CREATE TABLE calendar_target (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+  problem TEXT CHECK (problem IN ('login', 'refused', 'unreadable'))
+) STRICT""",
+        # `event_id`: made here, so that a second try cannot make a second entry. `minutes`: without them it is a whole
+        # day. `health`: its words never go to Claude, also once Google has it. `there_at`: when moss knew that Google
+        # has it. `told_on`: when the one who asked for it has read that this takes longer
+        f"""CREATE TABLE entered (
+  id INTEGER PRIMARY KEY,
+  calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL UNIQUE CHECK (length(event_id) BETWEEN 5 AND 1024 AND event_id NOT GLOB '*[^a-v0-9]*'),
+  member_id INTEGER NOT NULL REFERENCES member(id),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
+  day TEXT NOT NULL CHECK ({_is_day("day")}),
+  at TEXT CHECK (at IS NULL OR (octet_length(at) = 5 AND at GLOB '[0-2][0-9]:[0-5][0-9]' AND at < '24')),
+  minutes INTEGER CHECK (minutes BETWEEN 1 AND 1440),
+  health INTEGER NOT NULL CHECK (health IN (0, 1)),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  there_at INTEGER CHECK (there_at BETWEEN 0 AND 253402300799),
+  told_on TEXT CHECK (told_on IS NULL OR ({_is_day("told_on")})),
+  CHECK ((at IS NULL) = (minutes IS NULL))
+) STRICT""",
+        # as before, with one more kind. A check cannot be changed in place
+        "ALTER TABLE gathered RENAME TO gathered_before",
+        """CREATE TABLE gathered (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('thoughts', 'later', 'away', 'care', 'forget', 'goes', 'enter')),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  content TEXT CHECK (content IS NULL OR length(content) BETWEEN 1 AND 100000)
+) STRICT""",
+        "INSERT INTO gathered SELECT * FROM gathered_before",
+        "DROP TABLE gathered_before",
+    ),
 )
 
 
@@ -1154,6 +1191,7 @@ def replace_appointments(
 
     `compare` gets the old and the new rows in the same transaction, once the new ones are stored. If it fails, only
     what it did is undone, what this calendar has said about moved dates goes, and the log gets the type of the error.
+    What moss has entered and this reading, begun at `now`, could not find there yet stays beside it.
     """
     with _writing(conn):
         # the number alone is not enough: after a `--forget` another calendar may have it, for another reader
@@ -1165,18 +1203,19 @@ def replace_appointments(
             return
         old = conn.execute("SELECT day, last_day, at, title FROM appointment WHERE calendar_id = ?", (calendar.id,))
         before = old.fetchall()
+        found = dict.fromkeys((*found, *_not_there_yet(conn, calendar.id, now)))
         gone, both_knew = set(before) - set(found), goes_dates(conn)
         conn.execute("DELETE FROM appointment WHERE calendar_id = ?", (calendar.id,))
         conn.executemany(
             "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)",
-            [(calendar.id, *row) for row in dict.fromkeys(found)],
+            [(calendar.id, *row) for row in found],
         )
         has_caught_up = _drop_said(conn, calendar.id, now)
         has_caught_up |= _follow_goes(conn, calendar, both_knew, now)
         if compare is not None:
             conn.execute("SAVEPOINT compare")
             try:
-                compare(before, tuple(dict.fromkeys(found)))
+                compare(before, tuple(found))
             except Exception as exc:
                 if not conn.in_transaction:  # SQLite has undone everything itself: there are no new rows either
                     raise
@@ -1324,3 +1363,122 @@ def shared_appointments(conn: sqlite3.Connection, first: str, last: str) -> tupl
         {"first": first, "last": last},
     )
     return tuple(rows.fetchall())
+
+
+# ---- what moss enters itself (part W12-1) ------------------------------------------------------------------------
+# From the yes on an entry is an appointment like every other one, so it stands in `appointment` too. A reading of its
+# calendar takes the place of that row, as soon as Google has it.
+
+
+@dataclass(frozen=True, repr=False)
+class Entered:
+    """One that a parent has said yes to and that waits for Google. `minutes`: None with `at`, a whole day."""
+
+    id: int
+    calendar_id: int
+    event_id: str
+    title: str
+    day: str
+    at: str | None
+    minutes: int | None
+
+
+type TargetProblem = Literal["login", "refused", "unreadable"]
+
+
+def target_calendar(conn: sqlite3.Connection) -> Calendar | None:
+    """The one calendar moss may enter something in: chosen by an operator, and still for both parents."""
+    row = conn.execute("SELECT calendar_id FROM calendar_target").fetchone()
+    return next((one for one in calendars(conn) if row == (one.id,) and one.member_id is None), None)
+
+
+def set_target(conn: sqlite3.Connection, number: int) -> bool:
+    """False: it is not for both parents, or something still waits for another calendar and could end up in both."""
+    with _writing(conn):
+        is_shared = conn.execute("SELECT 1 FROM calendar WHERE id = ? AND member_id IS NULL", (number,)).fetchone()
+        if is_shared is None or any(one.calendar_id != number for one in waiting_entries(conn)):
+            return False
+        conn.execute("INSERT OR REPLACE INTO calendar_target (one, calendar_id) VALUES (1, ?)", (number,))
+    return True
+
+
+def target_problem(conn: sqlite3.Connection) -> TargetProblem | None:
+    """Why the last try to enter something did not work."""
+    row = conn.execute("SELECT problem FROM calendar_target").fetchone()
+    return None if row is None else row[0]
+
+
+def set_target_problem(conn: sqlite3.Connection, problem: TargetProblem | None) -> None:
+    conn.execute("UPDATE calendar_target SET problem = ?", (problem,))
+
+
+def enter_appointment(
+    conn: sqlite3.Connection,
+    member_id: int,
+    row: AppointmentRow,
+    minutes: int | None,
+    now: int,
+    *,
+    health: bool,
+) -> bool:
+    """After the yes, in the transaction of the caller. False: there is no calendar for it any more."""
+    if (calendar := target_calendar(conn)) is None:
+        return False
+    day, _, at, title = row
+    conn.execute(
+        "INSERT INTO entered (calendar_id, event_id, member_id, title, day, at, minutes, health, asked_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (calendar.id, f"moss{secrets.token_hex(16)}", member_id, title, day, at, minutes, health, now),
+    )
+    conn.execute(
+        "INSERT INTO appointment (calendar_id, day, last_day, at, title) VALUES (?, ?, ?, ?, ?)", (calendar.id, *row)
+    )
+    return True
+
+
+def waiting_entries(conn: sqlite3.Connection) -> tuple[Entered, ...]:
+    rows = conn.execute(
+        "SELECT id, calendar_id, event_id, title, day, at, minutes FROM entered WHERE there_at IS NULL ORDER BY id"
+    )
+    return tuple(Entered(*row) for row in rows)
+
+
+def set_there(conn: sqlite3.Connection, number: int, now: int) -> None:
+    conn.execute("UPDATE entered SET there_at = ? WHERE id = ?", (now, number))
+
+
+def _not_there_yet(conn: sqlite3.Connection, calendar_id: int, read_from: int) -> list[AppointmentRow]:
+    rows = conn.execute(
+        "SELECT day, NULL, at, title FROM entered WHERE calendar_id = ? AND ifnull(there_at, ?) >= ?",
+        (calendar_id, read_from, read_from),
+    )
+    return rows.fetchall()
+
+
+def late_entries(conn: sqlite3.Connection, member_id: int, before: int) -> tuple[Entered, ...]:
+    """What this parent has said yes to before that time, and Google still does not have. Each is told once."""
+    late = conn.execute(
+        "SELECT id FROM entered WHERE member_id = ? AND asked_at <= ? AND there_at IS NULL AND told_on IS NULL",
+        (member_id, before),
+    ).fetchall()
+    return tuple(one for one in waiting_entries(conn) if (one.id,) in late)
+
+
+def set_late_told(conn: sqlite3.Connection, numbers: Collection[int], today: str) -> None:
+    conn.executemany("UPDATE entered SET told_on = ? WHERE id = ?", [(today, number) for number in numbers])
+
+
+def health_titles(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Of the entries about health, also of those that Google has: no word of them goes to Claude."""
+    return tuple(title for (title,) in conn.execute("SELECT DISTINCT title FROM entered WHERE health = 1"))
+
+
+def drop_old_entries(conn: sqlite3.Connection, now: int) -> None:
+    """Those of a day that no reading fetches any more: their appointment is gone, so nothing needs their mark."""
+    first = (datetime.fromtimestamp(now, TZ).date() - CALENDAR_BACK).isoformat()
+    if conn.execute("SELECT 1 FROM entered WHERE there_at IS NOT NULL AND day < ?", (first,)).fetchone() is None:
+        return
+    with _writing(conn):
+        conn.execute("DELETE FROM entered WHERE there_at IS NOT NULL AND day < ?", (first,))
+        _mark_scrub(conn)
+    scrub(conn)

@@ -54,6 +54,8 @@ NOTHING = {
     "Wer macht mehr?": "Wer was gemacht hat, zähle ich nicht. Zu verteilen ist gerade nichts.",
     "Wer macht die Unterkunft?": "Zu „Unterkunft“ ist bei mir nichts offen.",
     "Wann ist die Unterkunft?": f"Zu „Unterkunft“ steht bei mir nichts.\n{NO_CALENDAR}",
+    "Haben wir schon was für die Unterkunft?": "Zu „Unterkunft“ steht bei mir nichts.",
+    "Was fehlt für die Unterkunft?": "Da komme ich nicht mit.",  # nothing here is about that
     "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
     "erledigt": "Gerade wartet nichts auf dich.",
 }
@@ -64,12 +66,12 @@ def test_no_answer_says_nothing_while_a_proposal_waits(room: Room, question: str
     assert room.say(question).startswith(NOTHING[question])  # without a proposal
     number = room.propose("Ostsee über Ostern")
     hidden = [room.say(question, me) for me in (M1, M2)]  # nobody has been shown it: neither named nor hinted at
-    assert all(said.startswith(NOTHING[question]) and "Ostsee" not in said for said in hidden)
     seen(room.conn, number, M1)
     line = f"Ein Vorschlag wartet noch auf deine Antwort: Ostsee über Ostern ({number}). Mehr dazu: zeig {number}"
     said = room.say(question)
     assert said.endswith(line) and "nichts" not in said, said
-    assert room.say(question, M2) == hidden[1]
+    hidden.append(room.say(question, M2))  # the other parent still has not
+    assert all(one.startswith(NOTHING[question]) and "Ostsee" not in one and "wartet noch" not in one for one in hidden)
 
 
 def test_two_proposals_have_a_part_of_their_own_and_one_hint(room: Room) -> None:

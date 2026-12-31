@@ -918,6 +918,16 @@ def hanging_calendar() -> None:
         give("Kino", "Zoo")
         check("the next time reads it again, by itself", wait(lambda: stored() == "Kino Zoo", 20), journal(unit))
         run("systemctl", "stop", f"{unit}.timer", unit)
+    with changed(f"{unit}.service", hangs + "10min\n"):  # only the sign of the chat starts it now
+        give("Museum")
+        run("systemctl", "restart", f"{unit}.path")
+        time.sleep(3)
+        check("null: without the sign nothing is read", stored() == "Kino Zoo", stored())
+        for title in ("Museum", "Theater"):  # the file stays, so the second time it is there already
+            give(title)
+            step("chat", f"touch {DATA}/daten/eintragen")
+            check("the sign of the chat starts the calendar", wait(lambda t=title: stored() == t, 20), journal(unit))
+            wait(lambda: show(unit, "ActiveState") == "inactive", 10)
     done = step("calendar", f"{command} --forget 1")
     check("the calendar of this row is gone again", done.returncode == 0, done.stderr)
     run("systemctl", "reset-failed", unit)
@@ -961,7 +971,7 @@ def stop() -> None:
         took = time.monotonic() - at
         check(f"stop ends within 100 seconds all the same ({took:.1f} s)", 90 < took < 100)
     run("systemctl", "reset-failed", "moss-bridge", "moss-chat")
-    units = ("moss-bridge", "moss-chat", "moss-calendar", *timers)
+    units = ("moss-bridge", "moss-chat", "moss-calendar", "moss-calendar.path", *timers)
     states = {unit: show(unit, "ActiveState") for unit in units}
     check("everything stands still, the timers too", set(states.values()) <= {"inactive", "failed"}, states)
     for unit in timers[:2]:

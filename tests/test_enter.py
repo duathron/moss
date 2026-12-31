@@ -392,6 +392,23 @@ def test_zurueck_says_where_it_can_be_taken_back(world: Shared) -> None:
     assert "selbst im Google Kalender" in world.home("zurück")
 
 
+def test_the_protocol_has_no_title(world: Shared) -> None:
+    home = world.home
+    home("Protokoll an")
+    for text in (
+        "Trag Quastenflosser am 14.2. ein",
+        "um 10",
+        "ja",
+        "Trag Quastenflosser am 15.2. um 9 Uhr ein",
+        "nein",
+    ):
+        home(text)
+    home("Der Kuchen fürs Fest liegt schon im Schrank")
+    said = home("Protokoll")
+    assert "Quastenflosser" not in said and "ausgelassen" in said
+    assert "Der Kuchen fürs Fest" in said  # null control
+
+
 # ---- point 8: the reminder the small model has read --------------------------------------------------------------
 
 

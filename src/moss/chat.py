@@ -213,7 +213,7 @@ class _Turn:
     is_kind: bool = False  # only a kind word: whatever moss has asked is still asked
     is_kept: bool = False  # "privat: …", or the answer to a question of moss about such a message
     is_only_a_wish: bool = False  # "das ist privat" and nothing else: no list may go to Claude with it
-    is_entering: bool = False  # it is about an appointment for the calendar
+    is_entering: bool = False  # it is about an appointment for the calendar: no word of it is in the protocol
 
 
 def when_text(at: datetime) -> str:
@@ -1172,7 +1172,7 @@ def _write_down(
     if was is None or turn.reply is None or turn.is_protocol:
         return None
     asked = _has_asked(conn, member_id, now, turn)
-    is_kept = sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
+    is_kept = turn.is_entering or sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
     heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept)
     protocol.note(conn, member_id, now, was, heard)
     return None
@@ -1317,8 +1317,10 @@ def respond(
             if (how := _way_out(answered)) is not None:
                 own = answered.saved_id if answered.for_member is None else None
                 turn.said = receipt.LastText("info", now_ts, own, thing=how)
-            elif answered.done is not None and answered.done.kind == "enter" and answered.done.days:
-                turn.said = receipt.LastText("info", now_ts, about="enter")
+            elif answered.done is not None and answered.done.kind == "enter":
+                turn.is_entering = True
+                if answered.done.days:
+                    turn.said = receipt.LastText("info", now_ts, about="enter")
         waited = partial(chat_talk.go_on_waiting, conn, member_id, now_ts, engine, send_now)
         more = "\n".join(filter(None, (more, _safely(conn, member_id, waited, None)))) or None
         core = _with_the_mark(conn, member_id, now_ts, turn, core)

@@ -435,7 +435,7 @@ COMMANDS = {
     "Pause": "Gut, bis 11:00 Uhr ist Ruhe",
     "Weiter": "Da bin ich wieder.",
     "Einspielen": "So habe ich euch verstanden.",
-    "Feedback: Termin wird nicht richtig erkannt": "Danke, ist notiert.",
+    "Feedback: Termin wird nicht richtig erkannt": "Danke, dein Feedback ist notiert.",
 }
 
 

@@ -228,6 +228,7 @@ _SPOKEN: Final = (
     chat_over.TOO_LATE_TEXT,
     chat_over.TWO_TIMES_TEXT,
     chat_plans.NOTHING_CHANGED,
+    chat_plans.NOTHING_UNDER_TEXT,
     chat_plans.SHOW_ALL,
     chat_plans.NO_MATCH_TEXT,
     chat_plans.NOT_ASSIGNED_TEXT,
@@ -421,18 +422,23 @@ def _is_for_one(words: str, text: str, names: Sequence[privacy.Name], reader: th
     )
 
 
-def is_confidential(conn: sqlite3.Connection, member_id: int, now: int, text: str) -> bool:
-    """Is this text about health, a present or something private, as far as moss can tell now? In doubt it is. The small
-    model is asked too."""
+def is_confidential(
+    conn: sqlite3.Connection, member_id: int, now: int, text: str, *, offered: tuple[str, ...] = ()
+) -> bool:
+    """Is this text about health, a present or something private, as far as moss can tell now? In doubt it is, also if
+    the small model should say something and does not. `offered`: thoughts that wait for a yes and count for nothing,
+    because they are only the last message, which nobody has understood."""
     names, _ = family.for_filter(conn, member_id)
     private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
-    things = {*private.kept, *private.offered, *private.gathered, *_recent(member_id, now)}
+    gathered = private.gathered - {*offered}
+    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now)}
     return (
         _is_for_one(" ".join(chat_plans._words(text)), text, names, thinking.Reader(names))
         or tells(text, things, private.people)
         or _begins_with(leakcheck.fold(text), private.hidden)
         or privacy.is_health(text, names)
         or local.here().health(text)
+        or local.here().is_unsaid(text)
     )
 
 
@@ -639,7 +645,10 @@ def claim(
 
 def ask_again(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """The offer to keep these thoughts once more, now as the last question of moss."""
-    thoughts = _waiting.pop(member_id, ())
+    return offer_again(conn, member_id, _waiting.pop(member_id, ()), now)
+
+
+def offer_again(conn: sqlite3.Connection, member_id: int, thoughts: tuple[str, ...], now: int) -> str | None:
     if not thoughts or not confirm.gather(conn, member_id, memory.Gathered("thoughts", thoughts), now):
         return None
     return ONCE_MORE_TEXT.format(thoughts=", ".join(map(quote, thoughts)))

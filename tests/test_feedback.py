@@ -14,21 +14,23 @@ import pytest
 from confirm_world import M1, M2, World
 from llm_world import ScriptedClaude
 from local_world import Small
-from memory_world import person
+from memory_world import active, person, plan
 from test_agenda import add, at
 from test_protocol import DAY
 from test_settling import Claude, Home
 from test_signal_chat import Chat, chat  # noqa: F401 - the fixture
 
-from moss import admin, cli_text, feedback, local, protocol, protocol_file, receipt, scheduler
+from moss import admin, cli_text, feedback, keep, local, memory, protocol, protocol_file, receipt, scheduler, settling
+from moss import chat as talk
 from moss.brain import Reading
 from moss.claude import Failed
 
 FIRST = feedback.NOTED_TEXT + feedback.WHO_READS_TEXT
 ASKS = "Soll ich deine Nachricht davor dazulegen?"
-# Nobody understands it without Claude: moss offers to keep it as a thought, and that question has to be over first.
+# Nobody understands it without Claude: moss offers to keep it as a thought.
 ODD = "Mika braucht irgendwas mit Turnschuhen glaub ich"
 ODD_THERE = "KIND_1 braucht irgendwas mit Turnschuhen glaub ich"
+ONCE_MORE = protocol.ONCE_MORE_TEXT.format(thoughts=f"„{ODD}“")
 
 
 class Room(Home):
@@ -86,7 +88,13 @@ def test_which_sentence_is_feedback(room: Room) -> None:
     for text, kept in (
         ("Feedback: Termin wird nicht richtig erkannt", "Termin wird nicht richtig erkannt"),
         ("feedback termin wird nicht richtig erkannt", "termin wird nicht richtig erkannt"),
-        ("Rückmeldung: am Freitag um 9 kam nichts", "am Freitag um 9 kam nichts"),
+        ("Feedback: Kita bis Freitag abgeben", "Kita bis Freitag abgeben"),  # with the colon it always counts
+        ("Hallo moss, Feedback: am Freitag um 9 kam nichts", "am Freitag um 9 kam nichts"),
+        ("feedback du nervst", "du nervst"),
+        ("Feedback. Du verstehst mich nicht", "Du verstehst mich nicht"),
+        ("Feedback, das Briefing kommt zu früh", "das Briefing kommt zu früh"),
+        ("Feedback alles gut soweit", "alles gut soweit"),
+        ("Rückmeldung zu viele Fragen", "zu viele Fragen"),
         ("Fedback:zu viele Fragen", "zu viele Fragen"),
         ("Feedback zum Wochenbriefing, viel zu lang", "zum Wochenbriefing, viel zu lang"),
         ("Feedbak zu viele Fragen", "zu viele Fragen"),
@@ -98,18 +106,103 @@ def test_which_sentence_is_feedback(room: Room) -> None:
         "Feedback an die Lehrerin schicken",
         "Feedback zu Mikas Referat war gut",
         "Feedback Elternabend ausfüllen",
-        "Feedback Kita morgen",
+        "Feedback Lehrerin nicht vergessen",
+        "Feedback zu spät abgegeben",
         "Feedback von Jonas zur Einladung war gut",
-        "Feedback Elternbeirat trifft sich Montag",
         "Rückmeldung Klassenfahrt abgeben",
         "Rückbildung: Kurs bezahlen",
         "Erinnere mich morgen um 9 an das Feedback",
         "Kopf leeren: Feedback, Turnbeutel",
     ):
         assert feedback.meant(text, room.now) is None, text
-    assert room.say("Feedback:") == room.say("Feedback: …") == feedback.WHAT_TEXT and not room.path.exists()
+    for text in (
+        "Feedback Kita war gut",
+        "Feedback Musikschule steht noch aus",
+        "Feedback Elternvertreter wird erwartet",
+        "Feedback Kita morgen",
+        "Feedback\nMilch\nBrot",
+        "Rückmeldung: Klassenfahrt bis Freitag abgeben",
+        "Feedback Termin am 14. Februar wird nicht erkannt",
+        "Feedback geht nicht",
+        "Feedback Kalender: Termin fehlt",
+        "Feedback Erinnerung an Mika schicken",
+    ):
+        assert (found := feedback.meant(text, room.now)) is not None and found.kind == "unsure", text
+    assert (
+        room.say("Feedback:")
+        == room.say("Feedback: …")
+        == room.say("Ich möchte Feedback geben")
+        == (feedback.WHAT_TEXT)
+    )
+    assert not room.path.exists()
     long = room.say("Feedback: " + "zu lang " * 200)
     assert "1000 Zeichen, deins hat 1599" in long and not room.path.exists()
+
+
+def test_in_doubt_moss_asks_and_nothing_is_lost(room: Room) -> None:
+    claude = ScriptedClaude(Reading("erinnerung", "morgen um 9 Uhr", "Elternbeirat"))
+    ask = "Feedback Elternbeirat trifft sich morgen um 9 Uhr"
+    assert room.say(ask, claude=claude) == feedback.UNSURE_TEXT
+    assert claude.reads == 0 and not room.path.exists()
+    assert room.later("nein", claude=claude).startswith("Soll ich dich am Mi, 03.02.2027 um 09:00 Uhr")
+    assert room.later("ja").startswith("Gut, ich erinnere dich") and not room.path.exists()
+    # a yes stores it without the word, and the message before it can still be laid beside
+    room.odd()
+    assert room.later("Feedback geht nicht") == feedback.UNSURE_TEXT
+    said = room.later("ja")
+    assert said.startswith(FIRST) and ASKS in said and room.later("ja") == feedback.BESIDE_TEXT
+    assert "„geht nicht“" in room.say("Feedback") and ODD_THERE in room.bytes
+    # nothing but a yes or no at once is an answer to it
+    for answer, minutes in (("später", 1), ("ja", 11), ("Was ist offen?", 1)):
+        assert room.later("Feedback Girlande steht aus", 20) == feedback.UNSURE_TEXT
+        assert feedback.NOTED_TEXT not in room.later(answer, minutes) + room.later("ja"), answer
+    assert "Girlande" not in room.bytes
+    # beside another question it takes no yes of its own
+    assert room.later("Erinnere mich morgen um 15 Uhr an das Paket").startswith("Soll ich dich")
+    assert room.later("Feedback Girlande steht aus") == feedback.UNSURE_ALONE_TEXT
+    assert room.later("ja").startswith("Gut, ich erinnere dich") and "Girlande" not in room.bytes
+    # after midnight a "morgen" in it would be another day
+    room.now = int(at("02-04 23:58").timestamp())
+    assert room.say(ask) == feedback.UNSURE_TEXT and room.later("nein", 4) == feedback.ONCE_MORE_TEXT
+
+
+def test_right_after_not_being_understood(room: Room) -> None:
+    """The usual moment: moss has just offered to keep that sentence as a thought. That offer stands aside for the
+    question about the sentence, and comes once more."""
+
+    def thoughts() -> list[str]:
+        return [one.text for one in keep.thoughts(room.conn, M1)]
+
+    asks = feedback.MAY_I_TEXT.format(text=ODD_THERE)
+    room.later(ODD)
+    said = room.later("Feedback: Turnschuhe kennst du nicht")
+    assert said == f"{FIRST}\n{asks}"
+    assert room.later("nein") == f"{feedback.NOT_BESIDE_TEXT}\n{ONCE_MORE}" and ODD_THERE not in room.bytes
+    assert room.later("nein") == cli_text.UNDONE_TEXTS["thoughts"] and thoughts() == []
+    shared = room.owner("reported", "--share")
+    assert "„Turnschuhe kennst du nicht“\nNachricht davor: von niemandem verstanden, eine Frage gestellt." in shared
+    # another message instead of an answer: a yes after it is for neither of the two
+    room.later(ODD, 20)
+    assert ASKS in room.later("Feedback: so nicht")
+    room.later("Was ist offen?")
+    room.later("ja")
+    assert thoughts() == [] and ODD_THERE not in room.bytes
+    # a second feedback instead: the offer is back, and the yes is for it
+    room.later(ODD, 20)
+    assert ASKS in room.later("Feedback: so nicht")
+    assert room.later("Feedback: und noch etwas") == f"{feedback.NOTED_TEXT}\n{ONCE_MORE}"
+    room.later("ja")
+    assert thoughts() == [ODD] and ODD_THERE not in room.bytes
+
+
+def test_a_yes_written_before_the_question_is_for_the_thought(chat: Chat) -> None:  # noqa: F811
+    odd = "Turnschuhe irgendwas glaub ich"
+    assert "als Gedanken merken?" in chat.say("01-15 09:00", odd)
+    assert ASKS in chat.say("01-15 09:05", "Feedback: hm")
+    chat.say("01-15 09:06", "ja", sent="01-15 09:04")
+    assert [one.text for one in keep.thoughts(chat.conn, 1)] == [odd]
+    path = protocol_file.feedback_path_of(Path(next(iter(chat.conn.execute("PRAGMA database_list")))[2]))
+    assert b"Turnschuhe" not in path.read_bytes()
 
 
 def test_both_parents_and_nobody_learns_of_the_other(room: Room) -> None:
@@ -124,6 +217,15 @@ def test_both_parents_and_nobody_learns_of_the_other(room: Room) -> None:
     anna = room.say("Feedback")
     assert "Nummer 3" in anna and "„Termin von KIND_1 wird nicht erkannt“" in anna and "Fragen" not in anna
     assert room.path.stat().st_mode & 0o777 == 0o600 and "Mika" not in room.bytes
+    # what moss calls its own things stays, but never against a name
+    room.later("Feedback: das Wochenbriefing und Claude nerven")
+    assert "„das Wochenbriefing und Claude nerven“" in room.say("Feedback")
+    add(room.w, person("Claude Muster", nicknames=(), role="child", born_on=None))
+    room.later("Feedback: das Wochenbriefing und Claude nerven")
+    assert "„das Wochenbriefing und KIND_1 nerven“" in room.say("Feedback")
+    room.say("Feedback löschen 4")
+    room.say("Feedback löschen 5")
+    anna = room.say("Feedback")
     # to delete: only the own one
     assert room.say("Feedback löschen 3", member=M2) == feedback.NO_SUCH_TEXT.format(n=3)
     assert room.say("Feedback löschen 1", member=M2) == feedback.DELETED_TEXT.format(n=1)
@@ -141,9 +243,6 @@ def test_an_open_question_stays_open_and_a_yes_is_for_it(room: Room) -> None:
     assert asked.startswith("Soll ich dich")
     assert room.later("Feedback: du fragst zu viel") == FIRST  # and no question of its own
     assert room.later("ja").startswith("Gut, ich erinnere dich") and "Paket" not in room.bytes
-    room.later(ODD, 20)
-    assert ASKS not in room.later("Feedback: das meine ich")
-    assert "als Gedanken" not in room.later("nein") and "Turnschuhe" not in room.bytes
     # nothing is open: then a yes is for the question about the feedback, if it comes at once
     room.odd()
     assert ASKS in room.later("Feedback: verstehst du nicht")
@@ -222,13 +321,36 @@ def test_what_is_nobodys_business_is_neither_asked_about_nor_hinted_at(room: Roo
         room.later(text, 20)
         room.later("nein")
         assert ASKS not in room.later("Feedback: so nicht"), text
+    # while it is loading it has said nothing: in doubt confidential
+    small.how = '{"fehler": "startet"}'
+    room.later("Feedback: eins das keiner beurteilt")
+    assert "beurteilt" in room.owner("reported") and "beurteilt" not in room.owner("reported", "--share")
+    room.later("Feedback löschen 6")
     small.close()
+    local.use(local.Model())
     said = room.owner("reported")
     assert said.count("Nachricht davor: nichts bekannt") == 5 and said.count("Nachricht davor") == 5
     for word in ("Kinderarzt", "schreit", "Zelten", "Geschenk", "Arzt"):
         assert word not in room.bytes
     room.odd()
     assert ASKS in room.later("Feedback: so nicht")  # it does ask
+    # private since the question: the yes is too late
+    active(room.conn, plan("Turnschuhe besorgen"), by=M1, private=True)
+    assert room.later("ja") == feedback.NOT_BESIDE_TEXT and "Turnschuhen" not in room.bytes
+    # nor does the line show a word of moss's own answer
+    assert room.later("Was weißt du über Mika?", 20) == "3 Mika ist euer Kind."
+    room.later("Feedback: gut")
+    assert "Antwort: „…“" in room.owner("reported") and "Mika" not in room.owner("reported")
+    # a feedback that names something private, or a word that only the other parent has called a name, is marked
+    word = memory.propose(room.conn, memory.Word("Quimbel"), created_by=M2, private=True, health=False, now=room.now)
+    memory.reject(room.conn, M2, word or 0, room.now)
+    assert protocol_file.CONFIDENTIAL not in room.owner("reported")
+    for text in ("Turnschuhe fehlen im Briefing", "Quimbel wird nicht erkannt"):
+        room.later(f"Feedback: {text}")
+        assert room.owner("reported").split("\n")[2].endswith(protocol_file.CONFIDENTIAL), text
+    listed = room.say("Feedback")
+    assert listed.count(feedback.NOT_SHOWN_TEXT) == 2 and feedback.WHY_NOT_TEXT in listed
+    assert "Turnschuhe" not in listed and "UNBEKANNT" not in listed and "„gut“" in listed
 
 
 def test_the_owner_reads_it_without_names_and_shares_only_what_may_go(room: Room) -> None:
@@ -281,6 +403,20 @@ def test_after_eight_weeks_it_is_gone_and_the_file_of_the_protocol_is_as_before(
     assert room.say("Feedback") == feedback.UNREADABLE_TEXT
     room.round.run(room.now)
     assert room.path.read_bytes() == b"" and room.say("Feedback: hm") == FIRST
+    # one page alone, where only every new one fails
+    page = bytearray(room.path.read_bytes())
+    page[4096:8192] = bytes(range(256)) * 16
+    room.path.write_bytes(page)
+    assert room.say("Feedback: hm") == feedback.FAILED_TEXT
+    room.round.run(room.now)
+    assert room.say("Feedback: hm") == FIRST
+    # a damaged protocol does not hide the feedback, nor the other way round
+    protocol_file.path_of(room.w.path).write_bytes(b"x" * 9000)
+    said = room.owner("reported")
+    assert "„hm“" in said and protocol_file.REPORTED_UNREADABLE_TEXT in said
+    room.round.run(room.now)
+    room.path.write_bytes(b"x" * 9000)
+    assert room.owner("reported").strip() == protocol_file.FEEDBACK_UNREADABLE_TEXT
 
 
 def test_an_error_is_said_and_costs_nothing_else(
@@ -300,6 +436,16 @@ def test_an_error_is_said_and_costs_nothing_else(
         patch.setattr(protocol, "is_confidential", broken)
         assert room.say("Feedback: Girlande") == FIRST
     assert protocol_file.CONFIDENTIAL in room.owner("reported")
+    for where, name in ((feedback, "laid_beside"), (feedback, "claim"), (settling, "_names_a_day")):
+        with monkeypatch.context() as patch:
+            patch.setattr(where, name, broken)
+            assert "nichts offen" in room.say("Was ist offen?"), name
+            room.say("Feedback Kita Montag")
+    room.later("Einkaufen morgen", 20)
+    with monkeypatch.context() as patch:  # it is stored already, so this is said
+        patch.setattr(talk, "_what_waits", broken)
+        assert room.say("Feedback: Girlande") == feedback.NOTED_TEXT
+    room.say("Feedback löschen 2")
     assert "feedback not written: RuntimeError" in caplog.text and "Girlande" not in caplog.text
     [one] = protocol_file.feedback_of(room.conn, M1, room.now)
     meant = feedback.meant("Feedback: Girlande", room.now)
@@ -334,7 +480,9 @@ def test_the_small_model_is_named(room: Room) -> None:
 
 
 def test_one_of_yesterday_is_taken_over_signal(chat: Chat) -> None:  # noqa: F811
-    assert "Danke, ist notiert." in chat.say("01-16 08:00", "Feedback: Briefing zu lang", sent="01-15 22:00")
+    assert feedback.NOTED_TEXT in chat.say("01-16 08:00", "Feedback: Briefing zu lang", sent="01-15 22:00")
+    in_doubt = chat.say("01-16 08:01", "Feedback Kita morgen", sent="01-15 22:01")
+    assert feedback.UNSURE_TEXT not in in_doubt and feedback.NOTED_TEXT not in in_doubt
     assert "Soll ich dich" not in chat.say("01-16 08:01", "Erinnere mich morgen um 9 an Brot", sent="01-15 22:01")
 
 

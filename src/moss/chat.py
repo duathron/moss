@@ -1157,30 +1157,35 @@ def _write_down(
     if texts is not None and (before is not None or not is_answer):  # a "nein" by itself says nothing
         by = "small" if turn.is_by_small and turn.by == "code" else turn.by
         answered = before if is_answer else None
-        feedback.remember(member_id, now, texts[0], turn.reply, by, asked=asked, answered=answered)
+        offered = confirm.thoughts_asked_about(conn, member_id) if turn.is_unread else ()
+        feedback.remember(member_id, now, texts[0], turn.reply, by, asked=asked, answered=answered, offered=offered)
     return None
 
 
-def _feedback_text(conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None) -> str | None:
+def _feedback_text(
+    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None
+) -> str | feedback.Normal | None:
     """The answer to `Feedback: …`, and to moss's own question about one. Before everything else and outside of
-    `_one_message`: whatever waits for an answer goes on waiting, and nothing here can be meant by `zurück`."""
+    `_one_message`: whatever waits for an answer goes on waiting, and nothing here can be meant by `zurück`. An error
+    here costs no answer."""
     at, is_later = int(now.timestamp()), snooze(one_form(text), now) is not None
-    if (said := feedback.laid_beside(conn, member_id, text, at, knew, is_later=is_later)) is not None:
+    waits = partial(_what_waits, conn, member_id, at, knew)
+    beside = partial(feedback.laid_beside, conn, member_id, text, at, knew, is_later=is_later, waits=waits)
+    if (said := _safely(conn, member_id, beside, None)) is not None:
         return said
-    return feedback.claim(conn, member_id, text, at, may_ask=partial(_waits_for_nothing, conn, member_id, at, knew))
+    return _safely(conn, member_id, partial(feedback.claim, conn, member_id, text, at, waits=waits), None)
 
 
-def _waits_for_nothing(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
-    """Would a yes now be for nothing else? In doubt it would: after a start nobody knows."""
+def _what_waits(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> feedback.Waits:
+    """What would a yes be for now? In doubt for something else."""
     last, was = receipt.last_text(conn, member_id, now, knew), settling.before(conn, member_id, now, knew)
-    return (
-        last is not None
-        and last.kind in ("info", "changed", "back")
-        and last.about != "report"
-        and not confirm.waiting(conn, member_id)
-        and not chat_facts.asked_at(conn, member_id, now)
-        and was == settling.Before()
-    )
+    if replace(was, thoughts=()) != settling.Before() or chat_facts.asked_at(conn, member_id, now):
+        return "other"
+    if not confirm.waiting(conn, member_id):
+        is_over = last is None or (last.kind in ("info", "changed", "back") and last.about != "report")
+        return "nothing" if is_over else "other"
+    is_thought = last is not None and (last.kind, last.about) == ("question", "?") and bool(was.thoughts)
+    return "thought" if is_thought and confirm.offered(conn, member_id, now) is None else "other"
 
 
 def _protocol_text(conn: sqlite3.Connection, member_id: int, about: protocol.Reply, now: int, turn: _Turn) -> str:
@@ -1239,7 +1244,10 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     local.here().begin()
-    if (about_moss := _feedback_text(conn, member_id, msg.text, now, knew)) is not None:
+    about_moss = _feedback_text(conn, member_id, msg.text, now, knew)
+    if isinstance(about_moss, feedback.Normal):
+        msg = replace(msg, text=about_moss.text, quoted=None)
+    elif about_moss is not None:
         return [Outbound(msg.sender, about_moss)]
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}

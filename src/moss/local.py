@@ -129,6 +129,10 @@ class Model:
         """Has the model said so of this very text?"""
         return self._verdict(_key(text)) is True
 
+    def is_unsaid(self, text: str) -> bool:
+        """There is such a model, but it has said nothing about this very text: it is loading, or does not answer."""
+        return self._path is not None and self._path.parent.is_dir() and self._verdict(_key(text)) is None
+
     def may_go(self, *texts: str) -> bool:
         """May these go along beside something else? While there is a model only what it has seen; it sees the rest
         later."""

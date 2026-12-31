@@ -231,8 +231,8 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
     assert script.reads == 0 and eng.health.counts["family"] == 1 and eng.health.fails == 0
 
 
-def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(protocol, "before", lambda *_: None)  # it reads it, for what may lie beside a feedback
+def test_f35_without_the_protocol_filter_only_claude_needs_the_list(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(protocol, "before", lambda *_: None)  # it reads the list for every message
     read: list[object] = []
     real = family.for_filter
     monkeypatch.setattr(family, "for_filter", lambda conn, viewer: (read.append(conn), real(conn, viewer))[1])

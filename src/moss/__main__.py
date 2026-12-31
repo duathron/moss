@@ -237,7 +237,7 @@ def connect(
             yield Outbound(msg.sender, above + msg.reply)
             return
         instead = late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))
-        if instead is not None and feedback.meant(msg.text, int(at.timestamp())) is None:  # there is no day in that
+        if instead is not None and not feedback.is_clear(msg.text, int(at.timestamp())):  # there is no day in that
             yield Outbound(msg.sender, instead)
             return
 

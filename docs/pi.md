@@ -282,12 +282,14 @@ missing but a part of it still lies there: start nothing, and ask.
 
 **`mossd reports`.** First the feedback of the parents, then what they have reported from their protocol.
 
-Each parent can write `Feedback: Termin wird nicht richtig erkannt` at any time, and moss stores it at once. You see it
+Each parent can write `Feedback: Termin wird nicht richtig erkannt` at any time, and moss stores it at once. Without the
+colon moss asks whether it is meant, unless that is clear; until then nothing is stored or sent. You see it
 with the newest first: a number, the time, the version of moss, the text with the names replaced, and how moss took the
 message before it: who has understood it, what came of it, and which fixed answer moss gave. The message itself is there
 only if the parent has said `ja` to that. `nichts bekannt` means that there was none in the half hour before, or that
 moss must not say more about it. It is never said who has written it. Feedback that sounds like health, a present or
-something private is marked `(vertraulich, bitte nicht weitergeben)`; `mossd reports --share` leaves the text of it out
+something private is marked `(vertraulich, bitte nicht weitergeben)`, and so is all that comes while the small model is
+loading or does not answer; `mossd reports --share` leaves the text of it out
 and only counts it, so that output may go to whoever repairs moss. Read it first all the same: the filter does not see
 everything. `mossd status` says how much feedback there is and how much of it is new since your last `mossd reports`.
 After eight weeks it is deleted. The parents see and delete their own with `Feedback`. It is in no backup.

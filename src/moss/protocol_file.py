@@ -12,7 +12,7 @@ import os
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -138,7 +138,8 @@ def _forget_in(path: Path, schema: Sequence[str], delete: Callable[[sqlite3.Conn
     _shut(path)
     try:
         with opened(path, schema=schema) as file:
-            is_ours = _is_ours(file, schema)
+            # one damaged page can lie where nothing else here looks, and then every message fails on it
+            is_ours = _is_ours(file, schema) and file.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)]
             if is_ours:
                 delete(file, now)
     except Missing:
@@ -355,20 +356,27 @@ def _all_feedback(database: Path, at: int, *, is_to_share: bool) -> str:
 
 FEEDBACK_HEAD: Final = "Feedback, das neueste zuerst. Namen sind ersetzt."
 REPORTED_HEAD: Final = "Aus dem Protokoll gemeldet:"
+FEEDBACK_UNREADABLE_TEXT: Final = "Das Feedback ist nicht lesbar."
+REPORTED_UNREADABLE_TEXT: Final = "Was aus dem Protokoll gemeldet ist, ist nicht lesbar."
 
 
 def reported_text(database: Path, now: datetime | None = None, *, is_to_share: bool = False) -> str:
     """The feedback, then what was reported from the protocol, and of neither who it was. `is_to_share`: without the
-    confidential feedback, for whoever repairs moss."""
+    confidential feedback, for whoever repairs moss. If one of the two files is unreadable, the other one is read."""
     at = int((now or datetime.now(UTC)).timestamp())
-    try:
-        reported = _reported(database, at)
+    feedback = reported = None
+    with suppress(sqlite3.Error, store.StoreError):
         feedback = _all_feedback(database, at, is_to_share=is_to_share)
-    except sqlite3.Error:
-        raise store.StoreError("protocol unreadable") from None
-    if feedback and reported:
-        return f"{feedback}\n\n{REPORTED_HEAD}\n\n{reported}"
-    return feedback or reported or NOTHING_REPORTED_TEXT
+    with suppress(sqlite3.Error, store.StoreError):
+        reported = _reported(database, at)
+    if feedback is None and reported is None:
+        raise store.StoreError("feedback and protocol unreadable")
+    parts = [FEEDBACK_UNREADABLE_TEXT if feedback is None else feedback]
+    if reported:
+        parts += [REPORTED_HEAD if parts[0] else "", reported]
+    elif reported is None:
+        parts.append(REPORTED_UNREADABLE_TEXT)
+    return "\n\n".join(filter(None, parts)) or NOTHING_REPORTED_TEXT
 
 
 def feedback_count(database: Path, now: datetime | None = None) -> str:

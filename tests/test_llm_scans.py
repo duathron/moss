@@ -60,7 +60,8 @@ def test_s3_positive_control_the_scan_sees_real_imports() -> None:
     main = SRC / "__main__.py"
     assert (
         "moss",
-        ("access", "chat", "chat_facts", "chat_plans", "late", "notify", "pilot", "thinking", "words"),
+        ("access", "chat", "chat_facts", "chat_match", "chat_plans", "late", "local", "memory", "notify", "pilot")
+        + ("thinking", "words"),
     ) in resolved_imports(main.read_text(), package_of(main))
     cli = SRC / "channels" / "cli.py"
     assert package_of(cli) == ("moss", "channels")
@@ -295,6 +296,7 @@ MAY_USE = {
     "claude.py": {"http", "ssl", "socket"},  # `transport_problems` says which parts of them
     "google.py": {"http", "ssl", "socket", "urllib"},  # `google_problems` says which parts of them
     "channels/signal.py": {"socket"},  # `test_signal_opens_only_a_socket_file` says which parts of it
+    "local.py": {"socket"},  # and of this one
     "leakcheck.py": {"subprocess"},
     "scripts/tier.py": {"subprocess"},
     "scripts/eval_git.py": {"subprocess"},
@@ -531,6 +533,7 @@ def test_s1_null_control_every_plant_in_every_file(rel: str) -> None:
     real = (SRC / rel).read_text()
     assert reaches_around(real, rel) == []
     allowed = {"claude.py": {"http", "ssl", "socket"}, "leakcheck.py": {"subprocess"}, "channels/signal.py": {"socket"}}
+    allowed["local.py"] = {"socket"}
     allowed["google.py"] = {"http", "ssl", "socket", "urllib"}
     may = allowed.get(rel, set())
     # one more plain import of what it already has is no second start; `starts_only_gpg` looks at the start itself
@@ -571,17 +574,18 @@ def test_s1_the_backup_starts_gpg_and_nothing_else() -> None:
 # One socket is made, for a file (AF_UNIX): with it `connect` takes a path and never an internet address. The other two
 # `socket.socket` are the types of the two signatures.
 SIGNAL_SOCKET = {"socket.AF_UNIX": 1, "socket.socket": 3}
+LOCAL_SOCKET = {"socket.AF_UNIX": 1, "socket.socket": 1}  # the small model on the device
 
 
-def signal_sockets(source: str) -> bool:
+def signal_sockets(source: str, only: dict[str, int] = SIGNAL_SOCKET) -> bool:
     imported, used = reached(source, ("moss", "channels"))
     whole = {name for name in imported if name.split(".")[0] == "socket"} == {"socket"}
-    return whole and {name: n for name, n in used.items() if name.split(".")[0] == "socket"} == SIGNAL_SOCKET
+    return whole and {name: n for name, n in used.items() if name.split(".")[0] == "socket"} == only
 
 
 def test_signal_opens_only_a_socket_file() -> None:
-    real = (SRC / "channels" / "signal.py").read_text()
-    assert signal_sockets(real)
+    real, model = (SRC / "channels" / "signal.py").read_text(), (SRC / "local.py").read_text()
+    assert signal_sockets(real) and signal_sockets(model, LOCAL_SOCKET)
     for plant in (
         "x = socket.socket()\n",
         "x = socket.socket(socket.AF_INET)\n",
@@ -593,6 +597,7 @@ def test_signal_opens_only_a_socket_file() -> None:
         "from socket import create_connection as c\n",
     ):
         assert not signal_sockets(real + "\n" + plant), plant
+        assert not signal_sockets(model + "\n" + plant, LOCAL_SOCKET), plant
     assert not signal_sockets(real.replace("socket.AF_UNIX", "socket.AF_INET"))
 
 
@@ -787,8 +792,9 @@ def test_v2c_a_measuring_script_with_the_name_stays_green(monkeypatch: pytest.Mo
     assert caller_problems(files) == reach_problems(files) == measuring_problems(files) == []
 
 
-# They name the run for the filter, and the scan of the callers keeps them away from the door.
-FILTER_ONLY = frozenset({"privacy.py", "protocol.py", "scripts/filter_case.py", "scripts/family_demo.py"})
+# They name the run for the filter or the small model on the device, and the scan of the callers keeps them away from
+# the door.
+FILTER_ONLY = frozenset({"privacy.py", "protocol.py", "local.py", "scripts/filter_case.py", "scripts/family_demo.py"})
 
 
 def asks_to_understand(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:

@@ -211,8 +211,8 @@ def test_f23_a_number_means_the_text_as_it_left(
     (block,) = week(conn, on("Turnfest"), on("Flohmarkt", date(2027, 2, 3))).blocks
     real = thinking._Sheet.add_known
 
-    def with_a_doctor(sheet: Any, *texts: str, **more: Any) -> bool:
-        if "Turnfest" in texts[0]:
+    def with_a_doctor(sheet: Any, *texts: Any, **more: Any) -> bool:
+        if "Turnfest" in str(texts[0]):
             sheet.add("Zahnarzt Mika")
         return real(sheet, *texts, **more)
 

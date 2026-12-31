@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
+from time import monotonic
 
 hashed: str | None = None  # the source files as they were before the rest of moss was loaded
 if __name__ == "__main__":
@@ -38,11 +39,11 @@ if __name__ == "__main__":
     crash.end_on_sigterm()
     crash.hear_a_stop()
 
-from moss import access, chat, chat_facts, chat_plans, late, notify, pilot, thinking, words
+from moss import access, chat, chat_facts, chat_match, chat_plans, late, local, memory, notify, pilot, thinking, words
 from moss.alive import after, is_taken
 from moss.app import run
 from moss.audit import record
-from moss.auth import Member, has_active, member_for
+from moss.auth import Member, has_active, member_for, parents
 from moss.brain import Engine
 from moss.channel import ChannelAdapter, Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
@@ -59,6 +60,7 @@ _TOKENS: dict[str, pilot.What] = {"input_tokens": "tokens_in", "output_tokens": 
 
 log = logging.getLogger(__name__)
 
+LOOK_AGAIN = 600.0  # seconds: the calendar changes without this process
 SCRUB_AGAIN = 3600  # seconds after a try that another process or a full disk has stopped
 
 ON_SIGNAL = (
@@ -235,6 +237,27 @@ def connect(
     return tick, respond
 
 
+def looks_ahead(conn: sqlite3.Connection) -> Callable[[Callable[[], bool]], None]:
+    """What moss does when nobody waits: the small model on the device sees one text that may go to Claude beside
+    another one some day. Without the model it does nothing."""
+    looked, before = -LOOK_AGAIN, -1
+
+    def idle(is_waited_for: Callable[[], bool]) -> None:
+        nonlocal looked, before
+        model, now = local.here(), int(wall_clock().timestamp())
+        if not model.is_set_up():
+            return
+        if not model.has_waiting() and (conn.total_changes != before or monotonic() - looked >= LOOK_AGAIN):
+            looked, before = monotonic(), conn.total_changes
+            for viewer in (memory.SHARED, *(member for member, is_active in parents(conn).items() if is_active)):
+                model.see_later(thinking.typed_texts(conn, viewer, now))
+                if viewer != memory.SHARED:
+                    model.see_later(chat_match.typed_texts(conn, viewer, now))
+        model.idle(is_waited_for)
+
+    return idle
+
+
 def echo_back(member: Member, msg: Inbound) -> list[Outbound]:
     return [Outbound(msg.sender, msg.reply if isinstance(msg, Refused) else msg.text)]
 
@@ -305,6 +328,7 @@ def start(args: argparse.Namespace) -> int:
             sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
             sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
             channel = CliChannel()
+        local.use(local.Model(Path(local.SOCKET).expanduser()))
         engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
         name, only = (SIGNAL, None) if on_signal else (CLI_LOCAL.channel, CLI_LOCAL.id)
         about_copies = () if args.copies is None else (Watch(args.copies).wrong,)
@@ -320,6 +344,7 @@ def start(args: argparse.Namespace) -> int:
             tick=tick,
             interval=TICK_SECONDS,
             respond=respond,
+            idle=looks_ahead(conn),
         )
     except SignalError as exc:
         say(f"moss: {exc}")

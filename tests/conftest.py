@@ -43,6 +43,14 @@ def _nothing_said() -> Iterator[None]:
         receipt.begin(0)
 
 
+@pytest.fixture(autouse=True)
+def _no_small_model() -> Iterator[None]:
+    """A start of moss sets the model of the device for the whole process."""
+    yield
+    if (local := sys.modules.get("moss.local")) is not None:
+        local.use(local.Model())
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _folded_once() -> None:
     """A text always folds the same, and the suite folds the same few words millions of times: keep the results. The

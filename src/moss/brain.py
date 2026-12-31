@@ -9,6 +9,10 @@ from those; no word of Claude is ever shown, saved or handed on.
 `assign` is the second look at a message that named nothing the code could find (part W8-5): Claude gets it once more,
 beside the filtered list of what is open for this parent, and says which entry is meant. The caller asks the parent.
 
+With a small model on the device (`Here`) a message that the filter lets out is held back too if that model takes it to
+be about health. And a message without a reading of Claude is read by it, from the same instruction and with the same
+checks, but more easily in doubt about the time.
+
 Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
 
@@ -19,7 +23,8 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
-from typing import Final, Literal
+from functools import partial
+from typing import Final, Literal, Protocol
 
 from moss.claude import REASONS as DOOR_REASONS
 from moss.claude import Door, Failed, ask, request_bytes
@@ -43,6 +48,7 @@ from moss.parse import (
 from moss.privacy import REASONS as FILTER_REASONS
 from moss.privacy import Filtered, Hidden, Name, NotSent, Piece, as_typed, mended, outgoing
 from moss.visible import is_help, is_mark, is_visible
+from moss.words import is_known, name_stems
 
 RUN: Final = "verstehen"
 MAX_INPUT_CHARS: Final = 4096  # a longer message is not sent
@@ -380,6 +386,16 @@ class NoReminder:
     pass
 
 
+class Here(Protocol):
+    """The small model on this device. It never raises; without an answer it has read nothing."""
+
+    def health(self, text: str) -> bool: ...
+
+    def may_go(self, *texts: str) -> bool: ...
+
+    def read(self, text: str, today: str) -> str | None: ...
+
+
 Outcome = Offer | Ask | Help | PauseHint | Wish | NoReminder
 
 
@@ -389,7 +405,8 @@ class Understanding:
 
     `unknown`: the words the filter did not know, as typed, each once; None if the message did not get past the filter.
     `intent`: what Claude has said, one of `INTENTS`: the outcome is the same for "frage" and for "unklar". `began`:
-    when the request went out, by the clock of `Health`.
+    when the request went out, by the clock of `Health`. `is_here`: the outcome was read on the device; `reason` still
+    says why Claude has not read it, and `intent` stays empty, so nothing goes to Claude because of it.
     """
 
     outcome: Outcome
@@ -398,6 +415,7 @@ class Understanding:
     unknown: tuple[str, ...] | None = field(default=None, repr=False)
     intent: str | None = field(default=None, compare=False)
     began: float = field(default=0.0, compare=False)
+    is_here: bool = False
 
     def __post_init__(self) -> None:
         if self.reason not in REASONS:
@@ -477,9 +495,20 @@ def _clean(piece: str | None, limit: int) -> str | None:
 
 
 def outcome_of(code: Outcome, reading: Reading, filtered: Filtered, now: datetime) -> Outcome:
-    """Weigh Claude's answer. If the code already asks for the time, only a reminder may change that."""
+    """Weigh Claude's answer."""
+    return _outcome(code, reading, filtered.texts[0], partial(as_typed, filtered, 0), now)
+
+
+def reminder_of(reading: Reading, filtered: Filtered, now: datetime) -> Offer | Ask:
+    """An offer, or the question for the piece that is missing, not in the message or of no use."""
+    return _reminder(reading, filtered.texts[0], partial(as_typed, filtered, 0), now)
+
+
+def _outcome(code: Outcome, reading: Reading, message: str, typed: Typed, now: datetime) -> Outcome:
+    """If the code already asks for the time, only a reminder may change that. `typed` gives the parent's words behind
+    a place of the `message` that was read."""
     if reading.intent == "erinnerung":
-        return reminder_of(reading, filtered, now)
+        return _reminder(reading, message, typed, now)
     if code == Ask("time") or reading.intent in ("frage", "unklar"):
         return code
     if reading.intent == "hilfe":
@@ -488,19 +517,18 @@ def outcome_of(code: Outcome, reading: Reading, filtered: Filtered, now: datetim
         return PauseHint()
     # `span_short` is not asked for a new time: it would drop a right one, and no step moves on Claude's word
     when, text = ground_pair(
-        _View(filtered.texts[0]),
+        _View(message),
         reading.when if reading.intent in TIME_AND_TEXT else None,
         reading.text if reading.intent not in NO_PIECES else None,
     )
-    return Wish(reading.intent, _own_words(filtered, when), _shaped(_own_words(filtered, text), now))
+    return Wish(reading.intent, when and typed(*when), _shaped(text and typed(*text), now))
 
 
-def reminder_of(reading: Reading, filtered: Filtered, now: datetime) -> Offer | Ask:
-    """An offer, or the question for the piece that is missing, not in the message or of no use."""
-    when_span, text_span = ground_pair(_View(filtered.texts[0]), reading.when, reading.text)
-    text = _shaped(_own_words(filtered, text_span), now)
+def _reminder(reading: Reading, message: str, typed: Typed, now: datetime) -> Offer | Ask:
+    when_span, text_span = ground_pair(_View(message), reading.when, reading.text)
+    text = _shaped(text_span and typed(*text_span), now)
     text = text and _shaped(re.sub(r"\Aan\s+", "", text, flags=re.IGNORECASE), now)  # "an" belongs to "erinnere mich"
-    at = _time(filtered, when_span, text_span, now)
+    at = _time(message, typed, when_span, text_span, now)
     if at is None:
         return Ask("time", text)
     return Ask("text") if text is None else Offer(Proposal(at, text))
@@ -517,21 +545,16 @@ def _shaped(text: str | None, now: datetime) -> str | None:
     return proposal.text if isinstance(proposal, Proposal) else None
 
 
-def _time(filtered: Filtered, span: Span | None, text: Span | None, now: datetime) -> datetime | None:
+def _time(message: str, typed: Typed, span: Span | None, text: Span | None, now: datetime) -> datetime | None:
     """The time in the parent's words, worked out by the code (only `with_time` calls `parse_when` too)."""
-    typed = _own_words(filtered, span)
-    if span is None or typed is None:
+    when = None if span is None else typed(*span)
+    if span is None or when is None:
         return None
-    message = filtered.texts[0]
-
-    def own(i: int, j: int) -> str | None:
-        return as_typed(filtered, 0, i, j)
-
-    if span_short(message, *span, own, text):
+    if span_short(message, *span, typed, text):
         return None
-    if not names_day(typed) and day_elsewhere(message, *span, own, text):
+    if not names_day(when) and day_elsewhere(message, *span, typed, text):
         return None
-    at = parse_when(typed, now, default_clock=False)
+    at = parse_when(when, now, default_clock=False)
     return None if isinstance(at, Unclear) else at
 
 
@@ -609,7 +632,8 @@ class Engine:
     """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
     Without the release `understand` stays with the code. The door itself stays open to the other runs. `assigns`: was
-    the second look (`assign`) measured too? A release for the first one says nothing about it.
+    the second look (`assign`) measured too? A release for the first one says nothing about it. `here`: the small model
+    on this device. This module does not import it, so that a change of it leaves the release as it is.
     """
 
     door: Door
@@ -617,6 +641,7 @@ class Engine:
     health: Health
     wall: Callable[[], datetime]
     assigns: bool = False
+    here: Here | None = None
 
     def __post_init__(self) -> None:
         if type(self.released) is not bool or type(self.assigns) is not bool:  # a `Refused` would count as true
@@ -625,23 +650,27 @@ class Engine:
             raise TypeError("health must be a Health")
 
 
-def understand(text: str, now: datetime, engine: Engine | None, family: Family) -> Understanding:
+def understand(
+    text: str, now: datetime, engine: Engine | None, family: Family, here: Here | None = None
+) -> Understanding:
     """The one entry point of the sentence path: one request at most, and the answer of the code if none helps.
 
-    `family` is read only when something is about to be sent, and for every message anew.
+    `family` is read only when something is about to be sent, and for every message anew. `here` reads the message
+    without an `engine`, which else has its own.
     """
     code = by_code(text, now)
-    if engine is None or route(code) == "code":
-        reason = "code" if route(code) == "code" else "off"
+    if route(code) == "code":
         if engine is not None:
-            engine.health.count(reason)
-        return Understanding(code, now, reason)
+            engine.health.count("code")
+        return Understanding(code, now, "code")
+    if engine is None:
+        return _or_here(text, code, Understanding(code, now, "off"), here, family)
     try:
         got = _ask_claude(text, now, code, engine, family)
     except Exception:
         got = Understanding(code, now, "own")
     engine.health.count(got.reason)
-    return got
+    return _or_here(text, code, got, engine.here, family)
 
 
 def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family: Family) -> Understanding:
@@ -655,10 +684,13 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
         names, plain_words = family()
     except Damaged:  # asking again would not help. Any other error of the list is "own": it may pass by itself
         return Understanding(code, now, "family")
-    today, began = now.astimezone(TZ).date(), engine.health.clock()
+    today = now.astimezone(TZ).date()
     filtered = _filter([_message(text)], names, plain_words, today)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
+    if engine.here is not None and engine.here.health(text):
+        return Understanding(code, engine.wall(), "health")
+    began = engine.health.clock()  # behind the question above: `assign` counts its time from here
     unknown = tuple(word for _, word in filtered.unknown_words)
     result = ask(engine.door, RUN, filtered, today)
     reading = None if isinstance(result, Failed) else read_answer(result.text)
@@ -670,6 +702,58 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     return Understanding(
         outcome_of(code, reading, filtered, fresh), fresh, reason, unknown, intent=reading.intent, began=began
     )
+
+
+# What the small model is not taken for: it says nothing with the first two, and the others need Claude afterwards.
+_NOT_HERE: Final = ("frage", "unklar", "vorhaben", "vorbereiten")
+
+
+def _or_here(text: str, code: Outcome, got: Understanding, here: Here | None, family: Family) -> Understanding:
+    """What Claude has said, or if it has read nothing, what the small model makes of the message."""
+    if here is None or got.intent is not None or got.reason in ("long", "marker", "empty"):
+        return got
+    try:
+        answer = here.read(text, _day_text(got.now.astimezone(TZ).date()))
+        reading = None if answer is None else read_answer(answer)
+        if reading is None or reading.intent in _NOT_HERE:
+            return got
+        outcome = _outcome(code, reading, text, lambda i, j: text[i:j], got.now)
+        if isinstance(outcome, Offer) and _is_doubtful(text, reading, family):
+            outcome = Ask("time", outcome.proposal.text)
+    except Exception:
+        return got
+    return got if outcome == code else replace(got, outcome=outcome, is_here=True)
+
+
+def _is_doubtful(message: str, reading: Reading, family: Family) -> bool:
+    """May a word that nobody knows belong to the time ("morgn um 9 Uhr")? In front of Claude the filter has put a
+    placeholder there, and `_may_be_time` sees it. Here the word itself is looked at: near the time, and without a day
+    in it anywhere outside the text of the reminder."""
+    span, text = ground_pair(_View(message), reading.when, reading.text)
+    if span is None:
+        return True
+    try:
+        named = {stem for name in family()[0] for part in _called(name) for stem in name_stems(part)}
+    except Damaged:
+        named = set()
+    words = _words(message)
+    left = sum(end <= span[0] for _, end in words)
+    right = len(words) - sum(start >= span[1] for start, _ in words)
+    is_dated = names_day(message[slice(*span)])
+    for place, (start, end) in enumerate(words):
+        is_near = left - TIME_NEAR <= place < left or right <= place < right + TIME_NEAR
+        if left <= place < right or not (is_near or not (is_dated or _within((start, end), text))):
+            continue
+        word, before = message[start:end], message[:start].rstrip()
+        if word.isalpha() and not is_known(word, not before or before[-1] in ".!?:"):
+            if named.isdisjoint(name_stems(word)):
+                return True
+    return False
+
+
+def _called(name: Name) -> list[str]:
+    """The single words of a name and its nicknames."""
+    return [one[a:b] for one in (name.name, *name.spitznamen) for a, b in _words(one)]
 
 
 def _message(text: str, hidden: tuple[Hidden, ...] = ()) -> Piece:
@@ -800,6 +884,11 @@ def _ask_which(
     except Damaged:
         engine.health.looked("family")
         return None
+    if engine.here is not None:
+        if engine.here.health(text):
+            engine.health.looked("health")
+            return None
+        things = [one if engine.here.may_go(one.text, one.title) else replace(one, health=True) for one in things]
     today = understood.now.astimezone(TZ).date()
     made = _with_list(text, things, hidden, names, plain_words, today)
     left = TOGETHER - (engine.health.clock() - understood.began)

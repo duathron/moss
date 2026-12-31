@@ -1661,6 +1661,14 @@ def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, 
         return True
 
 
+def mark_health(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> None:
+    """The small model on the device takes a text of this entry to be about health: from now on it counts like one that
+    the word lists have found, for good."""
+    with _transaction(conn):
+        if entry(conn, viewer, entry_id) is not None:
+            conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (entry_id,))
+
+
 def mark_asked_again(conn: sqlite3.Connection, viewer: Viewer, entry_id: int, now: int) -> bool:
     """The weekly briefing has asked a second time. Only once per proposal: the seven days never start again."""
     with _transaction(conn):

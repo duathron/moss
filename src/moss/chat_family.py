@@ -33,6 +33,7 @@ from moss import (
     family,
     keep,
     leakcheck,
+    local,
     memory,
     privacy,
     receipt,
@@ -584,7 +585,10 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
 
 def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
     practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
-    return chat_facts.is_health_entry(content, typed, partial(privacy.is_health, names=practices))
+    # behind the word lists the small model on the device, as for every new text of a parent
+    return chat_facts.is_health_entry(
+        content, typed, lambda text: privacy.is_health(text, practices) or local.here().is_yes(text)
+    )
 
 
 def _change(conn: sqlite3.Connection, member_id: int, old: Entry, content: Content, typed: str, now: int) -> int:

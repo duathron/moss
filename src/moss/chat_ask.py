@@ -952,7 +952,7 @@ def _ready_text(
     Also for a name that moss does not know: it is only looked for here. `said`: the whole question. `thing`: "Geschenk"
     of "Geschenk für Emil". A finished step counts only while its plan still runs: the present of last year is not the
     one of this year. moss never says that there is nothing while a sentence or a proposal here is about it."""
-    if chat_plans._is_health(reader.conn, reader.me, said):
+    if chat_plans._is_health(reader.conn, reader.me, said, asks=False):
         return None  # it goes the way of every message about health
     if when is not None:
         beside, more = _without_days(when, reader.now, False)

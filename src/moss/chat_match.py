@@ -14,7 +14,7 @@ bestellt", "Kostüm hab ich", "Jonas macht die Einladungen", and what "erledigt"
 
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from functools import cached_property
@@ -2542,6 +2542,13 @@ def for_claude(
     listed = _listed(conn, member_id, now, things, names[0])
     hidden = _hidden(conn, member_id, now, things)
     return tuple(thing for thing, _ in listed), names, [entry for _, entry in listed], hidden
+
+
+def typed_texts(conn: sqlite3.Connection, member_id: int, now: int) -> Iterator[str]:
+    """The texts of these things, for the small model on the device: a list has only what it has seen."""
+    for one in _Desk(conn, member_id, now).open_things:
+        yield one.text
+        yield one.title
 
 
 def _names(conn: sqlite3.Connection, member_id: int) -> _Family:

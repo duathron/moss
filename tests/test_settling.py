@@ -608,7 +608,7 @@ def late_knew(asked_at: int) -> late.Knew:
 
 
 def answers(reason: str) -> Callable[..., brain.Understanding]:
-    return lambda text, now, engine, family: brain.Understanding(brain.NoReminder(), now, reason)
+    return lambda text, now, *_: brain.Understanding(brain.NoReminder(), now, reason)
 
 
 def test_the_sums_are_for_both_and_only_with_both(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:

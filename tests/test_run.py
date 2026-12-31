@@ -440,6 +440,26 @@ def test_e16_ticks_while_the_channel_blocks() -> None:
     assert len(ticker.seen) >= 3
 
 
+def test_work_that_nobody_waits_for_ends_with_the_next_message_and_may_fail() -> None:
+    class Late(FakeChannel):
+        def receive(self) -> Iterator[Inbound]:
+            time.sleep(0.2)  # so long nobody writes
+            yield from super().receive()
+
+    ch, seen = Late(hilfe()), []
+
+    def idle(is_waited_for: Callable[[], bool]) -> None:
+        end = time.monotonic() + 5
+        while not is_waited_for() and time.monotonic() < end:
+            time.sleep(0.001)
+        seen.append(time.monotonic() < end)
+        raise ValueError
+
+    known = {"member_for": member_only, "audit": Audit(), "tick": Ticker(ch), "interval": 0.01}
+    assert real_run(ch, **known, idle=idle) == 0
+    assert seen and all(seen) and ch.sent == [Outbound(CLI_LOCAL, HELP_TEXT)]
+
+
 def test_e16_interval_is_the_gap_between_ticks() -> None:
     ch = BlockingChannel(0.35)
     ticker = Ticker()

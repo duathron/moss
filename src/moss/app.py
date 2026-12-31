@@ -35,6 +35,7 @@ def run(
     tick: Callable[[], object],
     interval: float,
     respond: Callable[[Member, Inbound], Iterable[Outbound]],
+    idle: Callable[[Callable[[], bool]], object] = lambda is_waited_for: None,
 ) -> int:
     """0 at end of input, 1 on a closed output pipe, 5 when the member audit has failed too often in a row,
     6 when the scheduler tick has failed too often in a row.
@@ -42,6 +43,9 @@ def run(
     Only the channel's blocking `receive()` runs in a daemon thread, one item per request: the main thread asks
     for the next item only right before it waits for it, so the channel is never read ahead. The main thread
     runs every tick, every audit write and every send: one thread touches the database.
+
+    `idle` is work that nobody waits for, after a tick without a message. It gets a function that says whether one has
+    come: then it has to end.
     """
     failures = 0  # consecutive failed member-path audit writes; stranger/gate writes never touch it
     tick_failures = 0  # consecutive failed ticks; separate from the audit counter
@@ -136,6 +140,10 @@ def run(
             if rc is not None:
                 return rc
             deadline = time.monotonic() + interval
+            try:
+                idle(lambda: not replies.empty())
+            except Exception as exc:
+                log.warning("work in the background failed: %s", type(exc).__name__)
             continue
         if item is _END:
             return 0

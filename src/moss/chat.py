@@ -1120,7 +1120,7 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
     """Notes what this reply was, for `receipt.last_text`. The question in it counts first. The reply stands already, so
     an error here must not hide it."""
     kind: receipt.Reply = "info"
-    text = turn.reply or ""
+    who = chat_plans.who_question(turn.reply or "")
     if turn.is_protocol and turn.said is not None:
         receipt.note_text(member_id, turn.said)
         return
@@ -1130,10 +1130,10 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
         elif confirm.asked_at(conn, member_id, now):
             # `about`: the question is only the offer to keep what nobody has understood, or what moss does not have
             is_offer = turn.is_unread or bool(confirm.thoughts_asked_about(conn, member_id, for_both=True))
-            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else "", text=text))
+            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else "", asks_who=who))
             return
         elif turn.said is not None:
-            receipt.note_text(member_id, replace(turn.said, is_kept=turn.is_kept and turn.asks, text=text))
+            receipt.note_text(member_id, replace(turn.said, is_kept=turn.is_kept and turn.asks, asks_who=who))
             return
         elif keep.changed_at(conn, member_id, now) == now:
             kind = "changed"
@@ -1143,7 +1143,7 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
             kind = "facts"
     except Exception as exc:
         log.warning("kind of a reply not known: %s", type(exc).__name__)
-    receipt.note_text(member_id, receipt.LastText(kind, now, is_kept=turn.is_kept and turn.asks, text=text))
+    receipt.note_text(member_id, receipt.LastText(kind, now, is_kept=turn.is_kept and turn.asks, asks_who=who))
 
 
 def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> bool:
@@ -1295,9 +1295,9 @@ def _who_answer(
 ) -> chat_plans.WhoAnswer | None:
     """An answer to "Wer übernimmt …?": in the message that was quoted, or in the last one that its writer has read."""
     asked_in = msg.quoted
-    if asked_in is None and receipt.has_written_like(member_id, chat_plans.ASKED_WHO):
+    if asked_in is None and receipt.has_asked_who(member_id):
         last = receipt.last_text(conn, member_id, now, knew)
-        asked_in = None if last is None else last.text
+        asked_in = None if last is None else last.asks_who
     return None if asked_in is None else chat_plans.who_answer(conn, member_id, msg.text, asked_in, now)
 
 

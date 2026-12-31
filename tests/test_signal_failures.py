@@ -22,7 +22,7 @@ from test_signal_crossed import GIFT, moved_plan, parents, proposed, restart, st
 from test_signal_crossed import fresh as fresh  # a fixture
 from test_smoke import enrolled
 
-from moss import auth, backup, memory, notify, scheduler
+from moss import auth, backup, memory, notify, receipt, scheduler
 from moss.channel import NotSent
 from moss.channels.signal import BridgeError
 from moss.cli_text import FIRST_CONTACT_TEXT, QUOTED_GONE_TEXT, QUOTED_SEVERAL_TEXT
@@ -981,6 +981,9 @@ def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
     chat.go("01-15 06:45")
     morning = chat.to(MIKA)[-1]
     assert f"• Wer übernimmt {now} und {third}? Zum Beispiel: ich {now} oder der andere {third}" in morning
+    noted = receipt._texts[M][-1]
+    assert noted.asks_who and "Ort buchen" not in noted.asks_who  # the question, and no title of the message
+    assert "übernimmt" not in repr(noted)
     [asked] = chat.get("01-15 07:00", text("ich"))
     assert asked.startswith("Da sind noch 2 frei. Welche meinst du: ") and owners() == ["open"] * 3
     chat.get("01-15 07:01", reply(f"{now} ich, {later} beide", morning))  # the second one was not asked for
@@ -989,6 +992,8 @@ def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
     assert owners() == ["member", "open", "both"]
     chat.get("01-15 07:03", text("zurück"))
     assert owners() == ["open"] * 3
+    [said] = chat.get("01-15 07:03", reply("ich", f"{morning}\n\nWer kommt mit?"))  # it may mean the other question
+    assert "Da sind noch" not in said and owners() == ["open"] * 3
     chat.get("01-15 07:04", text("alle ich"))  # null control: `zurück` was answered last
     assert owners() == ["open"] * 3
     chat.get("01-15 07:05", reply("alle ich", morning))

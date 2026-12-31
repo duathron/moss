@@ -219,7 +219,7 @@ def test_the_week_with_every_block(world: World) -> None:
         f"• Vorschlag: Sommerschuhe, So 28.03., ich frage zum letzten Mal ({asked})\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
-        f"Zum Beispiel: erledigt {old} oder zeig {new}. Einplanen: ja {new}"
+        f"Zum Beispiel: erledigt {old} oder zeig {new}"
     )
 
 
@@ -419,10 +419,10 @@ def test_the_morning_names_a_plan_once(world: World) -> None:
     assert len(re.findall(r"^• Schritt \d, seit Mo 01\.02\., ihr beide \(\d+\)$", text, re.M)) == 3
 
 
-def test_w3_below_a_title_alone_the_look_at_it_stands_before_the_yes(world: World) -> None:
+def test_w3_a_title_alone_offers_no_yes(world: World) -> None:
     n = propose(world, idea("Idee"), by=None)
     text = weekly(world, M1, "02-21")
-    assert text.endswith(f"({n})\n\nZum Beispiel: zeig {n}. Einplanen: ja {n}") and f"nein {n}" not in text
+    assert f"ja {n}" not in text and f"nein {n}" not in text and f"zeig {n}" in text
 
 
 # ---- rows P: nothing private -------------------------------------------------------------------------------------

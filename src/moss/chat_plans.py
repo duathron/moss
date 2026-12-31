@@ -4485,6 +4485,7 @@ ASKED_WHO: Final = re.compile(
     re.MULTILINE,
 )
 _ASKS_WHO: Final = re.compile(r"\b[Ww]er\b[^?\n]*\?")
+_AND_MORE: Final = "\n\n?"
 _COMMAND_WITH_MARK: Final = re.compile(r": Was [^?\n]*\?")  # "Alles Offene zeigt: Was ist offen?" asks nothing
 
 
@@ -4515,6 +4516,17 @@ class WhoAnswer:
     typed: str = ""
     takes: tuple[tuple[tuple[int, ...], str], ...] = ()
     reply: str = ""
+
+
+def who_question(text: str) -> str:
+    """The question out of a message of moss, for its answer. Nothing else of the message stays, only whether it asks
+    something more: then a second paragraph says so."""
+    asked = ASKED_WHO.search(text)
+    if asked is None:
+        return ""
+    before, after = (_COMMAND_WITH_MARK.sub("", one) for one in text.split(asked[0], 1))
+    asks_more = _ASKS_WHO.search(before + after) is not None or "?" in after.partition("\n\n")[2]
+    return f"{asked[0]}{_AND_MORE if asks_more else ''}"
 
 
 def who_answer(conn: sqlite3.Connection, member_id: int, text: str, asked_in: str, now: int) -> WhoAnswer | None:
@@ -4557,9 +4569,7 @@ def who_answer(conn: sqlite3.Connection, member_id: int, text: str, asked_in: st
         if len({number for number, _ in takes}) < len(takes) or not {number for number, _ in takes} <= {*free}:
             return None
     else:
-        before, after = (_COMMAND_WITH_MARK.sub("", one) for one in asked_in.split(asked[0], 1))
-        asks_more = _ASKS_WHO.search(before + after) is not None or "?" in after.partition("\n\n")[2]
-        if shape == "W" and asks_more:
+        if shape == "W" and who_question(asked_in).endswith(_AND_MORE):
             return None
         who = said[shape.index("W")]
         if not free:

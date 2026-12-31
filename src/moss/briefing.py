@@ -1031,12 +1031,12 @@ def connection_lines(found: Sequence[Connection], left: int = 0) -> list[str]:
 
 def _hint(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], cut: int | None) -> str:
     """One example for every kind of answer, each as it can be typed. `cut`: a plan whose words are shortened. Of too
-    many the receipt goes: it is asked for on the evening itself. How to accept a plan stands behind it, once."""
+    many the receipt goes: it is asked for on the evening itself. A title alone offers no yes:
+    `zeig` does, below the whole plan."""
     steps = [i for i in items if i.kind == "step"]
     due = _own_first([i for i in steps if i.block in ("overdue", "today", "week") and i.owner != "open"], member_id)
     offered = [i for i in items if i.block in ("new", "again")]
-    offer = next((i.number for i in offered if i.kind == "plan"), None)
-    plan = cut if offer is None else offer
+    plan = next((i.number for i in offered if i.kind == "plan"), cut)
     other = next((i.number for i in offered if i.kind != "plan"), None)
     ways = (
         ("erledigt", due),
@@ -1045,8 +1045,7 @@ def _hint(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], cut: 
     )
     said = [f"{word} {number}" for word, number in ways if number is not None][-MOST_WAYS:]
     *most, last = said or [""]
-    accept = "" if offer is None else f". Einplanen: ja {offer}"
-    return f"Zum Beispiel: {', '.join(most)}{' oder ' if most else ''}{last}{accept}" if said else ""
+    return f"Zum Beispiel: {', '.join(most)}{' oder ' if most else ''}{last}" if said else ""
 
 
 @dataclass(frozen=True, repr=False)

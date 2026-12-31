@@ -81,6 +81,7 @@ def hide(family: Family) -> None:
 
 
 def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) -> None:
+    listed = f"• {PARTY}\n• {CARD}\n• {CAKE}\n• {PRESENT}"
     nothing_ready = "„Geburtstag von Lina“: So 21.03., 15:00 Uhr\nVorbereitet ist dafür noch nichts."
     table = {
         "haben wir schon was für emil am samstag?": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
@@ -88,14 +89,14 @@ def test_46_a_name_nobody_has_entered_is_looked_for_on_the_device(make: Make) ->
         "brauchen wir noch was für emil": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
         "ist der geburtstag von lina schon geplant?": nothing_ready,
         "ist das geschenk für emil da?": "Noch offen: „Geschenk besorgen“ (5), macht noch niemand, bis Sa 16.01.",
-        "ist der ballon für emil da?": f"{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}\nZu „ballon“ steht dabei bei mir nichts.",
+        "ist der ballon für emil da?": f"{listed}\n\nZu „ballon“ steht dabei bei mir nichts.",
         "wann hat lina geburtstag und haben wir da schon was": nothing_ready,
         "haben wir was für den geburtstag von lina": nothing_ready,
         "wann ist elternabend und was fehlt noch?": f"„Elternabend Kita“: Mi 03.02., 19:30 Uhr\n{FORM}",
         "haben wir schon was für paul?": "Zu „paul“ steht bei mir nichts.",
         "haben wir was zum abendessen": "Zu „abendessen“ steht bei mir nichts.",
         "wann hat paul geburtstag und haben wir da was": f"Zu „paul geburtstag“ steht bei mir nichts.\n{STATE}",
-        "haben wir am sonntag was für emil": f"Am So 17.01. steht dazu nichts.\n{PARTY}\n{CARD}\n{CAKE}\n{PRESENT}",
+        "haben wir am sonntag was für emil": f"Am So 17.01. steht dazu nichts.\n\n{listed}",
     }
     for has_secrets in (False, True):
         for text, answer in table.items():

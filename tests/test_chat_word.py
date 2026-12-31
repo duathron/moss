@@ -400,13 +400,13 @@ def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
 
 
 def test_f32_the_help_fits_on_one_screen() -> None:
-    lines = cli_text.HELP_TEXT.splitlines()
-    assert len(lines) <= 17 and max(map(len, lines)) <= 72
+    lines, everything = (list(filter(None, text.split("\n"))) for text in (cli_text.HELP_TEXT, cli_text.HELP_ALL_TEXT))
+    assert len(lines) <= 16 and max(map(len, lines + everything)) <= 72
     for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
-        assert word not in cli_text.HELP_TEXT
+        assert word not in cli_text.HELP_TEXT + cli_text.HELP_ALL_TEXT
 
 
-# every command the help names, in its order, and how the reply begins
+# every command that `Hilfe alles` names, in its order, and how the reply begins
 COMMANDS = {
     "plane Sommerfest am 5. Juli": "Nachdenken kann ich gerade nicht. So merke ich es mir schon mal:",
     "zeig 14": "Unter 14 finde ich nichts.",
@@ -421,27 +421,27 @@ COMMANDS = {
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
     "Regel: …": "Wie heißt eure Regel?",
-    "Was weißt du?": "Familie: „Erika Muster“, „Jonas Muster“\nNoch nicht bestätigt: „Sommerfest“ (ja 3",
-    "Vergiss …": cli_text.FORGET_HINT,
-    "Fragen": Q["self"],
-    "Protokoll an": "Dein Protokoll ist an.",
     "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
     "Beim nächsten Schwimmen: Badekappe einpacken": "Notiert, nur für dich: ",
-    "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
-    "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
     "Wie lange reicht das Futter?": "Zu „Futter“ steht bei mir nichts.",
+    "Was weißt du?": "Das weiß ich\n• Familie: „Erika Muster“, „Jonas Muster“\n• ",
+    "Vergiss …": cli_text.FORGET_HINT,
+    "Fragen": Q["self"],
+    "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
+    "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage:",
     "Pause": "Gut, bis 11:00 Uhr ist Ruhe",
     "Weiter": "Da bin ich wieder.",
-    "Einspielen": "So habe ich euch verstanden.",
+    "Einspielen": "So habe ich euch verstanden\n\n",
+    "Protokoll an": "Dein Protokoll ist an\n\n",
     "Feedback: Termin wird nicht richtig erkannt": "Danke, dein Feedback ist notiert.",
 }
 
 
 def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
     parents(t.conn)
-    rest = cli_text.HELP_TEXT
+    assert "Bestätigen: ja oder nein" in (rest := cli_text.HELP_ALL_TEXT)
     for command, begins in COMMANDS.items():
         assert command in rest, command
         rest = rest.partition(command)[2]
@@ -449,32 +449,49 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
         assert reply.startswith(begins), (command, reply)
         if "?" in reply:  # else the next command would only end this question
             t.say("nein")
-    assert "ja oder nein" in rest
+
+
+def test_the_short_help_has_commands_of_the_long_one_and_the_way_to_it(t: Talk) -> None:
+    lines = [line.partition(": ")[2] for line in cli_text.HELP_TEXT.split("\n") if line.startswith("• ")]
+    assert len(lines) == 9 and {*lines} - {*COMMANDS} == {"zeig", "Kopf leeren: Turnbeutel, Geschenk"}
+    assert cli_text.HELP_TEXT.endswith("\nAlles, was geht: Hilfe alles")
+    for typed in ("Hilfe", "?", "Hilfe!", "Was kann ich dir sagen?"):
+        assert t.say(typed) == f"{cli_text.HELP_TEXT}\n\n{cli_text.CLAUDE_NOTICE}", typed
+    for typed in ("Hilfe alles", "hilfe alle.", "Alle Befehle"):
+        assert t.say(typed) == f"{cli_text.HELP_ALL_TEXT}\n\n{cli_text.CLAUDE_NOTICE}", typed
 
 
 def test_f32_the_help_names_nothing_else() -> None:
     """What stands between the commands is no command: a new one in the help needs its row above."""
-    rest = cli_text.HELP_TEXT
+    rest: str = cli_text.HELP_ALL_TEXT
     for command in COMMANDS:
         rest = rest.replace(command, "", 1)
     assert rest == (
-        "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
-        "Vorausdenken: \n"
-        "Ansehen, antworten: , \n"
-        "Schritte: , , , \n"
-        "Schreiben: \n"
-        "Erinnern: \n"
-        "Danach: , oder  (nach 30 Minuten noch einmal)\n"
-        "Merken: . Für immer: \n"
-        "Wissen: , , . Missverstanden: \n"
-        "Alles loswerden: \n"
-        "Nächstes Mal: \n"
-        "Voller Tag: . Verreist: \n"
-        "Nachfragen:  \n"
-        "Betreuung: \n"
-        "Ruhe:  (2 Stunden),  beendet sie. Einstellen: \n"
-        "Klappt etwas nicht: \n"
-        "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
+        "Alles, was mit moss geht\n\n"
+        "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja.\n\n"
+        "Planen\n"
+        "• Vorausdenken: \n"
+        "• Ansehen, antworten: , \n"
+        "• Schritte: , , , \n"
+        "• Text schreiben: \n\n"
+        "Erinnern und merken\n"
+        "• Erinnern: \n"
+        "• Danach: , oder  (nach 30 Minuten noch einmal)\n"
+        "• Merken: . Für immer: \n"
+        "• Alles loswerden: \n"
+        "• Nächstes Mal: \n\n"
+        "Nachfragen\n"
+        "• Frag mich:  \n"
+        "• Wissen: , , \n\n"
+        "Wenn es eng wird\n"
+        "• Voller Tag: \n"
+        "• Verreist: \n"
+        "• Betreuung: \n"
+        "• Ruhe:  (2 Stunden),  beendet sie\n\n"
+        "Wenn etwas nicht passt\n"
+        "• Einstellen: \n"
+        "• Missverstanden: \n"
+        "• Klappt etwas nicht: "
     )
 
 
@@ -492,7 +509,7 @@ def new(tmp_path: Path) -> Iterator[Talk]:
 
 def test_g1_another_first_message_gets_its_answer_and_no_question(new: Talk) -> None:
     reply = new.say(PLAY, UNCLEAR)
-    assert reply == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
+    assert reply == f"{cli_text.FIRST_CONTACT_TEXT}\n\n{cli_text.CLAUDE_NOTICE}\n{cli_text.UNKNOWN_TEXT}"
     assert words(new) == []
     assert new.say(PLAY, UNCLEAR) == f"{cli_text.UNKNOWN_AGAIN_TEXT}\n{ASKED.format('Struppi')}"
 

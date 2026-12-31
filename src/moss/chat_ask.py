@@ -747,7 +747,7 @@ def _similar_text(reader: _Reader, nothing: str, things: Sequence[_Thing], *, is
         return None
     ahead, over = _one_each(things, reader.here, is_past=is_past)
     lines = [_dated(reader, one) for one in ((*over, *ahead) if is_past else (*ahead, *over))]
-    return "\n".join([f"{nothing} {SIMILAR_TEXT}", *_cut(lines, MOST_HITS)])
+    return structure.laid_out([[f"{nothing} {SIMILAR_TEXT}"], structure.Part("", _cut(lines, MOST_HITS))])
 
 
 def _is_several(typed: str) -> bool:
@@ -778,7 +778,8 @@ def _when_text(reader: _Reader, typed: str, query: _Query, *, is_past: bool, is_
     if is_end and any(one.first == one.last for one in hits):
         return None  # when something begins is no answer to when it is over
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
-    return "\n".join([*_cut([_dated(reader, one) for one in hits], MOST_HITS), *([unread] if unread else [])])
+    lines = _cut([_dated(reader, one) for one in hits], MOST_HITS)
+    return structure.laid_out([structure.Part("", lines), [unread] if unread else []])
 
 
 def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) -> str | None:
@@ -789,7 +790,8 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
     still = sorted((one for one in found if one.is_current), key=lambda one: one.first)
     done = sorted((one for one in found if not one.is_current), key=lambda one: one.first, reverse=True)
     if still or done:
-        return "\n".join(_cut([_dated(reader, one, asks_who=True) for one in still or done], MOST_HITS))
+        lines = _cut([_dated(reader, one, asks_who=True) for one in still or done], MOST_HITS)
+        return structure.laid_out([structure.Part("", lines)])
     if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = NO_OPEN_STEP_TEXT.format(name=query.shown)
@@ -841,7 +843,7 @@ def _left_text(reader: _Reader, query: _Query) -> str | None:
         if isinstance(entry.content, Stock) and _is_about(query, entry.content.label)
     }
     lines = _left_lines(reader, named)
-    return "\n".join(_cut(lines)) if lines else None
+    return structure.laid_out([structure.Part("", _cut(lines))]) if lines else None
 
 
 def stock_left(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> list[str]:
@@ -883,7 +885,7 @@ def _missing_text(reader: _Reader, query: _Query) -> str | None:
     steps = [one for one in reader.steps() if _is_about(query, one.about, one.beside)]
     still = sorted((one for one in steps if one.is_current), key=_by_day)
     if still:
-        return "\n".join(_cut([_dated(reader, one) for one in still]))
+        return structure.laid_out([structure.Part("", _cut([_dated(reader, one) for one in still]))])
     is_there = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
     return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_there else None
 
@@ -892,7 +894,7 @@ def _stock_text(reader: _Reader, typed: str, query: _Query, *, counted: bool) ->
     lines = _stock_lines(reader, query, counted=counted)
     if not lines and (counted or _is_several(typed)):  # "Wie viele Kinder haben wir?" is about no stock
         return None
-    return "\n".join(_cut(lines) or [NOTHING_ABOUT_TEXT.format(name=query.shown)])
+    return structure.laid_out([structure.Part("", _cut(lines) or [NOTHING_ABOUT_TEXT.format(name=query.shown)])])
 
 
 def _shoe_text(reader: _Reader, query: _Query) -> str:
@@ -971,7 +973,7 @@ def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool)
         text = NOTHING_AHEAD_TEXT if ahead_only else NOTHING_ABOUT_TEXT
         return _nothing(reader, typed, query, things, text)
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
-    return "\n".join([*_cut(lines), *([unread] if unread else [])])
+    return structure.laid_out([structure.Part("", _cut(lines)), [unread] if unread else []])
 
 
 # ---- is it prepared? ----------------------------------------------------------------------------------------------
@@ -1060,7 +1062,7 @@ def _ready_text(
     not_then = [_nothing_then(reader, span) for span in empty]
     if empty:
         unread = [*dict.fromkeys(line for span in empty for line in reader.calendar(span))]
-    return "\n".join([*not_then, *_cut(lines), *missing, *unread])
+    return structure.laid_out([not_then, structure.Part("", _cut(lines)), [*missing, *unread]])
 
 
 def _nothing_then(reader: _Reader, days: Days) -> str:

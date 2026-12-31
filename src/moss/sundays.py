@@ -32,6 +32,7 @@ from moss import (
     pilot,
     scheduler,
     settling,
+    structure,
     thinking,
 )
 from moss.agenda import Item
@@ -629,23 +630,26 @@ def overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     """How moss has understood this parent. Who takes care of what and the rules are for both, all else is only theirs:
     nothing here tells what the other one has set."""
     today = datetime.fromtimestamp(now, TZ).date()
-    lines = ["So habe ich euch verstanden. Dahinter steht, wie du es änderst."]
     shared = [*_area_lines(conn, member_id, today), *_rule_lines(conn)]
-    if shared:
-        lines += ["", "Für euch beide:", *shared]
     morning = scheduler.morning_on(conn, member_id, today + timedelta(days=1))
     amount, lead = agenda.most_new(conn, member_id), _own_lead(conn, member_id)
     full = {1: "einer und dazu, was dringend ist", 3: "bis zu drei", 5: "bis zu fünf"}[amount]
-    lines += [
-        "",
-        "Nur für dich:",
+    own = [
         f"Morgenbriefing um {morning:%H:%M} Uhr. Ändern: Briefing um {'8' if morning.hour != 8 else '7'}",
         f"Vorschläge am Sonntag: {full}. Ändern: Vorschläge: {'mehr' if amount == 1 else 'weniger'}",
         f"{_LEAD_IS[lead]}. Ändern: Vorlauf: {'früher' if lead < 0 else 'später'}",
     ]
     if missing := keep.what_was_missing(conn, member_id):
-        lines.append(f"Gefehlt hat dir: {quote(missing[0])}. Ändern: Gefehlt: …")
-    return "\n".join([*lines, "", "Alle Fragen noch einmal: Einspielen neu"])
+        own.append(f"Gefehlt hat dir: {quote(missing[0])}. Ändern: Gefehlt: …")
+    return structure.message(
+        "So habe ich euch verstanden",
+        [
+            "Dahinter steht, wie du es änderst.",
+            structure.Part("Für euch beide", shared),
+            structure.Part("Nur für dich", own),
+        ],
+        "Alle Fragen noch einmal: Einspielen neu",
+    )
 
 
 def _area_lines(conn: sqlite3.Connection, member_id: int, today: date) -> list[str]:

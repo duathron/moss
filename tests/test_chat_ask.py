@@ -217,7 +217,7 @@ def test_3_1_thirty_things_at_most(empty: Family) -> None:
     )
     said = empty.say("Was steht im März an?")
     assert said.count("• ") == 30 and said.endswith("Montag, 15.03.\n• Probe 15\n• Probe 34\n\nund 8 weitere")
-    assert empty.say("Wann ist Probe?").splitlines()[-1] == "und 33 weitere"
+    assert empty.say("Wann ist Probe?").splitlines()[-1] == "• und 33 weitere"
 
 
 def test_3_1_one_full_stop_behind_the_day_to_order(empty: Family) -> None:

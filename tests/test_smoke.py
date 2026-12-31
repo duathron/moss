@@ -107,10 +107,11 @@ def enrolled(tmp_path: Path) -> str:
 HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
 FIRST_CONTACT = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
-    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Was dich an mir stört, schreib so: Feedback: …\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n\n"
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden.\n\n"
+    "• Stimmt etwas nicht, schreib: zurück\n"
+    "• Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "• Was dich an mir stört, schreib so: Feedback: …\n\n"
     "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 
@@ -503,7 +504,7 @@ def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path:
     open_sentence = "Du schreibst:   Lass Filou bitte nicht aufs Sofa\nClaude bekäme:  {}\nGesendet wurde nichts.\n"
     assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
     hello = says("Hallo", "Anna Muster", "ja", "Jonas Muster", "ja", "Mia 05.01.2022", "ja", "Kita Sonnenschein", "ja")
-    assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus")
+    assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n\nIch denke für euch voraus")
     assert "Feedback: …\nEin paar Fragen, dann kenne ich euch. Neues gilt erst nach deinem Ja." in hello
     assert hello.endswith("Sonst schreib: keine.\n")
     rest = says("Filou", "ja", "Lange Reihe, Musterstadt", "ja", "ja", "mittwochs", "ja")

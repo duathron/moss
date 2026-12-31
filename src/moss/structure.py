@@ -12,6 +12,7 @@ from typing import Final, Literal
 Style = Literal["BOLD", "ITALIC"]  # the words of `signal-cli`
 
 BULLET: Final = "• "
+FEW: Final = 4  # so many lines are an answer in some sentences, and no list
 
 
 @dataclass(frozen=True)
@@ -109,3 +110,13 @@ def message(heading: str, parts: Iterable[Part | str], hint: str = "") -> Text:
             blocks.append(joined("\n", [_styled(part.heading, "BOLD"), *lines] if part.heading else lines))
     blocks.append(_styled(hint, "ITALIC"))
     return joined("\n\n", filter(None, blocks))
+
+
+def laid_out(groups: Iterable[Part | Sequence[str]], hint: str = "") -> str:
+    """An answer that can be short or long. `FEW` lines stand one below the other as they are. More of them, or a part
+    with a heading, make a `message`: then each group is a paragraph, and a `Part` without a heading a list."""
+    found = [one for one in groups if (one.lines if isinstance(one, Part) else one)]
+    lines = [line for one in found for line in (one.lines if isinstance(one, Part) else one)]
+    if len(lines) + bool(hint) <= FEW and not any(isinstance(one, Part) and one.heading for one in found):
+        return "\n".join([*lines, *([hint] if hint else [])])
+    return message("", [one if isinstance(one, Part) else "\n".join(one) for one in found], hint)

@@ -16,7 +16,7 @@ from moss import chat as talk
 from moss import keep, notify
 from moss.channel import Outbound
 from moss.channels.cli import CLI_LOCAL, CliChannel
-from moss.structure import Part, Text, below, joined, message
+from moss.structure import Part, Text, below, joined, laid_out, message
 
 WEEK = message(
     "Eure Woche 🎈, 18. bis 24. Januar",
@@ -76,6 +76,15 @@ def test_a_message_reads_well_without_styles_and_has_them_only_where_moss_put_th
     CliChannel(stdout=out).send(Outbound(CLI_LOCAL, WEEK))
     assert out.getvalue() == SEEN + "\n"
     assert message("", ["Gut, ist notiert."]) == "Gut, ist notiert."
+
+
+def test_a_short_answer_stays_plain_lines_and_a_long_one_gets_parts() -> None:
+    lines = ["Turnen: Sa 16.01.", "Fotos: Mo 18.01.", "Zahnarzt: Mi 20.01."]
+    assert laid_out([Part("", lines), []], "Mehr: Termine") == "\n".join([*lines, "Mehr: Termine"])
+    more = laid_out([["Am Sonntag steht nichts."], Part("", lines)], "Mehr: Termine")
+    listed = "\n".join(f"• {line}" for line in lines)
+    assert more == f"Am Sonntag steht nichts.\n\n{listed}\n\nMehr: Termine"
+    assert laid_out([Part("Kita zu", lines[:1])]) == f"Kita zu\n• {lines[0]}"
 
 
 def test_styles_move_with_the_text_or_are_gone() -> None:

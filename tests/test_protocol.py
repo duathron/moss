@@ -414,10 +414,10 @@ def test_only_the_commands_are_taken(on: Desk) -> None:
         assert "Protokoll ist" not in said and "Nummer" not in said, text
     on.say("Die Post ist da")
     for text in ("Protokoll", "zeig mir mein Protokoll", "Protokoll zeigen", "Protokoll an?"):
-        assert on.say(text).startswith("Dein Protokoll. Namen sind ersetzt."), text
+        assert on.say(text).startswith("Dein Protokoll\n\nNamen sind ersetzt."), text
     for text in ("melden", "Melde das bitte", "melden Nr. 4"):
         assert "Soll ich Nummer 4 melden?" in on.say(text), text
-    assert on.say("Hilfe").endswith(cli_text.HELP_TEXT) and "Protokoll an" in cli_text.HELP_TEXT
+    assert on.say("Hilfe").endswith(cli_text.HELP_TEXT) and "Protokoll an" in cli_text.HELP_ALL_TEXT
     assert on.say("Protokoll löschen") == protocol.OFF_TEXT
 
 
@@ -771,7 +771,7 @@ def test_the_report_and_a_question_of_the_first_weeks(on: Desk) -> None:
     assert passed.startswith(f"{protocol.PASSED_TEXT}\nGut. Ab dem nächsten Wochenbriefing") and "gemeldet" not in yes
     assert shown("missing", "passt")[0].startswith(f"{protocol.PASSED_TEXT}\n{sundays.NOTHING_MISSING_TEXT}")
     overview, right = shown("lead", "Einspielen", "passt")
-    assert overview.startswith(f"{protocol.PASSED_TEXT}\nSo habe ich euch verstanden")
+    assert overview.startswith(f"{protocol.PASSED_TEXT}\n\nSo habe ich euch verstanden")
     assert right.startswith("Gut, neue Schritte") and on.states()["lead"][1:] == ["answered", "right"]
     # a yes to the report is none to the counting, also a second one and one that comes too late
     on.now += 3600
@@ -828,6 +828,16 @@ def test_a_short_answer_of_the_sunday_may_stand_in_it(on: Desk) -> None:
         ask_only(on, topic)
         by, _, message, reply = on.noted(text)
         assert (by, message) == ("code", text) and "UNBEKANNT" not in reply, reply
+
+
+def test_the_help_is_named_and_a_list_stands_in_it_without_names(on: Desk) -> None:
+    for text in ("Hilfe", "Hilfe alles"):
+        for claude in (None, ScriptedClaude()):  # with Claude a notice stands below it
+            assert on.noted(text, claude=claude)[3] == "(die Hilfe)"
+    _, _, _, reply = on.noted("Was weißt du?")
+    assert "„KIND_1“\n\nMit Nummern: Was weißt du über Familie?" in reply
+    shown = on.say("Protokoll")
+    assert "• Antwort: „(die Hilfe)“\n" in shown and "Mika" not in shown
 
 
 def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:

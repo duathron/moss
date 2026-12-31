@@ -100,6 +100,7 @@ from moss.cli_text import (
     GATHERED_TEXT,
     HEALTH_LONG_TEXT,
     HEALTH_TEXT,
+    HELP_ALL_TEXT,
     HELP_TEXT,
     HOUR_OR_HOUSE_TEXT,
     KEPT_PRIVATE_TEXT,
@@ -205,6 +206,7 @@ class _Turn:
     """What `respond` finds out on its way. `said`: a kind of reply that nobody can read from the store afterwards."""
 
     knew: Knew | None
+    help: str = HELP_TEXT  # or `HELP_ALL_TEXT`
     first: bool = False
     said: receipt.LastText | None = None
     is_unread: bool = False  # nobody has understood the message
@@ -416,7 +418,7 @@ def _understood_text(
         if outcome.missing == "time":
             turn.said = receipt.LastText("time", now_ts, about=text, thing=outcome.text)
     elif isinstance(outcome, brain.Help):
-        core = HELP_TEXT
+        core = turn.help
     elif isinstance(outcome, brain.PauseHint):
         core = PAUSE_HINT_TEXT
     elif read is not None:
@@ -1150,11 +1152,16 @@ def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) 
 _ASKS_FOR_HELP: Final = re.compile(
     r"\?+|(?:hilfe|help)(?: bitte)?|(?:was|wie) kann ich (?:(?:dir|dich|hier|alles|denn) )*(?:schreiben|sagen|fragen)"
 )
+_ASKS_FOR_ALL: Final = re.compile(r"(?:hilfe|help) alles?|alle befehle")
 
 
-def _asks_for_help(text: str) -> bool:
+def _asks_for_help(text: str) -> str | None:
+    """The help that is asked for."""
     said = " ".join(one_form(text).casefold().split())
-    return _ASKS_FOR_HELP.fullmatch(said if {*said} == {"?"} else said.rstrip(" .!?")) is not None
+    said = said if {*said} == {"?"} else said.rstrip(" .!?")
+    if _ASKS_FOR_ALL.fullmatch(said):
+        return HELP_ALL_TEXT
+    return HELP_TEXT if _ASKS_FOR_HELP.fullmatch(said) else None
 
 
 def _with_the_help(member_id: int, reply: str, *, is_lost: bool) -> str:
@@ -1301,8 +1308,8 @@ def respond(
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
-        if _asks_for_help(msg.text):
-            msg = replace(msg, text="Hilfe")
+        if (which := _asks_for_help(msg.text)) is not None:
+            msg, turn.help = replace(msg, text="Hilfe"), which
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
         # "passt" can be the answer to a question of the first weeks that is still open: then only a "ja" reports
@@ -1390,7 +1397,7 @@ def respond(
         more = below(more, _safely(conn, member_id, waited, None)) or None
         core = _with_the_mark(conn, member_id, now_ts, turn, core)
         # decided on the bare core, before any prefix; the help says itself who is speaking
-        is_help_text = core == HELP_TEXT
+        is_help_text = core in (HELP_TEXT, HELP_ALL_TEXT)
         if visit is None and not is_help_text:
             chat_plans.end_visits_after(member_id, f"{core}\n{more or ''}")
         # with every access: thinking may send without the release for understanding
@@ -1424,7 +1431,7 @@ def respond(
         if first and not is_help_text:
             # the reply to a hello has its own; `removeprefix` would take the styles away
             rest = reply.removeprefix("Hallo! ") if reply.startswith("Hallo! ") else reply
-            hello = (FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT) + notice
+            hello = below(FIRST_CONTACT_TEXT if rest == reply else WELCOME_TEXT, notice)
             reply = rest
         is_own = settled is not None or visit is not None or is_help_text  # nothing in it asks back
         if not is_own and settling.asks_back(f"{core}\n{more or ''}"):
@@ -1448,4 +1455,4 @@ def respond(
         reply = below(left, _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply))
         turn.reply = reply
         chat_talk.note_said(member_id, reply, now_ts)
-        return [Outbound(msg.sender, text) for text in (hello.strip(), reply) if text]
+        return [Outbound(msg.sender, text) for text in (hello, reply) if text]

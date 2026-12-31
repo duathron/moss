@@ -279,5 +279,5 @@ def test_the_other_parent_is_greeted_once_and_again_after_a_failed_send(live: Li
     live.restart()
     live.go("02-10 08:00", "02-11 06:45", "02-12 06:45")
     assert len(live.to(M2, "Hallo!")) == 1 and live.to(M1, "Hallo!") == []
-    assert [text for who, _, text in live.sent if who == M2][0] == f"{chat_over.GREETING_TEXT}\n{CLAUDE_NOTICE}"
+    assert [text for who, _, text in live.sent if who == M2][0] == f"{chat_over.GREETING_TEXT}\n\n{CLAUDE_NOTICE}"
     assert not chat_plans.has_asked(M2)

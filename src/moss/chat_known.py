@@ -38,10 +38,11 @@ from moss.cli_text import quote
 from moss.keep import Absence, Closure, Done, SaidDate, Thought
 from moss.memory import Entry, Fact, Gathered, Goes, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
-from moss.structure import below, numbered
+from moss.structure import Part, below, message, numbered
 
 MOST_NAMES: Final = 5  # in one line of the overview
 MOST_LINES: Final = 15
+_NOT_YET: Final = "Noch nicht bestätigt"
 
 type Kept = Thought | Absence | Closure
 type Hit = Entry | OwnReminder | Kept
@@ -484,13 +485,24 @@ def _to_confirm(entry: Entry) -> str:
 
 def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """What is not confirmed yet, each with its number and what a yes means. None: nothing."""
-    texts = [
+    texts = _unconfirmed(conn, member_id, now)
+    return f"{_NOT_YET}: {_some(texts)}" if texts else None
+
+
+def _unconfirmed(conn: sqlite3.Connection, member_id: int, now: int) -> list[str]:
+    return [
         f"{'Änderung an ' if e.replaces else ''}{quote(memory.label(e.content))}{_whose(conn, member_id, e)}"
         f" ({_to_confirm(e)})"
         for e in _current(conn, member_id, now)
         if e.status == "proposed"
     ]
-    return f"Noch nicht bestätigt: {_some(texts)}" if texts else None
+
+
+def _needs(texts: Sequence[str]) -> Part:
+    """The part of a longer message for what still waits for a yes."""
+    more = len(texts) - MOST_NAMES
+    lines = [f"{_NOT_YET}: {text}" for text in texts[:MOST_NAMES]]
+    return Part(briefing.NEEDS, [*lines, *([f"und {more} weitere"] if more > 0 else [])])
 
 
 def _names_in(
@@ -517,11 +529,9 @@ def family(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         if (names := _names_in(conn, member_id, current, (), group))
     ]
     waits = [f"{quote(memory.label(e.content))} ({_to_confirm(e)})" for e in current if e.status == "proposed"]
-    if waits:
-        lines.append(f"Noch nicht bestätigt: {_some(waits)}")
-    if not lines:
+    if not (lines or waits):
         return cli_text.NO_FAMILY_TEXT
-    return "\n".join([cli_text.FAMILY_TEXT, *lines, cli_text.FAMILY_HOW_TEXT])
+    return message("", [Part(cli_text.FAMILY_TEXT, lines), _needs(waits)], cli_text.FAMILY_HOW_TEXT)
 
 
 def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
@@ -533,9 +543,8 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         if names := _names_in(conn, member_id, current, rules, group):
             lines.append(f"{title}: {_some(names)}")
             first = first or asked
-    open_ones = waiting(conn, member_id, now)
-    if open_ones is not None:
-        lines.append(open_ones)
+    open_ones = _unconfirmed(conn, member_id, now)
+    if open_ones:
         first = first or next(_LINES[_group(e, rules)][1] for e in current)
     reminders = _reminders(conn, member_id, done=False)
     if reminders:
@@ -549,12 +558,11 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     if (order := keep.waiting_order(conn, member_id)) is not None:
         called = chat_plans.order_name(conn, member_id, order)
         lines.append(f"Noch zu planen, sobald ich eure Namen kenne: {called}. Doch nicht? Vergiss … (ein Wort daraus)")
-    if not lines:
+    if not (lines or open_ones):
         return cli_text.NOTHING_YET_TEXT
-    lines += _beside_lines(conn, member_id, now)
-    if keep.has_history(conn, member_id):
-        lines.append(HISTORY_TEXT)
-    return "\n".join([*lines, cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen")])
+    parts = [Part(cli_text.OVERVIEW_TEXT, [*lines, *_beside_lines(conn, member_id, now)]), _needs(open_ones)]
+    history = HISTORY_TEXT if keep.has_history(conn, member_id) else ""
+    return message("", [*parts, history], cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen"))
 
 
 def _are_own(answers: Sequence[keep.Answer]) -> bool:

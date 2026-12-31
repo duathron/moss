@@ -437,7 +437,7 @@ class Round:
             state.first_contact(self._conn, member, now)
 
         if text is not None:
-            text += f"\n{CLAUDE_NOTICE}" if self._thinking.is_on else ""
+            text = below(text, CLAUDE_NOTICE if self._thinking.is_on else "")
             self.deliver(member, "greeting", 0, text, at, done)
 
     def _tell_expired(self, member: int, at: datetime) -> None:

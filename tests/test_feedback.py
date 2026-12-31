@@ -14,7 +14,7 @@ import pytest
 from confirm_world import M1, M2, World
 from llm_world import ScriptedClaude
 from local_world import Small
-from memory_world import active, person, plan
+from memory_world import active, person, plan, step
 from test_agenda import add, at
 from test_protocol import DAY
 from test_settling import Claude, Home
@@ -407,6 +407,22 @@ def test_the_owner_reads_it_without_names_and_shares_only_what_may_go(room: Room
     assert ", nichts neu." in room.owner("feedback")
     room.later("Feedback: eins noch")
     assert room.owner("feedback").startswith("4 in den letzten acht Wochen, 1 neu.")
+
+
+def test_of_an_answer_with_parts_the_owner_reads_only_what_moss_always_says(room: Room) -> None:
+    number = active(room.conn, plan("Laternenumzug", steps=(step("Laterne basteln"), step("Kerzen kaufen"))))
+    for text, kept in (
+        ("Hilfe", "(die Hilfe)“"),
+        ("Hilfe alles", "(die Hilfe)“"),
+        ("Was weißt du?", "Das weiß ich … Mit Nummern: Was weißt du über …? Löschen: Vergiss … (Name oder Nummer)“"),
+        ("Familie", "Euch kenne ich … Fehlt jemand, schreib: … gehört zur Familie."),
+        (f"zeig {number}", "…"),
+    ):
+        assert "\n• " in room.later(text, claude=ScriptedClaude())
+        room.later("Feedback: Das stimmt nicht")
+        whole = room.owner("reported")
+        assert f"Antwort: „{kept}" in whole.split("\n\n")[1], text
+        assert not any(word in whole for word in ("Mika", "Jonas", "Anna", "Laterne", "Kerzen"))
 
 
 def test_after_eight_weeks_it_is_gone_and_the_file_of_the_protocol_is_as_before(room: Room) -> None:

@@ -80,18 +80,22 @@ def test_g9_the_overview_has_a_line_for_every_kind(t: Talk) -> None:
     n = a_family(t)
     before = dump(t.conn)
     assert t.say("Was weißt du?").splitlines() == [
-        "Familie: „Anna Muster“ (du), „Jonas Muster“, „Mia“",
-        "Tiere: „Filou“",
-        "Adresse: „Lange Reihe“",
-        "Kita und Schule: „Sonnenschein“",
-        "Praxen: „Dr. Fuchs“",
-        "Umstände: „Bei uns springt selten jemand ein“",
-        "Regelmäßig: „Papiermüll“, „Zahnarzt“",
-        "Vorräte: „Katzenfutter (Dosen)“",
-        "Vorhaben: „Geburtstag Mia“, „U9“",
-        "Normale Wörter: „Halma“",
-        f"Noch nicht bestätigt: „Ben“ (ja {n['Ben']} oder nein {n['Ben']})",
-        "Deine Erinnerungen: 1",
+        "Das weiß ich",
+        "• Familie: „Anna Muster“ (du), „Jonas Muster“, „Mia“",
+        "• Tiere: „Filou“",
+        "• Adresse: „Lange Reihe“",
+        "• Kita und Schule: „Sonnenschein“",
+        "• Praxen: „Dr. Fuchs“",
+        "• Umstände: „Bei uns springt selten jemand ein“",
+        "• Regelmäßig: „Papiermüll“, „Zahnarzt“",
+        "• Vorräte: „Katzenfutter (Dosen)“",
+        "• Vorhaben: „Geburtstag Mia“, „U9“",
+        "• Normale Wörter: „Halma“",
+        "• Deine Erinnerungen: 1",
+        "",
+        "Das braucht euch noch",
+        f"• Noch nicht bestätigt: „Ben“ (ja {n['Ben']} oder nein {n['Ben']})",
+        "",
         "Mit Nummern: Was weißt du über Familie? Löschen: Vergiss … (Name oder Nummer)",
     ]
     assert dump(t.conn) == before
@@ -110,7 +114,7 @@ def test_f19_the_sixth_name_is_counted(t: Talk) -> None:
     assert "„Ida“\n" in t.say("Was weißt du?")
     active(t.conn, child("Emil"))
     active(t.conn, child("Paul"))
-    shown = t.say("Was weißt du?").splitlines()[0]
+    shown = t.say("Was weißt du?").splitlines()[1]
     assert shown.endswith("„Ida“ und 2 weitere") and "Emil" not in shown
     assert "Emil" in t.say("Was weißt du über Familie?")
 
@@ -123,7 +127,7 @@ def test_f19_what_is_over_is_not_shown(t: Talk) -> None:
     set_status(t.conn, add(t.conn, plan("Sommerfest")), "done")
     reminder(t, 1, "Milch kaufen", due=NOW - DAY, done=True)
     told = t.say("Was weißt du?")
-    assert told.splitlines()[:-1] == ["Familie: „Mia“", "Tiere: „Filou“"]
+    assert told.splitlines()[:-1] == ["Das weiß ich", "• Familie: „Mia“", "• Tiere: „Filou“", ""]
     for name in ("Ben", "U9", "Milch"):  # a finished plan: see `test_chat_together.py`
         assert t.say(f"Was weißt du über {name}?") == NOTHING
 
@@ -147,7 +151,7 @@ def test_the_command_under_the_overview_works_for_every_first_line(t: Talk, grou
 def test_the_overview_of_proposals_and_reminders_only(t: Talk) -> None:
     number = add(t.conn, Fact("animal", "Filou"))
     assert t.say("Was weißt du?") == (
-        f"Noch nicht bestätigt: „Filou“ (ja {number} oder nein {number})\n"
+        f"Das braucht euch noch\n• Noch nicht bestätigt: „Filou“ (ja {number} oder nein {number})\n\n"
         "Mit Nummern: Was weißt du über Tiere? Löschen: Vergiss … (Name oder Nummer)"
     )
     assert t.say(f"nein {number}").startswith("Gut")
@@ -865,7 +869,8 @@ def test_claude_understood_that_moss_shall_show_something(t: Talk) -> None:
     active(t.conn, rhythm("Papiermüll"))
     text = "Zeig mir doch mal, was du zu Papiermüll gespeichert hast"
     assert t.say(text, Reading("wissen zeigen", None, "Papiermüll")).startswith("„Papiermüll“, jeden Mittwoch")
-    assert t.say("Zeig mir alles, was du so gespeichert hast", Reading("wissen zeigen", None, None)).startswith("Regel")
+    said = t.say("Zeig mir alles, was du so gespeichert hast", Reading("wissen zeigen", None, None))
+    assert said.startswith("Das weiß ich\n• Regel")
 
 
 def test_stored_text_stands_in_quotation_marks(t: Talk) -> None:

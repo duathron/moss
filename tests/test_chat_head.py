@@ -26,6 +26,7 @@ from moss.memory import Fact
 
 ASKS = "Soll ich das Neue festhalten?"
 ALL_NEW = "Das ist alles neu für mich:"
+MANY_NEW = "Das ist alles neu für mich\n• "  # more than three
 
 
 @pytest.fixture
@@ -162,8 +163,12 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
         f"• Fotobuch, schon als Gedanke da ({note})",
         "",
         # a proposal can still be refused, so the point is kept
-        f"Neu für mich: „Grill leihen“ (ähnlich: Sommerfest, Sa 03.07., noch nicht bestätigt ({offered})), "
-        "„Sportzeug“, „Oma“, „Geschenk für Ben“.",
+        "Neu für mich",
+        f"• Grill leihen (ähnlich: Sommerfest, Sa 03.07., noch nicht bestätigt ({offered}))",
+        "• Sportzeug",
+        "• Oma",
+        "• Geschenk für Ben",
+        "",
         ASKS,
     ]
 
@@ -198,8 +203,8 @@ def test_1_2_in_doubt_a_point_is_new(w: World) -> None:
         "Zahnarzt am 20.1. um 8, Miete"
     )
     reply = say(w, f"Kopf leeren: {new}")
-    assert reply.startswith(ALL_NEW) and all(f"„{point}“" in reply for point in new.split(", "))
-    assert "„Zahnarzt morgen“ (ähnlich: Termin „Zahnarzt“, Mi 20.01. 15:30), " in reply and "„Eier“, " in reply
+    assert reply.startswith(MANY_NEW) and all(f"\n• {point}" in reply for point in new.split(", "))
+    assert "\n• Zahnarzt morgen (ähnlich: Termin „Zahnarzt“, Mi 20.01. 15:30)\n" in reply and "\n• Eier\n" in reply
 
 
 def test_1_2_the_same_words_are_known(w: World) -> None:

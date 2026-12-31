@@ -66,10 +66,10 @@ TWO_TIMES_TEXT: Final = "Darin stehen zwei Zeiten, gespeichert ist nichts."
 OVER_TEXT: Final = (
     "{was} Offen ist noch: {steps}. Ist alles erledigt, schreib: {done}. Nicht mehr nötig: streiche {number}"
 )
-GREETING_TEXT: Final = (
-    f"{WELCOME_TEXT}Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen "
-    "Blick auf die Woche. Schreib mir einfach, woran ich denken soll. Neues gilt erst nach "
-    "deinem Ja. Mehr zeigt: Hilfe"
+GREETING_TEXT: Final = below(
+    WELCOME_TEXT,
+    "Ab jetzt bekommst du morgens von mir, was ansteht, und am Sonntagabend einen Blick auf die Woche. Schreib mir "
+    "einfach, woran ich denken soll. Neues gilt erst nach deinem Ja. Mehr zeigt: Hilfe",
 )
 
 

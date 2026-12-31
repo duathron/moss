@@ -44,6 +44,7 @@ from moss.visible import is_visible
 
 MOST_POINTS: Final = 20
 MOST_CHARS: Final = 200  # of one point
+MOST_IN_A_SENTENCE: Final = 3  # new points, more of them are a list
 MOST_KNOWN: Final = 10  # lines about what is there already
 MOST_HITS: Final = 2  # for one point
 TIMES_TOLD: Final = 2  # weekly briefings, then it is let go
@@ -305,11 +306,19 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
             if like is not None:
                 near[point] = like
     known, lines = _known_part(len(points) - len(new), len(points), hits), list[str]()
+    news = structure.Part("", [])
     if new:
-        named = (
-            quote(one) + (f" (ähnlich: {near[one].beside or near[one].line})" if one in near else "") for one in new
-        )
-        lines.append(f"{'Neu' if hits else 'Das ist alles neu'} für mich: {', '.join(named)}.")
+        head = f"{'Neu' if hits else 'Das ist alles neu'} für mich"
+        is_list = len(new) > MOST_IN_A_SENTENCE
+        named = [
+            (chat_plans.unmarked if is_list else quote)(one)
+            + (f" (ähnlich: {near[one].beside or near[one].line})" if one in near else "")
+            for one in new
+        ]
+        if is_list:
+            news = structure.Part(head, named)
+        else:
+            lines.append(f"{head}: {', '.join(named)}.")
     has_time = any(_names_a_time(point, cuts[point]) for point in new)
     due = _due_line([*hits.values(), *near.values()], _today(now) + timedelta(days=1))
     if due is not None:
@@ -323,7 +332,7 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
         if not confirm.gather(conn, member_id, Gathered("thoughts", tuple(new)), now):
             raise RuntimeError("nothing to ask about")
         lines.append(KEEP_THEM_TEXT)
-    return structure.message("", [known, "\n".join(lines)])
+    return structure.message("", [known, news, "\n".join(lines)])
 
 
 def _known_part(known: int, points: int, hits: dict[str, _Known]) -> structure.Part:

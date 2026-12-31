@@ -292,6 +292,7 @@ def test_a_step_has_name_folders_and_environment_of_its_service(pi):
     data = pi.data
     signal = f"signal:{data}/chat/.config/moss/signal"
     folders = {f"BindPaths={data}/{name}" for name in ("daten", "chat", "leben", signal)}
+    folders.add(f"BindPaths=-{data}/modell:{data}/chat/.config/moss/modell")
     more = {f"InaccessiblePaths={pi.outbox}", "KillSignal=SIGINT", "TimeoutStopSec=9"}  # so Ctrl-C ends it at once
     assert given == {*folders, *more, f"Environment=HOME={data}/chat", "MemoryMax=512M"}
 

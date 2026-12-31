@@ -16,7 +16,7 @@ KOMMT=${1:-}
 WER=${SUDO_USER:-NAME}
 [[ $WER =~ ^[a-z_][a-z0-9_-]*$ ]] || WER=NAME
 SCHRITTE=(bereich abgebrochen einrichtung schluessel konto name eltern claude freigabe google anmeldung kalender moss
-    sicherung drive mac)
+    sicherung drive mac modell)
 
 schritt() { # TITEL; WOZU: one sentence; DAVOR: what must be done first; DATEI: what the Mac brings, and WOHER it has it
     DAVOR="" DATEI="" WOHER=""
@@ -87,6 +87,11 @@ Halte Account ID und Recovery Key aus dem Passwortmanager bereit."
             TITEL="Abholen durch den Mac" DATEI=fetch-key.pub
             WOZU="Dein Mac holt dann jede Stunde die verschlüsselten Sicherungen, sonst nichts."
             WOHER="Er entsteht am Mac mit: sh deploy/mac/setup.sh"
+            ;;
+        modell)
+            TITEL="Sprachmodell" DAVOR="bereich abgebrochen einrichtung"
+            WOZU="Ein kleines Sprachmodell nur für diesen Pi. Es achtet mit darauf, dass nichts über Gesundheit an Claude geht,
+und liest mit, wenn Claude nicht da ist. Dafür lädt es 2,5 GB und belegt etwa 3,4 GB. Es geht auch ohne."
             ;;
     esac
 }
@@ -269,6 +274,7 @@ tu_drive() {
     fi
     systemctl start moss-upload.service
 }
+tu_modell() { mach model; }
 tu_mac() { mach set fetch-key "$KOMMT/$DATEI"; }
 
 # ---- one step from its question to its result

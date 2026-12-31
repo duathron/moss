@@ -85,7 +85,8 @@ def test_an_enum_stands_beside_one_type_that_fits_every_value() -> None:
 
 def test_there_is_one_file_per_run_and_nothing_else() -> None:
     names = [p.relative_to(FOLDER).as_posix() for p in FILES]
-    assert names == sorted(["__init__.py", *(f"{run}.py" for run in claude.RUN_SETTINGS)])
+    # `gesundheit` is read by the small model on the Pi only (deploy/pi/model.py), never by Claude.
+    assert names == sorted(["__init__.py", "gesundheit.py", *(f"{run}.py" for run in claude.RUN_SETTINGS)])
     assert set(claude.RUN_SETTINGS) == {*RUNS, brain.MATCH_RUN, "probe"}
     assert ast.unparse(ast.parse((FOLDER / "__init__.py").read_text())).count("\n") == 0  # only its docstring
 

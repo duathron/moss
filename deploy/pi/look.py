@@ -6,6 +6,7 @@ look.py konto   `leer`: nobody has tried to take the account over. `da NAME` or 
                 this reads the file in which signal-cli keeps both, `data/NUMBER`: fields `registered`, `username`.
 look.py daten   four numbers: parents at Signal, calendars allowed, calendars read without a problem since, calendars
                 that Google refuses until somebody logs in again.
+look.py modell  the small model, asked over its socket: `bereit`, `startet`, or `arbeitet` if no answer comes in time.
 
 Exit status 1: it could not be read, so nobody knows.
 """
@@ -14,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import sys
 import time
@@ -50,6 +52,18 @@ def data(db: Path) -> str:
     return f"{parents} {len(found)} {len(good)} {sum(one.problem == 'login' for one in found)}"
 
 
+def model(place: Path) -> str:
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(str(place))
+        connection.sendall(b'{"was": "bereit"}\n')
+        try:
+            answer = json.loads(connection.makefile("rb").readline())
+        except TimeoutError:
+            return "arbeitet"  # it answers one after the other
+    return "bereit" if answer == {"bereit": True} else answer["fehler"]
+
+
 def main(args: list[str]) -> int:
     for wait in (0.3, 0.3, 0):  # signal-cli writes its file in place: in that moment it is half a file
         try:
@@ -58,6 +72,8 @@ def main(args: list[str]) -> int:
                     print(account(Path(os.environ["XDG_DATA_HOME"]) / "signal-cli/data"))
                 case ["daten"]:
                     print(data(DB))
+                case ["modell"]:
+                    print(model(Path.home() / ".config/moss/modell/socket"))
                 case _:
                     return 2
         except OSError, ValueError, KeyError, TypeError:

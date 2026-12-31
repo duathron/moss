@@ -262,6 +262,34 @@ pruefe_drive() {
         ist fertig "$(vor_datei "$gut")"
     fi
 }
+pruefe_modell() { # the chat asks it, so the chat must reach it
+    local ort=/opt/moss/modell wert
+    ! zu || return 0
+    if [[ ! -f $ort/gemma-4-E2B-it.litertlm ]]; then
+        if [[ -n $(compgen -G "$ort/*.teil") ]]; then
+            ist frei "nicht fertig geladen: sudo mossd model"
+        else
+            ist frei "nicht eingerichtet: sudo mossd model"
+        fi
+        return
+    fi
+    wert=$(dienst model ActiveState)
+    if [[ $wert == inactive ]]; then
+        ist offen "steht: sudo mossd start"
+    elif [[ $wert != active ]]; then
+        ist kaputt "kommt nicht hoch ($wert): journalctl -u moss-model -n 20, dann noch einmal: sudo mossd model"
+    else
+        case $(blick chat modell) in
+            bereit) ist fertig "läuft" ;;
+            arbeitet) ist fertig "läuft und hat gerade zu tun" ;;
+            startet)
+                ist unsichtbar "wird gerade geladen, das dauert höchstens ein paar Minuten"
+                WARTEN=ja
+                ;;
+            *) ist kaputt "läuft, aber der Chat erreicht es nicht. Noch einmal: sudo mossd model" ;;
+        esac
+    fi
+}
 pruefe_mac() {
     local da=/var/lib/moss-abholen/angekommen
     if [[ -f $da ]] && (($(alter "$da") > 604800)); then

@@ -122,6 +122,7 @@ RESTS_ON = {"__init__.py", "brain.py", "parse.py", "state.py", "visible.py"}
 RESTS_ON |= {"privacy.py", "words.py", "leakcheck.py", "claude.py"}  # the filter and the door
 # the door imports every instruction; for the release only the one of this run will count (plan V4, D11)
 RESTS_ON |= {f"prompts/{p.name}" for p in (SRC / "prompts").glob("*.py")}
+RESTS_ON -= {"prompts/gesundheit.py"}  # only for the small model on the Pi (deploy/pi/model.py), never for Claude
 
 
 @cache

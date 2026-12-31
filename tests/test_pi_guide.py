@@ -196,7 +196,7 @@ def test_entering_appointments_needs_a_login_and_a_calendar_of_moss(pi):
     token = pi.data / "kalender/.config/moss/google-events-token.json"
     token.rename(pi.folder / "gone")
     calendar(pi, "DELETE FROM calendar_target")
-    said = guide(pi, "ja", "ja", "2", "ja", "1", "ja")  # the second one does not belong to moss
+    said = guide(pi, "ja", "ja", "2", "", "ja", "1", "ja")  # 2 is not of moss: refused, the world has read a line
     assert [one["Termine eintragen"] for one in states(said)] == ["freiwillig", "fertig"]
     assert "der dem moss-Konto gehört" in part(said, "Termine eintragen") and token.exists()
 

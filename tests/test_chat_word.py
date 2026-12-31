@@ -401,7 +401,7 @@ def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
 
 def test_f32_the_help_fits_on_one_screen() -> None:
     lines = cli_text.HELP_TEXT.splitlines()
-    assert len(lines) <= 16 and max(map(len, lines)) <= 72
+    assert len(lines) <= 17 and max(map(len, lines)) <= 72
     for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
         assert word not in cli_text.HELP_TEXT
 
@@ -435,6 +435,7 @@ COMMANDS = {
     "Pause": "Gut, bis 11:00 Uhr ist Ruhe",
     "Weiter": "Da bin ich wieder.",
     "Einspielen": "So habe ich euch verstanden.",
+    "Feedback: Termin wird nicht richtig erkannt": "Danke, dein Feedback ist notiert.",
 }
 
 
@@ -472,6 +473,7 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Nachfragen:  \n"
         "Betreuung: \n"
         "Ruhe:  (2 Stunden),  beendet sie. Einstellen: \n"
+        "Klappt etwas nicht: \n"
         "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
     )
 

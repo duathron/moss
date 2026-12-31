@@ -60,7 +60,19 @@ def test_s3_positive_control_the_scan_sees_real_imports() -> None:
     main = SRC / "__main__.py"
     assert (
         "moss",
-        ("access", "chat", "chat_facts", "chat_match", "chat_plans", "late", "local", "memory", "notify", "pilot")
+        (
+            "access",
+            "chat",
+            "chat_facts",
+            "chat_match",
+            "chat_plans",
+            "feedback",
+            "late",
+            "local",
+            "memory",
+            "notify",
+            "pilot",
+        )
         + ("thinking", "words"),
     ) in resolved_imports(main.read_text(), package_of(main))
     cli = SRC / "channels" / "cli.py"

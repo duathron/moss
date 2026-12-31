@@ -15,6 +15,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
@@ -74,6 +75,7 @@ ON_TEXT: Final = (
     "Ansehen: Protokoll. Falsch verstanden: melden. Ausschalten und sofort löschen: Protokoll aus"
 )
 OFF_TEXT: Final = "Dein Protokoll ist aus. Einträge und Meldungen von dir sind gelöscht."
+FEEDBACK_STAYS_TEXT: Final = " Dein Feedback bleibt. Ansehen und löschen: Feedback"
 IS_OFF_TEXT: Final = "Dein Protokoll ist aus. Einschalten: Protokoll an. Dann sage ich dir auch, was ich aufschreibe."
 FAILED_TEXT: Final = (
     "Das hat nicht geklappt, an deinem Protokoll ist nichts geändert. Versuch es bitte später noch einmal."
@@ -226,6 +228,7 @@ _SPOKEN: Final = (
     chat_over.TOO_LATE_TEXT,
     chat_over.TWO_TIMES_TEXT,
     chat_plans.NOTHING_CHANGED,
+    chat_plans.NOTHING_UNDER_TEXT,
     chat_plans.SHOW_ALL,
     chat_plans.NO_MATCH_TEXT,
     chat_plans.NOT_ASSIGNED_TEXT,
@@ -410,6 +413,35 @@ def _is_health(text: str, names: Sequence[privacy.Name]) -> bool:
     return privacy.is_health(text, names) or local.here().holds(text)
 
 
+def _is_for_one(words: str, text: str, names: Sequence[privacy.Name], reader: thinking.Reader) -> bool:
+    """Private, or a present? `words`: the text, folded."""
+    return bool(
+        _FOR_ONE.search(words)
+        or thinking.gift_for([text], names) is not None
+        or reader.read(text).receivers()  # "für Jonas" can be a present without the word
+    )
+
+
+def is_confidential(
+    conn: sqlite3.Connection, member_id: int, now: int, text: str, *, offered: tuple[str, ...] = ()
+) -> bool:
+    """Is this text about health, a present or something private, as far as moss can tell now? In doubt it is, also if
+    the small model should say something and does not. `offered`: thoughts that wait for a yes and count for nothing,
+    because they are only the last message, which nobody has understood."""
+    names, _ = family.for_filter(conn, member_id)
+    private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
+    gathered = private.gathered - {*offered}
+    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
+    return (
+        _is_for_one(" ".join(chat_plans._words(text)), text, names, thinking.Reader(names))
+        or tells(text, things, private.people)
+        or _begins_with(leakcheck.fold(text), private.hidden)
+        or privacy.is_health(text, names)
+        or local.here().health(text)
+        or local.here().is_unsaid(text)
+    )
+
+
 def _filtered(
     conn: sqlite3.Connection, member_id: int, now: int, heard: Heard, was: Private, after: Private
 ) -> tuple[str, str] | None:
@@ -430,9 +462,7 @@ def _filtered(
     names, plain_words = family.for_filter(conn, member_id)
     reader = thinking.Reader(names)
     is_for_one = [
-        _FOR_ONE.search(words)
-        or thinking.gift_for([text], names) is not None
-        or reader.read(text).receivers()  # "für Jonas" can be a present without the word
+        _is_for_one(words, text, names, reader)
         for words, text in zip(folded, (heard.text, _FOR_BOTH.sub("", rest)), strict=True)
     ]
     if is_for_one[0] or _HEAD.match(folded[0]) or _is_health(heard.text, names):
@@ -495,23 +525,23 @@ def _filtered(
 
 
 def before(conn: sqlite3.Connection, member_id: int, now: int) -> Private | None:
-    """How it was before moss took up a message. None: this parent has no protocol, or it cannot be written."""
+    """How it was before moss took up a message, also without a protocol: `note` needs it. None: nobody knows."""
     try:
-        with protocol_file.opened(protocol_file.path_beside(conn)) as file:
-            if not protocol_file.is_on(file, member_id):
-                return None
         return only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
-    except protocol_file.Missing:
-        return None
     except Exception as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
         return None
 
 
-def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None, heard: Heard) -> None:
-    """Writes the entry of this message. The answer stands already: whatever goes wrong here, nobody notices."""
+def note(
+    conn: sqlite3.Connection, member_id: int, now: int, was: Private | None, heard: Heard
+) -> tuple[str, str] | None:
+    """Writes the entry of this message, if this parent has a protocol. The answer stands already: whatever goes wrong
+    here, nobody notices. Returns the message and the answer as they may stand in a file, also without a protocol: for
+    `feedback`. None: they are left out."""
     if was is None:
-        return
+        return None
+    texts = None
     try:
         after = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
         both = {one.text for one in keep.thoughts(conn, member_id) if one.is_report}
@@ -519,28 +549,34 @@ def note(conn: sqlite3.Connection, member_id: int, now: int, was: Private | None
         was = replace(was, kept=was.kept - told, offered=was.offered - told)
         # forgotten just now: the next message can name it once more
         _left_out.setdefault(member_id, []).extend((now, thing) for thing in was.kept - after.kept)
-        try:
+        with suppress(ValueError):  # the names of the family cannot be read
             texts = _filtered(conn, member_id, now, heard, was, after)
-        except ValueError:  # the names of the family cannot be read
-            texts = None
-        message, reply = texts or (None, None)
-        by = "" if texts is None else heard.by or "crossed"
-        path = protocol_file.path_beside(conn)
-        with protocol_file.opened(path) as file:
-            # also what this very message has forgotten
-            private = replace(after, kept=was.kept | after.kept, reminders=was.reminders | after.reminders)
-            _take_out(file, (str(path), member_id), private)
-            file.execute(
-                "INSERT INTO note (member_id, number, at, by, asked, text, reply) "
-                "SELECT ?1, (SELECT ifnull(max(number), 0) + 1 FROM note WHERE member_id = ?1), ?2, ?3, ?4, ?5, ?6 "
-                "WHERE EXISTS (SELECT 1 FROM taking_part WHERE member_id = ?1)",
-                (member_id, now - now % 60, by, texts is not None and heard.asked, message, reply),
-            )
-        _compared[str(path), member_id] = private
+        # also what this very message has forgotten
+        private = replace(after, kept=was.kept | after.kept, reminders=was.reminders | after.reminders)
+        _write(conn, member_id, now, heard, private, texts)
     except protocol_file.Missing:
-        return
+        pass
     except Exception as exc:
         log.warning("protocol not written: %s", type(exc).__name__)
+    return texts
+
+
+def _write(
+    conn: sqlite3.Connection, member_id: int, now: int, heard: Heard, private: Private, texts: tuple[str, str] | None
+) -> None:
+    message, reply = texts or (None, None)
+    by = "" if texts is None else heard.by or "crossed"
+    path = protocol_file.path_beside(conn)
+    with protocol_file.opened(path) as file:
+        if not protocol_file.is_on(file, member_id):
+            return
+        _take_out(file, (str(path), member_id), private)
+        file.execute(
+            "INSERT INTO note (member_id, number, at, by, asked, text, reply) "
+            "SELECT ?1, (SELECT ifnull(max(number), 0) + 1 FROM note WHERE member_id = ?1), ?2, ?3, ?4, ?5, ?6",
+            (member_id, now - now % 60, by, texts is not None and heard.asked, message, reply),
+        )
+    _compared[str(path), member_id] = private
 
 
 # What the entries of a parent have been compared with, per file. Only in memory: after a restart once with everything.
@@ -609,7 +645,10 @@ def claim(
 
 def ask_again(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """The offer to keep these thoughts once more, now as the last question of moss."""
-    thoughts = _waiting.pop(member_id, ())
+    return offer_again(conn, member_id, _waiting.pop(member_id, ()), now)
+
+
+def offer_again(conn: sqlite3.Connection, member_id: int, thoughts: tuple[str, ...], now: int) -> str | None:
     if not thoughts or not confirm.gather(conn, member_id, memory.Gathered("thoughts", thoughts), now):
         return None
     return ONCE_MORE_TEXT.format(thoughts=", ".join(map(quote, thoughts)))
@@ -691,7 +730,15 @@ def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> R
         log.warning("protocol not switched: %s", type(exc).__name__)
         return Reply(FAILED_TEXT, receipt.LastText("info", now))
     back = receipt.LastText("info", now, about="setting", thing="Protokoll aus" if on else "Protokoll an")
-    return Reply(ON_TEXT if on else OFF_TEXT, back)
+    return Reply(ON_TEXT if on else OFF_TEXT + _about_feedback(conn, member_id, now), back)
+
+
+def _about_feedback(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    try:
+        has_some = bool(protocol_file.feedback_of(conn, member_id, now))
+    except sqlite3.Error, store.StoreError:  # the protocol is off all the same
+        return ""
+    return FEEDBACK_STAYS_TEXT if has_some else ""
 
 
 def _asked_about(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> int | None:

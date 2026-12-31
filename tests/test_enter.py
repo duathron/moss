@@ -20,7 +20,7 @@ from test_calendar import on, whole
 from test_google import HOUR, KEYS, REFRESH, Google, Reply
 from test_local import events, small, sunday  # noqa: F401 - `small` is a fixture
 
-from moss import calendar, chat_enter, google, settling, store
+from moss import calendar, chat_enter, feedback, google, protocol, protocol_file, settling, store
 from moss.scheduler import TZ
 
 OWNER = "Trage für den 14. Februar, den Folgetermin bei Doktor Müller für 10:00 Uhr ein"
@@ -526,6 +526,70 @@ def test_the_protocol_has_no_title(world: Shared) -> None:
     said = home("Protokoll")
     assert "Quastenflosser" not in said and "ausgelassen" in said
     assert "Der Kuchen fürs Fest" in said  # null control
+
+
+# ---- beside `Feedback: …` (part W12-2) ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def filed(world: Shared) -> Shared:
+    for kept in (feedback._last, feedback._offered, protocol._left_out):
+        kept.clear()
+    return world
+
+
+def feedback_there(world: Shared) -> list[tuple[str, bool]]:
+    now = int(world.home.now.timestamp())
+    return [(one.text, one.is_confidential) for one in reversed(protocol_file.feedback_of(world.conn, M1, now))]
+
+
+def test_feedback_leaves_the_question_about_an_appointment_open(filed: Shared) -> None:
+    home, asked = filed.home, "So, 14.02., 10:00: Quastenflosser.\n" + chat_enter.ASK_TEXT
+    for order, answer in (
+        ("Trag Quastenflosser am 14.2. ein", "um 10"),
+        ("Trag Quastenflosser in den Kalender ein", "am 14.2. um 10"),
+    ):
+        home(order)
+        assert home("Feedback: du fragst zu viel").startswith(feedback.NOTED_TEXT)
+        assert home(answer) == asked
+    # in doubt moss asks nothing of its own beside it, and a "ja" is for the appointment only
+    home("Trag Quastenflosser am 14.2. ein")
+    assert home("Feedback geht nicht") == feedback.UNSURE_ALONE_TEXT
+    assert home("um 10") == asked
+    assert home("Feedback geht nicht") == feedback.UNSURE_ALONE_TEXT
+    assert chat_enter.DONE_TEXT in home("ja")
+    assert [text for text, _ in feedback_there(filed)] == ["du fragst zu viel"] * 2
+
+
+def test_no_word_of_an_appointment_gets_beside_the_feedback(filed: Shared, small: Small) -> None:  # noqa: F811
+    home, asks = filed.home, "davor dazulegen?"
+    small.ill = ("Lichtblick",)
+    home.start(small)
+    for number, talk in enumerate(
+        (
+            ("Trag Quastenflosser am 14.2. ein",),
+            ("Trag Quastenflosser am 14.2. um 10 Uhr ein", "nein"),
+            ("Trag Lichtblick am 14.2. um 10 Uhr ein", "ja"),
+            ("Trag Quastenflosser am 14.2. um 10 Uhr ein, nur für mich",),
+            ("Trag das Geschenk für Jonas am 14.2. um 10 Uhr ein",),
+        )
+    ):
+        home(talk[0], after=20)
+        for text in talk[1:]:
+            home(text)
+        assert asks not in home("Feedback: das hast du nicht verstanden"), talk
+        assert len(feedback_there(filed)) == number + 1
+    path = protocol_file.feedback_path_of(filed.w.path)
+    assert not any(word in path.read_bytes() for word in (b"Quasten", b"Lichtblick", b"Geschenk", b"14.2"))
+    # null control: what moss has not read as an appointment is a message like any other
+    home("Kletterhalle wäre dann wohl am 14.2. um 10", after=20)
+    home("nein")
+    assert asks in home("Feedback: das hast du nicht verstanden")
+    # days later, without the model: the mark in the store still counts, and only for that title
+    home.start(None)
+    home("Feedback: Lichtblick fehlt im Briefing", after=3 * 24 * 60)
+    home("Feedback: Waldtag fehlt im Briefing")
+    assert [is_marked for _, is_marked in feedback_there(filed)[-2:]] == [True, False]
 
 
 # ---- point 8: the reminder the small model has read --------------------------------------------------------------

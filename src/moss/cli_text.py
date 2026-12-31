@@ -12,6 +12,11 @@ def quote(text: str) -> str:
     return f"„{text.translate(_NO_MARKS)}“"
 
 
+def constants() -> tuple[object, ...]:
+    """All the texts below."""
+    return tuple(value for name, value in globals().items() if name.isupper() and not name.startswith("_"))
+
+
 HELP_TEXT = (
     "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
     "Vorausdenken: plane Sommerfest am 5. Juli\n"
@@ -28,12 +33,14 @@ HELP_TEXT = (
     "Nachfragen: Was ist am Samstag? Wie lange reicht das Futter?\n"
     "Betreuung: Kita zu: 7.5., 2.8. bis 20.8.\n"
     "Ruhe: Pause (2 Stunden), Weiter beendet sie. Einstellen: Einspielen\n"
+    "Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt\n"
     "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
 )
 # What moss does and never does, said once: at the first contact.
 INTRO_TEXT = (
     "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch "
     "beiden. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "Was dich an mir stört, schreib so: Feedback: …\n"
 )
 # Above the reply to the very first message. After a hello `HELLO_TEXT` goes on with the rules and the first question.
 WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n" + INTRO_TEXT
@@ -55,7 +62,8 @@ NOT_PAUSED_TEXT = "Gerade ist keine Pause."
 PAUSE_HINT_TEXT = "Für eine Pause schreib nur: Pause"
 
 UNKNOWN_TEXT = "Da komme ich nicht mit. Magst du es anders sagen?"
-UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe"  # the second time in a row
+# the second time in a row
+UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe. Stört dich das, sag es so: Feedback: …"
 NOT_YET_TEXT = "Das kann ich noch nicht."  # an intent whose part is not built yet
 HEALTH_TEXT = (
     "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Sag mir Tag, Uhrzeit und Text, "
@@ -192,6 +200,8 @@ UNDONE_TEXTS = {
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."
 NOT_TOUCHED_TEXT = "Das hat sich inzwischen geändert, ich lasse es so: {left}."
+# instead of a yes or no to "Meinst du mich?" (`feedback.UNSURE_TEXT`)
+LEFT_TEXT = "Den Satz von eben habe ich nicht notiert, auch nicht als Feedback."
 LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Danke, „{text}“ ist erledigt."

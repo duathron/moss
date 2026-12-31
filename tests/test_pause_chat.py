@@ -23,6 +23,7 @@ FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
     "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
     "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "Was dich an mir stört, schreib so: Feedback: …\n"
     "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 RESUMED = "Da bin ich wieder. Was gewartet hat, kommt gleich."

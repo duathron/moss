@@ -318,6 +318,11 @@ def has_asked_for_a_time(member_id: int) -> bool:
     return bool(texts) and texts[-1].kind == "time"
 
 
+def last_reply(member_id: int) -> LastText | None:
+    """The answer noted last here. `last_text` knows whether something was sent since."""
+    return next((one for one in reversed(_texts.get(member_id, [])) if not one.is_unasked), None)
+
+
 def has_written_about(member_id: int, about: str) -> bool:
     """Is one of the texts noted here about this? Without it `last_text` need not look into the store."""
     return any(one.about == about for one in _texts.get(member_id, []))

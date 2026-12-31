@@ -21,7 +21,7 @@ from pi_terminal import KEY, PASTES, paste
 from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, Bridge, text
 
-from moss import access, store
+from moss import access, protocol_file, store
 
 ACCOUNT = OWN.replace("-", "")
 DIGITS = "12345 67890 " * 6
@@ -384,7 +384,16 @@ def test_the_own_identifier(pi):
 
 def test_parents(pi):
     assert "member 1" in good(pi.run("add", "parent", typed=f"{MIKA}\n"))
-    assert good(pi.run("reports")) == "Nichts gemeldet.\n"
+    assert good(pi.run("reports")) == "Nichts gemeldet.\n" and "Feedback:" not in good(pi.run("status"))
+    with contextlib.closing(sqlite3.connect(pi.data / "daten/moss.db")) as conn:
+        now = int(time.time())
+        for text, is_health in (("zu viele Fragen", False), ("Kinderarzt fehlt", True)):
+            protocol_file.add_feedback(conn, 1, now, "abc1234", text, None, confidential=is_health)
+    assert "Feedback:         2 in den letzten acht Wochen, 2 neu." in good(pi.run("status"))
+    said, shared = good(pi.run("reports")), good(pi.run("reports", "--share"))
+    assert "Kinderarzt" in said and "Kinderarzt" not in shared and "zu viele Fragen" in shared
+    assert "2 in den letzten acht Wochen, nichts neu." in good(pi.run("status"))
+    assert pi.run("reports", "--shar").returncode == 1
     assert "member 2" in good(pi.run("add", "parent", typed=f"{JONAS}\n"))
     good(pi.run("move", "parent", "1", "2"))
     good(pi.run("remove", "parent", "2"))

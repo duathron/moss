@@ -535,10 +535,17 @@ def _is_a_title(title: str, *, is_small: bool) -> bool:
 
 def _waiting(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> _Half | None:
     """What moss has asked about, if that is still the last thing its writer could read."""
+    is_open = is_waiting(conn, member_id, now, knew)
     half = _halves.pop(member_id, None)
+    return half if is_open else None
+
+
+def is_waiting(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
+    """Would the next words of this parent be about an appointment? Asking changes nothing."""
+    half = _halves.get(member_id)
     if half is None or not 0 <= now - half.asked_at <= confirm.TTL_SECONDS:
-        return None
-    return half if receipt.is_last(conn, member_id, half.asked_at, now, knew) else None
+        return False
+    return receipt.is_last(conn, member_id, half.asked_at, now, knew)
 
 
 def claim(

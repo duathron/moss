@@ -38,7 +38,11 @@ HOMES: dict[str, set[tuple[str, str]]] = {
         ("confirm.py", "_replace"),
     },
     "waiting_question": {("confirm.py", "_open")},
-    "drop_question": {("scheduler.py", "_drop_question"), ("notify.py", "deliver")},
+    "drop_question": {
+        ("scheduler.py", "_drop_question"),
+        ("notify.py", "deliver"),
+        ("feedback.py", "_may_i"),  # only the offer to keep the last message as a thought; it comes back afterwards
+    },
 }
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 CHAT_MODULES |= {"chat_match.py", "chat_dates.py"}

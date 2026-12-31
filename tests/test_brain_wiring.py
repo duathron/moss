@@ -24,7 +24,7 @@ from wiring_world import SCENARIOS, SENTENCES, golden, replay
 
 import moss.app
 from moss import __main__ as entry
-from moss import brain, chat, chat_plans, cli_text, confirm, family, memory, scheduler, state
+from moss import brain, chat, chat_plans, cli_text, confirm, family, memory, protocol, scheduler, state
 from moss.auth import Member
 from moss.brain import Reading
 from moss.channel import Inbound, Outbound
@@ -232,6 +232,7 @@ def test_f35_a_damaged_list_sends_nothing_and_the_code_goes_on(w: World, monkeyp
 
 
 def test_f35_the_list_is_not_read_for_a_message_that_stays(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(protocol, "before", lambda *_: None)  # it reads it, for what may lie beside a feedback
     read: list[object] = []
     real = family.for_filter
     monkeypatch.setattr(family, "for_filter", lambda conn, viewer: (read.append(conn), real(conn, viewer))[1])

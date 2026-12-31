@@ -63,7 +63,7 @@ PAUSE_HINT_TEXT = "Für eine Pause schreib nur: Pause"
 
 UNKNOWN_TEXT = "Da komme ich nicht mit. Magst du es anders sagen?"
 # the second time in a row
-UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe. Stört dich das, schreib: Feedback: …"
+UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe. Stört dich das, sag es so: Feedback: …"
 NOT_YET_TEXT = "Das kann ich noch nicht."  # an intent whose part is not built yet
 HEALTH_TEXT = (
     "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Sag mir Tag, Uhrzeit und Text, "

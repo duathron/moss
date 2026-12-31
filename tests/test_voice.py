@@ -65,7 +65,7 @@ def test_help_by_other_words_and_the_hint_at_the_second_time(home: Home) -> None
     for text in ("help", "?", "???", "Hilfe!", "hilfe bitte", "was kann ich schreiben", "Was kann ich dir schreiben?"):
         assert home.say(text) == cli_text.HELP_TEXT, text
     once, again = cli_text.UNKNOWN_TEXT, cli_text.UNKNOWN_AGAIN_TEXT
-    assert ": Hilfe. Stört dich das, schreib: Feedback: …" in again and "Hilfe" not in once
+    assert ": Hilfe. Stört dich das, sag es so: Feedback: …" in again and "Hilfe" not in once
     said = [home.say(text) for text in ("blubb", "blubb", "blubb", "Was ist offen?", "blubb", "blubb")]
     assert [one if one in (once, again) else "" for one in said] == [once, again, again, "", once, again]
     assert home.say("blubb", member=M2) == once  # each parent has a count of their own

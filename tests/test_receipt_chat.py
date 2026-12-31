@@ -17,7 +17,7 @@ from log_guard import leaks, watch
 
 import moss
 import moss.app
-from moss import brain, chat, cli_text, confirm, receipt, scheduler, state
+from moss import brain, chat, cli_text, confirm, protocol, receipt, scheduler, state
 from moss.auth import Member
 from moss.channel import Inbound, Outbound
 from moss.channels.cli import CLI_LOCAL
@@ -31,6 +31,7 @@ FIRST = (
     "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
     "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
     "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "Was dich an mir stört, schreib so: Feedback: …\n"
     "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 BACK = "\nDoch nicht? Schreib: zurück"
@@ -359,6 +360,7 @@ def test_b13c_unclear_asks_back_and_touches_nothing(
 ) -> None:
     if waiting:
         put_row(w.conn, 1, NOW - 10)
+    monkeypatch.setattr(protocol, "before", lambda *_: None)  # it only reads what is private, for the filter
     log = calls_of(w, monkeypatch)
     statements: list[str] = []
     w.conn.set_trace_callback(statements.append)

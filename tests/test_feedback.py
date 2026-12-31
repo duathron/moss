@@ -220,9 +220,9 @@ def test_both_parents_and_nobody_learns_of_the_other(room: Room) -> None:
     # what moss calls its own things stays, but never against a name
     room.later("Feedback: das Wochenbriefing und Claude nerven")
     assert "„das Wochenbriefing und Claude nerven“" in room.say("Feedback")
-    add(room.w, person("Claude Muster", nicknames=(), role="child", born_on=None))
+    add(room.w, person("Claude Muster", nicknames=("Bri",), role="child", born_on=None))
     room.later("Feedback: das Wochenbriefing und Claude nerven")
-    assert "„das Wochenbriefing und KIND_1 nerven“" in room.say("Feedback")
+    assert "„das UNBEKANNT_1 und KIND_1 nerven“" in room.say("Feedback")
     room.say("Feedback löschen 4")
     room.say("Feedback löschen 5")
     anna = room.say("Feedback")

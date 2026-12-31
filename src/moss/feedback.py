@@ -443,7 +443,7 @@ def _is_private(conn: sqlite3.Connection, member_id: int, text: str, now: int, o
 _WORDS_OF_MOSS: Final = tuple(
     """Abendbriefing Abendbriefings Morgenbriefings Wochenbriefings Tagesbriefing Tagesbriefings Briefing Briefings
     Folgetermin Folgetermine Folgetermins Claude Gemma Sprachnachricht Sprachnachrichten Sprachmodell
-    Kalendereintrag Kalendereinträge Uhrzeit Uhrzeiten Emoji Emojis""".split()
+    Kalendereintrag Kalendereinträge""".split()
 )
 
 
@@ -452,9 +452,8 @@ def _without_names(conn: sqlite3.Connection, member_id: int, text: str, now: int
     nowhere: only into the file on this device."""
     names, plain_words = family.for_filter(conn, member_id)
     index, typed = privacy._Index(names), privacy._normalize(text)
-    called = {privacy._fold(privacy._normalize(word)) for word in memory.called_names(conn)}
     known = (*plain_words, *protocol._vocabulary(), *_WORDS_OF_MOSS)
-    plain = frozenset(privacy._fold(privacy._normalize(word)) for word in known if not index.is_inside(word)) - called
+    plain = frozenset(privacy._fold(privacy._normalize(word)) for word in known if not index.is_inside(word))
     births = [name.geburtsdatum for name in names if name.geburtsdatum is not None]
     today = datetime.fromtimestamp(now, TZ).date()
     return privacy._render(typed, privacy._items(typed, index, births, plain, today, []), privacy._Numbers())[0]

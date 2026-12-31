@@ -320,12 +320,9 @@ _NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has m
 )
 
 
-# A line in which a title can stand without quotation marks: in a list, with its number behind it, or beside a day or a
-# time. A sentence that has quotation marks has them around everything that is not of moss.
-_WITH_A_TITLE: Final = re.compile(
-    r"^(?:(?:•|[a-z]\)|\d+) .*|.*\(\d+\)\W*|.*[^“] \(\d+\).*|(?!.*„).*(?:\d\d\.\d\d\.|\d\d:\d\d(?! Uhr)).*)$",
-    re.MULTILINE,
-)
+# A line in which a title can stand without quotation marks: in a list, or with its number in brackets behind it. A
+# sentence has them around everything that is not of moss.
+_WITH_A_TITLE: Final = re.compile(r"^(?:(?:•|[a-z]\)|\d+) .*|.*\(\d+\)\W*|.*[^“] \(\d+\).*)$", re.MULTILINE)
 
 
 @cache

@@ -983,7 +983,7 @@ def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
     assert f"• Wer übernimmt {now} und {third}? Zum Beispiel: ich {now} oder der andere {third}" in morning
     [asked] = chat.get("01-15 07:00", text("ich"))
     assert asked.startswith("Da sind noch 2 frei. Welche meinst du: ") and owners() == ["open"] * 3
-    chat.get("01-15 07:01", reply("ich 99", morning))
+    chat.get("01-15 07:01", reply(f"{now} ich, {later} beide", morning))  # the second one was not asked for
     assert owners() == ["open"] * 3
     chat.get("01-15 07:02", reply(f"{now} ich, {third} beide", morning))
     assert owners() == ["member", "open", "both"]

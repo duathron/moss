@@ -59,7 +59,7 @@ def test_the_whole_message(conn: sqlite3.Connection) -> None:
     ("origin", "fixed", "word"),
     [
         ("person", True, "• Erster, bis"),
-        ("text", True, "• „Erster“, laut Text bis"),
+        ("text", True, "• Erster, laut Text bis"),
         ("person", False, "• Erster, etwa bis"),
     ],
 )

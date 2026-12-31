@@ -182,8 +182,8 @@ def test_g9_everything_about_one_child(t: Talk) -> None:
     n = a_family(t)
     assert t.say("Was weißt du über Mia?").splitlines() == [
         f"• Mia ist euer Kind, geboren am 05.01.2022 ({n['Mia']})",
-        f"• „Geburtstag Mia“ für „Mia“, bis 11.02.2027 ({n['party']})",
-        f"• „U9“ für „Mia“, bis 04.07.2027 ({n['U9']})",
+        f"• Geburtstag Mia für Mia, bis 11.02.2027 ({n['party']})",
+        f"• U9 für Mia, bis 04.07.2027 ({n['U9']})",
         "• Erinnerung „Mia abholen“, am 16.01.2027 um 09:00 Uhr (4)",
     ]
     assert t.say(f"Was weißt du über {n['kita']}?").endswith(f" ({n['kita']}).")
@@ -771,9 +771,7 @@ def test_f19_the_entries_of_a_sister_are_not_listed(t: Talk) -> None:
     assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia Sophie?")) == [
         *("„Mia Sophie Turnen“", "„Mia und Mia Sophie baden“")
     ]
-    assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia?")) == [
-        *("„Geburtstag Mia“", "„Mia und Mia Sophie baden“", "„Mia abholen“")
-    ]
+    assert re.findall(r"„[^“]*“", t.say("Was weißt du über Mia?")) == [*("„Mia und Mia Sophie baden“", "„Mia abholen“")]
     assert "Mia abholen" not in t.say(f"Vergiss {sophie}") and "Mia Sophie Turnen" not in t.say(f"Vergiss {mia}")
 
 

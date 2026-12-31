@@ -498,8 +498,8 @@ def test_t11_after_a_change_no_day_of_a_letter_is_called_named(w: World) -> None
     number = add(w.conn, party(*fixed, origin="text"))
     assert "laut Text bis" in say(w, f"zeig {number}")
     reply = say(w, f"verschiebe {ids(w, number)[0]} auf 12.3.")
-    assert "„Kostüm abgeben“, bis Fr 12.03." in reply and "„Krapfen bestellen“, bis Mo 01.02." in reply
-    assert "„Schminke“, etwa bis" in reply and "fest" not in reply and "laut Text" not in reply
+    assert "• Kostüm abgeben, bis Fr 12.03." in reply and "• Krapfen bestellen, bis Mo 01.02." in reply
+    assert "• Schminke, etwa bis" in reply and "fest" not in reply and "laut Text" not in reply
 
 
 OWNERS: dict[str, tuple[str, int | None]] = {
@@ -1034,7 +1034,7 @@ def test_zeig_lists_what_runs_and_what_is_open(w: World) -> None:
     one = active(w.conn, party())
     two = add(w.conn, plan("Winterschuhe", target_on=date(2027, 1, 29)))
     assert say(w, "zeig") == (
-        f"Geplant\n• „Geburtstag Mika“, So 14.03. ({one})\n\nNoch offen\n• „Winterschuhe“, Fr 29.01. ({two})\n\n"
+        f"Geplant\n• Geburtstag Mika, So 14.03. ({one})\n\nNoch offen\n• Winterschuhe, Fr 29.01. ({two})\n\n"
         f"Mehr dazu: zeig {one}"
     )
 
@@ -1047,7 +1047,7 @@ def test_zeig_sorts_by_day_and_leaves_out_what_is_closed_or_not_for_this_parent(
     set_status(w.conn, add(w.conn, plan("Fertig")), "done")
     add(w.conn, plan("Vorbei", target_on=TODAY - timedelta(days=1)))
     assert say(w, "zeig") == (
-        "Geplant\n• „Fasching“, Fr 26.02., nur für dich (4)\n• „Geburtstag Mika“, So 14.03. (1)\n\nMehr dazu: zeig 4"
+        "Geplant\n• Fasching, Fr 26.02., nur für dich (4)\n• Geburtstag Mika, So 14.03. (1)\n\nMehr dazu: zeig 4"
     )
 
 
@@ -1077,8 +1077,8 @@ def test_zeig_a_running_plan_shows_every_step(w: World) -> None:
         f"• Kuchen backen, bis Fr 12.03., für dich ({b})",
         "",
         "Erledigt",
-        f"• „Saft kaufen“ ({c})",
-        f"• „Spiele“, gestrichen ({d})",
+        f"• Saft kaufen ({c})",
+        f"• Spiele, gestrichen ({d})",
         "",
         "Notiz: „Früher anfangen“",
         "",
@@ -1439,10 +1439,13 @@ def by_hand(source: str) -> list[str]:
 
 # No messages: the texts of the two steps of a check-up are only compared, and two notes become one before it is stored.
 # What a parent has typed just now goes back into a command, and texts are put together to be judged or stored.
+# In a list a title has its marks only if it sounds like moss.
 # An answer stands bare behind its question in quotation marks. "Sonst frage ich Ende Januar
 # noch einmal" is no command.
 NO_MESSAGE = [
     "answer_text: text",
+    "_title: title",
+    "_title: label",
     "_asks: ich ",
     *["split_answer: text"] * 2,  # a line that goes on with the one above
     *["_question_after: occasion"] * 4,

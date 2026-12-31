@@ -121,7 +121,8 @@ def _numbers(numbers: Sequence[int]) -> str:
 
 @dataclass(frozen=True, repr=False)
 class _Known:
-    """Something this person may see. `text` is what it says itself; `name` stands for it among the things that are due.
+    """Something this person may see. `text` is what it says itself, `line` what is told of it in the list, and `beside`
+    the same in a sentence, where a title has its marks. `name` stands for it among the things that are due.
     `is_sure`: moss really has it, a proposal can still be refused. `sleeps`: moss will not speak of it by itself."""
 
     text: str
@@ -130,6 +131,7 @@ class _Known:
     day: date | None = None
     is_sure: bool = True
     sleeps: bool = False
+    beside: str = ""  # "": as `line`
 
 
 def _names_a_time(point: str, cut: chat_plans._Cut) -> bool:
@@ -173,8 +175,12 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
 
     for _, item in agenda._steps(conn, member_id, today, None):
         on = item.on or today
-        line = briefing._step(conn, member_id, item, f", bis {day(on)}{briefing._doer(conn, member_id, item, today)}")
-        found.append(_Known(item.text, line, str(item.number), on))
+        after = f", bis {day(on)}{briefing._doer(conn, member_id, item, today)}"
+        line, beside = (
+            briefing._step(conn, member_id, item, after, named=named)
+            for named in (chat_plans.in_a_list, chat_plans.in_a_sentence)
+        )
+        found.append(_Known(item.text, line, str(item.number), on, beside=beside))
     for _, item in agenda._stocks(conn, member_id, today, None):
         line = briefing._stock(item, today).rpartition(", ")[0]  # without the day to order
         found.append(_Known(item.text, line, quote(item.text), item.on))
@@ -183,9 +189,14 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
         is_open = entry.status == "proposed"
         note = ", noch nicht bestätigt" if is_open else ""
         if isinstance(content, Plan):
-            line = numbered(f"{chat_plans.in_a_list(label, content)}, {day(content.target_on)}{note}", entry.id)
+            line, beside = (
+                numbered(f"{named(label, content)}, {day(content.target_on)}{note}", entry.id)
+                for named in (chat_plans.in_a_list, chat_plans.in_a_sentence)
+            )
             texts = [label, *(step.text for step in content.steps if is_open and step.status == "open")]
-            found += [_Known(text, line, str(entry.id), content.target_on, not is_open) for text in texts]
+            found += [
+                _Known(text, line, str(entry.id), content.target_on, not is_open, beside=beside) for text in texts
+            ]
         elif is_open and not isinstance(content, memory.Word | Fact):
             found.append(_Known(label, numbered(f"{quote(label)}{note}", entry.id), quote(label), is_sure=False))
         elif isinstance(content, Rhythm):
@@ -198,8 +209,10 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
             found.append(_Known(label, f"Notiert: {quote(label)}{note}", quote(label), is_sure=not is_open))
     for one in briefing.appointments(conn, member_id, today, today + thinking.AHEAD):
         at = "" if one.at is None else f" {one.at:%H:%M}"
-        line = f"Termin {quote(one.title)}, {day(one.day)}{at}"
-        found.append(_Known(one.title, line, quote(one.title), one.day))
+        line, beside = (
+            f"Termin {title}, {day(one.day)}{at}" for title in (briefing._plain(one.title), quote(one.title))
+        )
+        found.append(_Known(one.title, line, quote(one.title), one.day, beside=beside))
     for reminder in chat_known._reminders(conn, member_id, done=False):
         due = datetime.fromtimestamp(reminder.due_at, TZ)
         line = f"Erinnerung {quote(reminder.text)}, {day(due.date())} um {due:%H:%M} Uhr"
@@ -293,7 +306,9 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
                 near[point] = like
     known, lines = _known_part(len(points) - len(new), len(points), hits), list[str]()
     if new:
-        named = (quote(one) + (f" (ähnlich: {near[one].line})" if one in near else "") for one in new)
+        named = (
+            quote(one) + (f" (ähnlich: {near[one].beside or near[one].line})" if one in near else "") for one in new
+        )
         lines.append(f"{'Neu' if hits else 'Das ist alles neu'} für mich: {', '.join(named)}.")
     has_time = any(_names_a_time(point, cuts[point]) for point in new)
     due = _due_line([*hits.values(), *near.values()], _today(now) + timedelta(days=1))

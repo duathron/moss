@@ -149,7 +149,7 @@ def test_o2_one_call_in_a_round_and_the_plans_are_in_the_week(live: Live, dates:
     minutes(live, f"{SUNDAY} 16:55", f"{SUNDAY} 18:00")
     assert claude.calls == [("judge", "02-07 17:01")] + [("think", f"02-07 17:0{n}") for n in (2, 3, 4)]
     text = week_text(live)
-    assert "Das braucht euch noch\n• Vorschlag: „Straßenfest“, Mo 01.03. (1)\n" in text
+    assert "Das braucht euch noch\n• Vorschlag: Straßenfest, Mo 01.03. (1)\n" in text
     assert "Für später, denkt bitte selbst daran, vorbereitet ist nichts\n• Do 25.03. Zoo\n" in text
     assert not any(sentence in text for sentence in GAP_TEXTS.values())
     assert len(live.to(M1)) == 2  # no proposal in a message of its own
@@ -291,7 +291,7 @@ def test_o4_a_restart_begins_nothing_again(live: Live, dates: Callable[..., None
     text = week_text(live)
     # the dates come back without a call, so each one without a plan is named, and the health date too
     assert (
-        "„Straßenfest“, Mo 01.03. (1)" in text
+        "• Vorschlag: Straßenfest, Mo 01.03. (1)" in text
         and "\n• Mi 10.03. Hochzeit\n• Sa 20.03. Ausflug\n• Do 25.03. Zoo\n" in text
         and GAP_TEXTS["incomplete"] in text
     )

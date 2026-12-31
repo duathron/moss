@@ -84,7 +84,9 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     asked = f"{total} {'Frage' if total == 1 else 'Fragen'}"
     if len(found) == 1:
         assert isinstance(first.content, Plan)  # noqa: S101 - `plans` holds nothing else
-        text = f"Zu {chat_plans.in_a_list(memory.label(first.content), first.content)} habe ich noch {asked}: {shown}"
+        text = (
+            f"Zu {chat_plans.in_a_sentence(memory.label(first.content), first.content)} habe ich noch {asked}: {shown}"
+        )
     else:
         text = f"Ich habe noch {asked} zu {len(found)} Plänen: {shown}"
     if len(found) > MOST_PLANS:

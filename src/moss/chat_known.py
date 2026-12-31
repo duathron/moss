@@ -16,7 +16,7 @@
 
 import re
 import sqlite3
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
 from typing import Final, Literal, NamedTuple, get_args
@@ -460,11 +460,14 @@ def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     return f"die Abwesenheit von {who} {days}"
 
 
-def _whose(conn: sqlite3.Connection, member_id: int, entry: Entry) -> str:
+type Named = Callable[[str], str]  # `chat_plans.unmarked` for a title under a heading
+
+
+def _whose(conn: sqlite3.Connection, member_id: int, entry: Entry, named: Named = quote) -> str:
     """For whom a plan is, and that the other parent has told it: nobody deletes that without having read it."""
     number = entry.content.about if isinstance(entry.content, Plan) else None
     about = None if number is None else memory.entry(conn, member_id, number)
-    text = "" if about is None else f" für {quote(memory.label(about.content))}"
+    text = "" if about is None else f" für {named(memory.label(about.content))}"
     return text + (" vom anderen Elternteil" if chat_family._is_theirs(conn, entry, member_id) else "")
 
 
@@ -576,7 +579,7 @@ def _beside_lines(conn: sqlite3.Connection, member_id: int, now: int) -> list[st
     return lines
 
 
-def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
+def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int, named: Named = quote) -> str:
     if isinstance(hit, OwnReminder):
         due = datetime.fromtimestamp(hit.due_at, TZ)
         return numbered(f"Erinnerung {quote(hit.text)}, am {due:%d.%m.%Y um %H:%M} Uhr", hit.id) + "."
@@ -585,7 +588,7 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
     content = hit.content
     if isinstance(content, Plan):
         last = content.end_on or content.target_on
-        text = f"{quote(content.title)}{_whose(conn, member_id, hit)}, bis {last:%d.%m.%Y}."
+        text = f"{named(content.title)}{_whose(conn, member_id, hit, named)}, bis {last:%d.%m.%Y}."
     elif isinstance(content, Word):
         text = quote(content.word) + (", ein normales Wort." if hit.status == "active" else ".")
     else:
@@ -669,7 +672,8 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         found = [hit for hit in done if str(_number(hit)) == asked] or matching(about, done)
     if not found and not said:
         return cli_text.NOTHING_KNOWN_TEXT
-    lines = [*said[:MOST_LINES], *(_line(conn, member_id, hit, now) for hit in found[:MOST_LINES])]
+    named = chat_plans.unmarked if len(said) + len(found) > 1 else quote  # a single one has no heading
+    lines = [*said[:MOST_LINES], *(_line(conn, member_id, hit, now, named) for hit in found[:MOST_LINES])]
     more = len(found) - MOST_LINES
     if more > 0:
         lines.append(f"und {more} weitere")

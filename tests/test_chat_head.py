@@ -157,7 +157,7 @@ def test_1_2_every_source_is_found_and_other_words_are_new(w: World) -> None:
         "• Katzenfutter reicht noch etwa 22 Tage",
         "• „Papiertonne“, regelmäßig, das nächste Mal Mi 20.01.",
         "• Notiert: „Der Turnbeutel bleibt in der Schule“",
-        "• Termin „Zahnarzt“, Mi 20.01. 15:30",
+        "• Termin Zahnarzt, Mi 20.01. 15:30",
         "• Erinnerung „Paket abholen“, Mo 18.01. um 09:00 Uhr",
         f"• Fotobuch, schon als Gedanke da ({note})",
         "",

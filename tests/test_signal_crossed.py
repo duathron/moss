@@ -174,7 +174,7 @@ def test_a_receipt_written_twice_settles_one_reminder(chat: Chat, sent: str) -> 
 def test_a_plan_that_a_briefing_only_names_is_shown_before_a_yes_counts(chat: Chat) -> None:
     number = proposed(chat, now=int(at("02-01 12:00").timestamp()))
     chat.go("02-07 18:00", "02-07 18:01")
-    assert f"\n• Vorschlag: „Fest“, Di 20.04. ({number})" in chat.to(MIKA)[-1]
+    assert f"\n• Vorschlag: Fest, Di 20.04. ({number})" in chat.to(MIKA)[-1]
     assert "Laterne basteln" in chat.say("02-07 18:02", f"ja {number}")
     assert chat.say("02-07 18:04", f"ja {number}", sent="02-07 18:01") == f"„ja {number}“ {UNREAD}"
     assert "ist eingeplant" in chat.say("02-07 18:05", f"ja {number}")

@@ -260,6 +260,7 @@ class _Thing:
     is_waiting: bool = False
     until: date | None = None  # of a step: the last day of its plan
     of: str = ""  # of a step: its plan, or the child of a check-up
+    in_list: tuple[str, str] = ("", "")  # `label` and `of` of a step as they stand under a heading
 
     def named(self, after: str = "") -> str:
         """`after`: what is told about it. The number of a step stands behind all of it."""
@@ -415,11 +416,14 @@ class _Reader:
                     histories[head.id] = {one.step_id: one.day for one in events if one.kind == "done"}
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
-            of = self._child(plan) if plan.kind == "checkup" else chat_plans.in_a_list(plan.title, plan)
+            (label, of), in_list = (
+                (named(step.text, plan), self._child(plan) if plan.kind == "checkup" else named(plan.title, plan))
+                for named in (chat_plans.in_a_sentence, chat_plans.in_a_list)
+            )
             offer, wait = offers.get(step.id), waits.get(step.id)
             whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
-                chat_plans.in_a_list(step.text, plan),
+                label,
                 step.due_on,
                 step.due_on,
                 step.text,
@@ -437,6 +441,7 @@ class _Reader:
                 is_waiting=wait is not None and wait.until >= self.today,
                 until=memory.last_day(plan),
                 of=of,
+                in_list=in_list,
             )
 
     def _whose(self, step: Step) -> str:
@@ -617,12 +622,17 @@ def _by_day(thing: _Thing) -> tuple[date, tuple[time, str]]:
 
 
 def _in_a_list(thing: _Thing) -> _Thing:
-    """Under a heading an appointment needs no quotation marks, and a step that names nobody has nobody."""
+    """Under a heading a title needs no quotation marks, and a step that names nobody has nobody."""
+    if thing.is_step:
+        label, of = thing.in_list
+        thing = replace(thing, label=label, of=of)
     if thing.owner == "open":
         said = f", {thing.extra}".replace(f", {NOBODY_TEXT}", "", 1).removeprefix(", ")
         return replace(thing, extra=said)
-    is_title = thing.label == quote(thing.about) and not thing.is_step
-    return replace(thing, label=briefing._plain(thing.about)) if is_title else thing
+    title = quote(thing.about)
+    if thing.is_step or thing.is_reminder or not thing.label.endswith(title):
+        return thing
+    return replace(thing, label=thing.label.removesuffix(title) + chat_plans.unmarked(thing.about))
 
 
 def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
@@ -1219,7 +1229,7 @@ def _shared_out_text(reader: _Reader, _: re.Match[str]) -> str:
     heads = {"me": "Du", "both": "Ihr beide", "open": "Noch niemand"}
     lines = []
     for owner in sorted(taken, key=lambda one: (one == "open", one == "both", one != "me")):
-        steps = [numbered(one.label, one.number) for one in taken[owner][:MOST_SHARED]]
+        steps = [numbered(one.in_list[0], one.number) for one in taken[owner][:MOST_SHARED]]
         left = len(taken[owner]) - MOST_SHARED
         more = f" {MORE_TEXT.format(n=left)}" if left > 0 else ""
         head = heads.get(owner, owner.strip("„“"))

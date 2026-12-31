@@ -214,8 +214,8 @@ def test_the_week_with_every_block(world: World) -> None:
         "Das braucht euch noch\n"
         f"• Wer macht das? Termin für die U9 machen, Lena, bis Fr 05.03. ({termin})\n"
         f"• Vorschlag: U7, Lena, 15.11.2026 bis spätestens 14.06.2027 ({new})\n"
-        f"• Vorschlag: „Zoo“, etwa Sa 03.04. ({zoo})\n"
-        f"• Vorschlag: „Sommerschuhe“, So 28.03., ich frage zum letzten Mal ({asked})\n\n"
+        f"• Vorschlag: Zoo, etwa Sa 03.04. ({zoo})\n"
+        f"• Vorschlag: Sommerschuhe, So 28.03., ich frage zum letzten Mal ({asked})\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
         f"Zum Beispiel: erledigt {old}, ich {termin} oder zeig {new}"
@@ -249,7 +249,7 @@ def test_w1_three_of_each_group_and_the_rest_as_a_number(world: World, count: in
         propose(world, plan(f"Chat {n}", target_on=d("05-01")), by=M2)
     text = weekly(world, M1, "02-21")
     more = max(count - 3, 0) * 2
-    assert len(re.findall(r"\n• Vorschlag: (?:„Idee|Chat)", text)) == min(count, 3) * 2
+    assert len(re.findall(r"\n• Vorschlag: (?:Idee|Chat)", text)) == min(count, 3) * 2
     assert (f"• {more} weitere Vorschläge, alle zeigt: zeig" in text) == (more > 0)
 
 
@@ -526,9 +526,9 @@ def test_x4_who_does_it(world: World) -> None:
     assert "Plan Kerzen, du (" in daily(world, M2, "02-02")
     world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
     text = daily(world, M1, "02-02")  # nobody does it: the line names nobody, and the question stands once for all
-    assert "• Kerzen, Plan Kerzen (2)\n" in text and "• Wer macht das? Kerzen, Plan Kerzen (2)\n" in text
+    assert "• Kerzen, Plan Kerzen (2)\n" in text and "• Wer übernimmt 2?\n" in text
     todo(world, "Lampions", "02-02")
-    assert "• Wer macht das? 2 und 5\n" in daily(world, M1, "02-02")
+    assert "• Wer übernimmt 2 und 5?\n" in daily(world, M1, "02-02")
 
 
 def test_x5_the_longest_proposal_is_whole(world: World) -> None:
@@ -602,10 +602,10 @@ def test_a_week_beyond_the_most_gets_shorter_step_by_step(world: World) -> None:
         found = week(events)
         text = found.text
         fixed = len(re.findall(r"• Frist \d+ für", text)), sum(f"ihr beide ({n})" in text for n in late)
-        steps = (", Vorhaben" not in text, "„Zirkus“" not in text, "Bald 1" not in text, fixed == (3, 3))
+        steps = (", Vorhaben" not in text, ": Zirkus, " not in text, "Bald 1" not in text, fixed == (3, 3))
         assert steps == tuple(sorted(steps, reverse=True)), text  # in this order
         assert text.count("• Termin ") == events and ". Impfung" in text and "Nur eine Idee" in text and min(fixed) >= 3
-        assert bool(found.named) is ("„Zirkus“" in text)
+        assert bool(found.named) is (": Zirkus, " in text)
         assert found.for_later == (
             "Was diese Woche noch zusammenhängt: Zusammenhang 1. Zusammenhang 2." if steps[2] else ""
         )

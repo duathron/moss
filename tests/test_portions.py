@@ -109,7 +109,7 @@ def test_a_deadline_of_a_letter_is_never_left_out(talk: Talk, fixed: int) -> Non
     talk(text)
     said = talk("plane das", after=1)
     assert "03.02." in said and "kann eine Frist sein" in said  # nobody has a step for it
-    assert all(f"„Zettel {n} abgeben“" in said for n in range(1, fixed + 1))
+    assert all(f"• Zettel {n} abgeben," in said for n in range(1, fixed + 1))
 
 
 @pytest.mark.parametrize("kind", ["private", "present", "health"])
@@ -631,7 +631,7 @@ def test_the_evening_asks_nothing_after_a_question_in_the_morning(home: Home, ab
     elif about == "the family":
         home.past_the_first_day(M1)
     # who does it is asked every morning and is no question of its own
-    said = home.morning("02-02").replace("• Wer macht das? ", "")
+    said = home.morning("02-02").replace("• Wer übernimmt 2?", "")
     assert ("?" in said) is (about is not None)
     home.say(f"antwort {number}: Oma bringt welche", "02-02 12:00")
     evening = home.morning("02-02", clock="18:00")

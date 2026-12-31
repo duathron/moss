@@ -174,12 +174,15 @@ def _most(text: str) -> str:
     return text if len(text) <= 100 else f"{text[:99].rstrip()}…"
 
 
-def _title(conn: sqlite3.Connection, member_id: int, plan: Plan, today: date) -> str:
-    """Title and day. A check-up has its child and the latest day on which it is still possible, both with the year."""
+def _title(
+    conn: sqlite3.Connection, member_id: int, plan: Plan, today: date, named: Callable[[str], str] = quote
+) -> str:
+    """Title and day. A check-up has its child and the latest day on which it is still possible, both with the year.
+    `named`: `unmarked` under a heading."""
     child = ""
     if plan.kind == "checkup":
         about = None if plan.about is None else memory.entry(conn, member_id, plan.about)
-        child = " ohne Kind" if about is None else f" für {quote(memory.label(about.content))}"
+        child = " ohne Kind" if about is None else f" für {named(memory.label(about.content))}"
     if plan.kind == "checkup" and plan.end_on is not None:
         days = f"{plan.target_on:%d.%m.%Y} bis spätestens {plan.end_on:%d.%m.%Y}"
     else:
@@ -187,7 +190,7 @@ def _title(conn: sqlite3.Connection, member_id: int, plan: Plan, today: date) ->
         if plan.end_on is not None and plan.end_on != plan.target_on:
             days += f" bis {_day(plan.end_on, today)}"
     guess = "" if plan.target_fixed else f"{_GUESS} "
-    return f"{quote(plan.title)}{child}, {guess}{days}"
+    return f"{named(plan.title)}{child}, {guess}{days}"
 
 
 FIRST_QUESTIONS: Final = 3  # Claude puts the ones that change the plan in front
@@ -290,7 +293,9 @@ def _around(day: date) -> str:
 
 
 _LIKE_MOSS: Final = re.compile(r"\b(?:schreibt?|antworte[nt]?|ja|nein|passt|moss|claude)\b")
-_LIKE_A_NUMBER: Final = re.compile(r"\(\s*\d+\s*\)|^\s*[•*-]")  # of moss, see `structure.numbered`, or a new line of it
+# A number of moss, see `structure.numbered`, a new line of it, or a quotation mark without its other one: whatever
+# stands behind that one would count as quoted.
+_LIKE_A_NUMBER: Final = re.compile(r"\(\s*\d+\s*\)|^\s*[•*-]|„[^“]*\Z|\A[^„]*“")
 
 
 # The commands that `_NAMES_A_COMMAND` leaves out, and those of one word.
@@ -307,6 +312,11 @@ def sounds_like_moss(text: str) -> bool:
     return any(one.search(thinking._fold(text)) is not None for one in (_LIKE_MOSS, _ALSO_A_COMMAND))
 
 
+def unmarked(text: str) -> str:
+    """A title under a heading, also one from outside: with quotation marks only if it sounds like moss."""
+    return quote(text) if sounds_like_moss(text) else text
+
+
 def _spoken(text: str, plan: Plan) -> str:
     """A stored text without quotation marks, so that it reads like a talk. Not one from outside, and none that
     sounds as if moss told somebody what to write: these must never speak as moss."""
@@ -315,10 +325,14 @@ def _spoken(text: str, plan: Plan) -> str:
 
 
 def in_a_list(text: str, plan: Plan) -> str:
-    """The same for a step or a title in a list. One that asks something keeps the marks: moss must not seem to ask it.
-    Then every step of this plan has them, so that a list looks the same from its first line to its last."""
-    needs_marks = plan.is_foreign or any(map(sounds_like_moss, (text, *(step.text for step in plan.steps))))
-    return quote(text) if needs_marks else text
+    """`unmarked` for a step or the title of its plan. If one step needs the marks, every step of this plan has them, so
+    that a list looks the same from its first line to its last."""
+    return quote(text) if any(map(sounds_like_moss, (text, *(step.text for step in plan.steps)))) else text
+
+
+def in_a_sentence(text: str, plan: Plan) -> str:
+    """The same where no heading stands above it: there a text from outside always has its marks."""
+    return quote(text) if plan.is_foreign else in_a_list(text, plan)
 
 
 def _bullets(steps: Iterable[Step], plan: Plan, today: date) -> list[str]:
@@ -4245,10 +4259,11 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
             if isinstance(e.content, Plan) and (status == "active" or confirm.can_answer(e, e.content, now)):
                 lists[head].append((e, e.content))
     parts = []
+    named = unmarked if sum(map(len, lists.values())) > 1 else quote  # one plan is no list
     for head, found in lists.items():
         found.sort(key=lambda at: (at[1].target_on, at[0].id))
         lines = [
-            numbered(f"{_title(conn, member_id, p, today)}{', nur für dich' if e.private else ''}", e.id)
+            numbered(f"{_title(conn, member_id, p, today, named)}{', nur für dich' if e.private else ''}", e.id)
             for e, p in found
         ]
         if lines:
@@ -4259,7 +4274,7 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         return "Gerade ist nichts geplant, und offen ist auch nichts."
     first = next(found for found in lists.values() if found)[0][0]
     how = f"Mehr dazu: {_cmd('zeig', first.id)}"
-    if sum(len(part.lines) for part in parts) == 1:  # one plan is no list
+    if sum(len(part.lines) for part in parts) == 1:
         return f"{parts[0].heading}: {parts[0].lines[0]}\n{how}."
     return structure.message("", parts, how)
 
@@ -4324,7 +4339,7 @@ def _show(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> st
         _step_line(step, plan, member_id, today, names) + wait_text(waits.get(step.id or 0), today) for step in left
     ]
     closed = [
-        numbered(quote(step.text) + (", gestrichen" if step.status == "dropped" else ""), step.id)
+        numbered(in_a_list(step.text, plan) + (", gestrichen" if step.status == "dropped" else ""), step.id)
         for step in plan.steps
         if step.status != "open"
     ]

@@ -416,7 +416,7 @@ def test_a_letter_waits_until_it_is_planned(say: Chat, claude: Fake) -> None:
     say("Hilfe")
     say("Danke dir")
     claude.answers.append(answer(fragen=[]))
-    assert "„Karten kaufen“" in say("plane das") and "gehen wir ins Theater" in claude.text
+    assert "• Karten kaufen," in say("plane das") and "gehen wir ins Theater" in claude.text
     say("Hilfe")
     assert say("plane das").startswith("Welchen Text meinst du?")
 
@@ -445,7 +445,7 @@ def test_t37_the_message_before_is_planned_as_a_letter(say: Chat, claude: Fake) 
     say(LETTER)
     assert claude.sent == []
     claude.answers.append(answer())
-    assert "„Karten kaufen“" in say("plane das")
+    assert "• Karten kaufen," in say("plane das")
     [number] = open_plans(say.conn)
     assert content(say.conn, number).origin == "text" and "Brot" in claude.text
 
@@ -478,7 +478,7 @@ def test_a_failed_letter_can_be_tried_again_and_a_planned_one_not_twice(say: Cha
         assert say("plane das").startswith(
             "Nachdenken kann ich gerade nicht. Versuch es später noch einmal mit: plane das"
         )
-    assert "„Karten kaufen“" in say("plane das")
+    assert "• Karten kaufen," in say("plane das")
     assert say("plane das").startswith("Welchen Text meinst du?") and len(claude.sent) == 3
 
 

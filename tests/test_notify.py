@@ -219,7 +219,7 @@ def test_d5_a_week_that_was_missed(live: Live, start: str, comes: str) -> None:
     live.through(start, "02-21 19:00")
     weeks = live.to(M1, *WEEK)[1:]
     assert weeks == ([comes] if comes == "02-21 18:00" else [comes, "02-21 18:00"])
-    named = [(when, text) for who, when, text in live.sent if who == M1 and "„Zoo“" in text and f"({number})" in text]
+    named = [(when, text) for who, when, text in live.sent if who == M1 and ": Zoo," in text and f"({number})" in text]
     assert [when for when, _ in named] == weeks
     assert ["ich frage zum letzten Mal" in text for _, text in named] == [False, True][: len(named)]
 
@@ -551,7 +551,7 @@ def test_g6_a_week_that_was_given_up_has_asked_nothing(live: Live) -> None:
     assert memory.marks(live.w.conn, M1, "announced") == {} != memory.marks(live.w.conn, M2, "announced")
     live.go("02-14 18:00")
     [text] = [text for who, _, text in live.sent if who == M1 and text.startswith(WEEK)]
-    assert "„Zoo“" in text and f"({number})" in text and "zum letzten Mal" not in text
+    assert ": Zoo," in text and f"({number})" in text and "zum letzten Mal" not in text
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -612,7 +612,7 @@ def test_g6_a_week_the_channel_refused_is_caught_up_on_monday(live: Live, last: 
         live.round.run(live.now)
     assert tries == ["Sun 18:00", "Sun 18:02", "Sun 18:12", "Sun 19:12", "Sun 20:12", "Mon 18:00"]
     assert live.mark(f"weekly-{M1}") == "2027-02-08"
-    assert [who for who, _, text in live.sent if " „Zeltlager“" in text] == [M2, M1]
+    assert [who for who, _, text in live.sent if ": Zeltlager," in text] == [M2, M1]
 
 
 def test_g6_nothing_goes_out_if_it_cannot_be_noted(live: Live, caplog: pytest.LogCaptureFixture) -> None:
@@ -728,7 +728,7 @@ def test_a_proposal_read_in_the_chat_today_is_not_asked_for_the_last_time(live: 
     live.go("02-07 18:00")
     live.go("02-14 18:00")
     weeks = [text for who, _, text in live.sent if who == M1]
-    assert [(" „Zoo“," in text, "zum letzten Mal" in text) for text in weeks] == [(True, False), (True, True)]
+    assert [(": Zoo," in text, "zum letzten Mal" in text) for text in weeks] == [(True, False), (True, True)]
 
 
 def asked_again(live: Live, number: int) -> int | None:
@@ -762,7 +762,7 @@ def test_w5_a_version_nobody_has_seen_does_not_begin_to_close(live: Live) -> Non
     live.go("02-14 18:20")
     assert asked_again(live, new) is None
     live.go("02-21 18:00")
-    [line] = [line for line in live.sent[-1][2].splitlines() if "„Zoo teuer“" in line and f"({new})" in line]
+    [line] = [line for line in live.sent[-1][2].splitlines() if ": Zoo teuer," in line and f"({new})" in line]
     assert "zum letzten Mal" not in line
 
 

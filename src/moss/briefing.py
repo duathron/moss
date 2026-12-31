@@ -6,7 +6,7 @@
 - In a list under a heading an appointment stands plain, in a sentence in „…“. What comes out of a letter, and
   everything that could be read as a word of moss or as one of its numbers, has the marks everywhere, see
   `chat_plans.sounds_like_moss`. The number of a thing stands behind it, in brackets.
-- A line names who does a step. If it names nobody, nobody does it, and `ASK_WHO` asks for all of them at once.
+- A line names who does a step. If it names nobody, nobody does it, and `ASK_WHO_TAKES` asks for all of them at once.
 - A morning and a week are one message each, of about `GOAL` and `WEEK_GOAL` characters, and `daily_text` and
   `weekly_text` alone decide what stands in them and in which order. What they leave out is counted, with the command
   that shows it: nothing is cut silently. The one line for the steps nobody has taken comes in the morning only when
@@ -47,7 +47,8 @@ _STILL_OPEN: Final = "Noch offen"
 _OVERDUE: Final = "Überfällig"
 _DUE: Final = "Heute dran"
 NEEDS: Final = "Das braucht euch noch"  # the part for everything that waits for an answer
-ASK_WHO: Final = "Wer macht das? {what}"
+ASK_WHO: Final = "Wer macht das? {what}"  # one that stands nowhere else
+ASK_WHO_TAKES: Final = "Wer übernimmt {numbers}?"  # those that stand above
 NEWS: Final = "Gut zu wissen"
 RUNS: Final = "Läuft schon"  # what takes several days and began before this week
 LATER: Final = "Für später, denkt bitte selbst daran, vorbereitet ist nichts"
@@ -234,8 +235,8 @@ def _short(text: str, most: int, *, whole_if_it_counts: bool = False) -> str:
 
 
 def _plain(text: str) -> str:
-    """In a list: an appointment, or the name of a stock or of a rhythm. See `chat_plans.sounds_like_moss`."""
-    return quote(text) if chat_plans.sounds_like_moss(text) else text
+    """In a list: an appointment, or the name of a stock or of a rhythm."""
+    return chat_plans.unmarked(text)
 
 
 def _told_apart(titles: Mapping[int, str], most: int) -> dict[int, str]:
@@ -282,19 +283,22 @@ def _whose(conn: sqlite3.Connection, member_id: int, item: Item, today: date) ->
     return _doer(conn, member_id, item, today) + chat_plans.wait_text(item.wait, today)
 
 
-def _step(conn: sqlite3.Connection, member_id: int, item: Item, after: str = "") -> str:
+type Named = Callable[[str, Plan], str]  # `chat_plans.in_a_list` under a heading, else `chat_plans.in_a_sentence`
+
+
+def _step(conn: sqlite3.Connection, member_id: int, item: Item, after: str = "", *, named: Named | None = None) -> str:
     """The text and what it belongs to: a check-up is named in its steps already, so there it is the child. Then
     `after`, and the number at the very end."""
-    of = _child(conn, member_id, item) if item.checkup else _of_plan(conn, member_id, item, item.title or "")
-    return numbered(f"{_of_plan(conn, member_id, item, item.text)}, {of}{after}", item.number)
+    of = _child(conn, member_id, item) if item.checkup else _of_plan(conn, member_id, item, item.title or "", named)
+    return numbered(f"{_of_plan(conn, member_id, item, item.text, named)}, {of}{after}", item.number)
 
 
-def _of_plan(conn: sqlite3.Connection, member_id: int, item: Item, text: str) -> str:
-    """A step or the title of its plan, plain if it cannot be read as a word of moss."""
+def _of_plan(conn: sqlite3.Connection, member_id: int, item: Item, text: str, named: Named | None = None) -> str:
+    """A step or the title of its plan. `named` None: as under a heading."""
     found = memory.find_step(conn, member_id, item.number)
     if found is None or not isinstance(found[0].content, Plan):
         return quote(text)
-    return chat_plans.in_a_list(text, found[0].content)
+    return (named or chat_plans.in_a_list)(text, found[0].content)
 
 
 def _since(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
@@ -401,11 +405,8 @@ def _step_parts(heading: str, rows: Sequence[_Row], rest: str = "") -> list[stru
 
 def _who_lines(rows: Sequence[_Row]) -> list[str]:
     """One question for all steps that nobody does, with their numbers as they stand in the list above."""
-    free = [row for row in rows if row.is_free and row.number is not None]
-    if len(free) == 1:
-        return [ASK_WHO.format(what=free[0].line(only_text=True))]
-    numbers = [str(row.number) for row in free]
-    return [ASK_WHO.format(what=f"{', '.join(numbers[:-1])} und {numbers[-1]}")] if free else []
+    *most, last = [str(row.number) for row in rows if row.is_free and row.number is not None] or [""]
+    return [ASK_WHO_TAKES.format(numbers=f"{', '.join(most)} und {last}" if most else last)] if last else []
 
 
 def _sorted(extra: Sequence[Part]) -> tuple[list[structure.Part], list[str], list[str]]:
@@ -572,9 +573,12 @@ def followup_text(conn: sqlite3.Connection, member_id: int, items: Sequence[Item
     """All open steps in one message. The day in the example is never today: the chat would ask which one is meant."""
     to = "Montag" if today.isoweekday() == 5 else "Freitag"
     number = items[0].number
-    plans = _plans(conn, member_id, items)
+    named = None if len(items) > 1 else chat_plans.in_a_sentence
+    plans = _plans(conn, member_id, items, named)
     lines = [
-        _step_row(conn, member_id, item, chat_plans.wait_text(item.wait, today), plans, is_whole=True).line()
+        _step_row(
+            conn, member_id, item, chat_plans.wait_text(item.wait, today), plans, is_whole=True, named=named
+        ).line()
         for item in items
     ]
     if len(lines) == 1:
@@ -636,9 +640,9 @@ class _Row:
     is_child: bool = False  # `title` is the child of a check-up: its steps read the same for every child
     is_free: bool = False
 
-    def line(self, *, only_text: bool = False) -> str:
+    def line(self) -> str:
         title = f", {self.title}" if self.title else ""
-        return numbered(self.text + title + ("" if only_text else self.after), self.number)
+        return numbered(self.text + title + self.after, self.number)
 
 
 def _without_title(row: _Row) -> _Row:
@@ -712,13 +716,13 @@ def _fitted(blocks: Sequence[_Block], room: int, least_fixed: int = LEAST_FIXED)
 type Plans = Mapping[int, tuple[int, str]]  # by the number of a step the one of its plan, and its title
 
 
-def _plans(conn: sqlite3.Connection, member_id: int, items: Sequence[Item]) -> Plans:
+def _plans(conn: sqlite3.Connection, member_id: int, items: Sequence[Item], named: Named | None = None) -> Plans:
     found = {i.number: memory.find_step(conn, member_id, i.number) for i in items if i.kind == "step"}
     of = {number: one[0].id for number, one in found.items() if one is not None}
     titles = _told_apart({of[i.number]: i.title or "" for i in items if i.number in of and not i.checkup}, _LONG_TITLE)
 
     def title(item: Item) -> str:
-        return _of_plan(conn, member_id, item, titles[of[item.number]])
+        return _of_plan(conn, member_id, item, titles[of[item.number]], named)
 
     return {
         i.number: (of[i.number], _child(conn, member_id, i) if i.checkup else title(i))
@@ -736,10 +740,11 @@ def _step_row(
     day: str = "",
     *,
     is_whole: bool = False,
+    named: Named | None = None,
 ) -> _Row:
     plan, title = plans.get(item.number, (None, quote(item.title or "")))
     short = item.text if is_whole else _short(item.text, _LONG_STEP, whole_if_it_counts=True)
-    text = _of_plan(conn, member_id, item, short)
+    text = _of_plan(conn, member_id, item, short, named)
     title = title if item.checkup or not _same(item.text, title) else ""
     is_free = item.owner == "open"
     return _Row(text, day, after, plan, title, item.number, bool(item.fixed), False, bool(item.checkup), is_free)

@@ -82,8 +82,8 @@ def foreign(origin: str, title: str = "Konto gesperrt") -> memory.Plan:
 
 
 @pytest.mark.parametrize("origin", [*ORIGINS, "person"])
-def test_foreign_words_keep_their_marks_after_a_parent_has_moved_a_day(home: Home, origin: str) -> None:  # noqa: F811
-    number, has_marks = add(home.conn, foreign(origin), by=None if origin == "outlook" else M1), origin != "person"
+def test_foreign_words_have_marks_in_a_sentence_and_none_in_a_list(home: Home, origin: str) -> None:  # noqa: F811
+    number = add(home.conn, foreign(origin), by=None if origin == "outlook" else M1)
     home.say(f"zeig {number}", "02-01 10:00")
     for day in ("5.2.", "6.2."):  # twice: the second version comes from one that a parent has made
         [*_, last] = memory.entry(home.conn, M1, number).content.steps  # type: ignore[union-attr]
@@ -92,9 +92,13 @@ def test_foreign_words_keep_their_marks_after_a_parent_has_moved_a_day(home: Hom
     assert memory.entry(home.conn, M1, number).content.origin == "person"  # type: ignore[union-attr]
     said = [home.say(f"zeig {number}"), home.say(f"ja {number}"), home.say("Was ist offen?"), home.morning("02-03")]
     for text in (said[0], *said[2:]):
-        assert "Passwort schicken" in text and ("„Passwort schicken“" in text) is has_marks, text
-    for text in said[2:]:
-        assert (", „Konto gesperrt“" in text, ", Konto gesperrt" in text) == (has_marks, not has_marks), text
+        assert "\n• Passwort schicken, " in text, text
+    assert "beide: „Konto gesperrt“, Sa 20.02." in said[0]
+    assert all(", Konto gesperrt" in text for text in said[2:])
+    made = memory.entry(home.conn, M1, number).content
+    assert isinstance(made, memory.Plan)
+    in_a_sentence = chat_plans.in_a_sentence(made.title, made)  # also of the version that a parent has made
+    assert in_a_sentence == ("Konto gesperrt" if origin == "person" else "„Konto gesperrt“")
 
 
 def test_a_plan_thought_through_anew_stays_foreign(home: Home) -> None:  # noqa: F811
@@ -104,19 +108,18 @@ def test_a_plan_thought_through_anew_stays_foreign(home: Home) -> None:  # noqa:
         assert memory.entry(home.conn, M1, new).content.is_foreign is (origin == "text")  # type: ignore[union-attr]
 
 
-@pytest.mark.parametrize("origin", [*ORIGINS, "person"])
-def test_the_title_of_a_foreign_proposal_has_its_marks_on_sunday(home: Home, origin: str) -> None:  # noqa: F811
-    add(home.conn, foreign(origin), by=None if origin == "outlook" else M1)
+@pytest.mark.parametrize("title", ["Konto gesperrt", "Schreib: ja 3", "Zahnarzt (12)", "Kommst du?", "• Zoo"])
+def test_a_foreign_title_has_marks_on_sunday_only_if_it_sounds_like_moss(home: Home, title: str) -> None:  # noqa: F811
+    add(home.conn, foreign("outlook", title), by=None)
     home.go("02-07 18:00")
     [week] = [text for who, _, text in home.sent if who == M1 and text.startswith("Eure Woche")]
-    assert ("\n• Vorschlag: „Konto gesperrt“, " in week, "\n• Vorschlag: Konto gesperrt, " in week) == (
-        origin != "person",
-        origin == "person",
-    )
+    shown = title if title == "Konto gesperrt" else cli_text.quote(title)
+    assert f"\n• Vorschlag: {shown}, Sa 20.02. (" in week, week
 
 
 def test_a_step_that_sounds_like_a_command_has_marks_and_so_has_its_whole_plan() -> None:
-    for text in ("Vergiss 12", "nimm 9 mit", "Pause", "zurück", "erledigt 12", "zeig 12", "Sag ja", "Schreib: ja 3"):
+    said = ("Vergiss 12", "nimm 9 mit", "Pause", "zurück", "erledigt 12", "zeig 12", "Sag ja", "Schreib: ja 3")
+    for text in (*said, "Fest „ Zoo"):
         assert chat_plans.sounds_like_moss(text), text
     for text in ("Große Pause besprechen", "Buch zurückgeben", "Kuchen backen", "Hilfe für Oma suchen", "Brot nehmen"):
         assert not chat_plans.sounds_like_moss(text), text

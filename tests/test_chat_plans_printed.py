@@ -312,8 +312,10 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert SECRET[f.me] not in reply
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
-    for number, (_, stored) in f.steps().items():  # with its number behind it a step of the list stands plain
-        bare = re.sub(rf"^• {re.escape(stored)}(?=, .* \({number}\)$)", "", bare, flags=re.M)
+    titles = [(n, title) for n, title in f.conn.execute("SELECT entry_id, title FROM plan")]
+    for number, stored in (*((n, text) for n, (_, text) in f.steps().items()), *titles):
+        # with its number behind it a step or a plan of the list stands plain, the plan of a check-up with its child
+        bare = re.sub(rf"^• {re.escape(stored)}(?: für \w+)?(?=(?:, .*)? \({number}\)$)", "", bare, flags=re.M)
     bare = re.sub(
         r", für (?:Jonas|Anna)(?= \(\d+\)$)|^Gut, (?:Jonas|Anna)(?= übernimmt)|(?<= übernimmt )(?:Jonas|Anna)(?=\.)",
         "",

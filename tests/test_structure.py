@@ -3,6 +3,7 @@
 The way is the real one: `notify` and `chat` over the counterpart of `signal_world`.
 """
 
+import contextlib
 import io
 from datetime import date
 from typing import Any
@@ -14,8 +15,9 @@ from test_signal_chat import chat as chat  # a fixture
 
 from moss import chat as talk
 from moss import keep, notify
-from moss.channel import Outbound
+from moss.channel import Outbound, Sender
 from moss.channels.cli import CLI_LOCAL, CliChannel
+from moss.channels.signal import BridgeError
 from moss.structure import Part, Text, below, joined, laid_out, message
 
 WEEK = message(
@@ -140,6 +142,22 @@ def test_after_an_unknown_error_only_the_next_try_goes_without_styles(
     assert chat.to(MIKA) == []
     chat.go("01-15 09:02", "01-15 09:03")
     assert (chat.to(MIKA), chat.bridge.styles) == ([SEEN], [[]])
+
+
+def test_the_text_is_remembered_if_no_answer_came_and_the_bold_stays_if_it_surely_did_not_go(chat: Chat) -> None:
+    def send(said: str) -> None:
+        with contextlib.suppress(BridgeError):
+            chat.channel.send(Outbound(Sender("signal", MIKA), said))
+
+    chat.bridge.unreachable = MIKA  # no network, says the bridge: it was not the styles
+    send(WEEK)
+    chat.bridge.unreachable, chat.bridge.unclear = None, MIKA
+    send(WEEK)  # the bridge hangs up without a word
+    send(WEEK)
+    assert [bool(styles) for styles in chat.bridge.styles] == [True, False]
+    for number in range(300):
+        send(message(f"Woche {number}", [Part("", ["Zoo"])]))
+    assert len(chat.channel._plain) <= 100
 
 
 def test_a_stored_text_comes_back_without_styles(chat: Chat) -> None:

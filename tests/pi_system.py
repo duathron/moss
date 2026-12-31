@@ -622,13 +622,29 @@ def small_model() -> None:
         return bool(re.search("Sprachmodell: +läuft$", moss("status").stdout, re.MULTILINE))
 
     folder, away = DATA / "modell", DATA / "modell-away"
+    # The shipped lines once more, without the `-`. Added to them a second line for the same place changes nothing, so
+    # the list has to be emptied first, and with it goes the line of the wall.
+    shipped = (PI / "units/moss-chat.service").read_text().splitlines()
+    binds = "\n".join(line for line in shipped if line.startswith("Bind"))
+    assert binds.count(f"BindPaths=-{folder}:") == 1
+    strict = f"[Service]\nBindPaths=\n{BREW_PLACE}{binds.replace(f'=-{folder}:', f'={folder}:')}\n"
     folder.rename(away)  # so it is right after an update to the first version with a model
-    run("systemctl", "restart", "moss-chat")
-    check("without the folder of the model the chat starts", wait(is_up, 45), journal("moss-chat"))
-    with changed("moss-chat.service", f"[Service]\nBindPaths={folder}:{DATA}/chat/.config/moss/modell\n"):
+    try:
         run("systemctl", "restart", "moss-chat")
-        check("null: without the `-` it does not", not wait(is_up, 10))
-    away.rename(folder)
+        check("without the folder of the model the chat starts", wait(is_up, 45), journal("moss-chat"))
+        with changed("moss-chat.service", strict):
+            run("systemctl", "restart", "moss-chat")
+            is_running, status = wait(is_up, 10), show("moss-chat", "ExecMainStatus")
+            said = journal("moss-chat")
+        why = re.search("namespacing: .*/modell: No such file", said)
+        check(
+            "null: without the `-` it does not, for want of that folder", not is_running and bool(why), (status, said)
+        )
+    finally:
+        away.rename(folder)
+    with changed("moss-chat.service", strict):
+        run("systemctl", "restart", "moss-chat")
+        check("null: with the folder there the same lines are enough", wait(is_up, 45), journal("moss-chat"))
     run("systemctl", "restart", "moss-chat")
     check("and with it again", wait(is_up, 45), journal("moss-chat"))
     unit, place, cache = "moss-model", Path("/opt/moss/modell"), Path("/var/cache/moss-modell")

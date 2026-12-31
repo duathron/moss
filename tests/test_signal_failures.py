@@ -984,8 +984,12 @@ def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
     noted = receipt._texts[M][-1]
     assert noted.asks_who and "Ort buchen" not in noted.asks_who  # the question, and no title of the message
     assert "übernimmt" not in repr(noted)
-    [asked] = chat.get("01-15 07:00", text("ich"))
+    [asked] = chat.get("01-15 06:57", text("ich"))
     assert asked.startswith("Da sind noch 2 frei. Welche meinst du: ") and owners() == ["open"] * 3
+    chat.get("01-15 06:58", text("beide"))  # both steps for the one who was named, not both parents
+    assert owners() == ["member", "open", "member"]
+    chat.get("01-15 06:59", text("zurück"))
+    assert owners() == ["open"] * 3
     chat.get("01-15 07:01", reply(f"{now} ich, {later} beide", morning))  # the second one was not asked for
     assert owners() == ["open"] * 3
     chat.get("01-15 07:02", reply(f"{now} ich, {third} beide", morning))
@@ -1000,6 +1004,22 @@ def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
     assert owners() == ["member", "open", "member"]
     [said] = chat.get("01-15 07:06", reply("beide", morning))
     assert "nichts mehr frei" in said and owners() == ["member", "open", "member"]
+
+
+@pytest.mark.parametrize("is_between", [True, False])
+def test_the_question_which_steps_is_taken_up_and_replaces_an_older_question(chat: Chat, is_between: bool) -> None:
+    two_steps(chat), two_steps(chat)
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    chat.get("01-15 07:00", text("Protokoll an"))
+    chat.get("01-15 07:01", text(SENTENCE))
+    if is_between:
+        [said] = chat.get("01-15 07:02", reply("ich", morning))
+        assert said.startswith("Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa sind noch 2 frei.")
+        [noted] = chat.get("01-15 07:03", text("Protokoll"))
+        assert "verstanden, nachgefragt\n• Nachricht: „ich“" in noted and "überschnitten" not in noted
+    chat.get("01-15 07:04", text("ja"))
+    assert len(chat.rows("SELECT id FROM reminder")) == (0 if is_between else 1)
 
 
 def test_a_reply_to_the_whole_morning_asks_and_names_no_number_of_a_title(chat: Chat) -> None:

@@ -4511,7 +4511,7 @@ def who_takes(conn: sqlite3.Connection, member_id: int, free: Sequence[int]) -> 
 @dataclass(frozen=True, repr=False)
 class WhoAnswer:
     """What an answer to that question means. `takes`: the steps of each person it names. `typed`: the same as commands.
-    `reply`: it is not clear yet, or there is nothing left to take."""
+    `reply`: it is not clear yet, or there is nothing left to take; then nothing of `typed` is done."""
 
     typed: str = ""
     takes: tuple[tuple[tuple[int, ...], str], ...] = ()
@@ -4554,6 +4554,8 @@ def who_answer(conn: sqlite3.Connection, member_id: int, text: str, asked_in: st
         shape += "W" if name else "N" if words[0].isdecimal() else "A" if words[0] in ("alle", "alles") else "?"
         said.append(people[name] if name else words[0])
         del words[: len(name) or 1]
+    if said == ["beide"] and asked["who"] and len(re.findall(r"\d+", asked["numbers"])) == 2:  # both of the two steps
+        said, shape = ["alle"], "A"
     if shape in ("A", "N" * len(shape)) and asked["who"]:  # moss has asked only which ones
         said, shape = [asked["who"], *said], f"W{shape}"
     if re.fullmatch(r"(?:N+W)+", shape):
@@ -4572,11 +4574,12 @@ def who_answer(conn: sqlite3.Connection, member_id: int, text: str, asked_in: st
         if shape == "W" and who_question(asked_in).endswith(_AND_MORE):
             return None
         who = said[shape.index("W")]
+        typed = _cmd("wer", *(free or map(int, re.findall(r"\d+", asked["numbers"]))), who=who)
         if not free:
-            return WhoAnswer(reply=NONE_FREE)
+            return WhoAnswer(typed, reply=NONE_FREE)
         if shape == "W" and len(free) > 1:
             numbers = _in_words(free, "oder")
-            return WhoAnswer(reply=WHICH_FREE.format(n=len(free), numbers=numbers, who=who, first=free[0]))
+            return WhoAnswer(typed, reply=WHICH_FREE.format(n=len(free), numbers=numbers, who=who, first=free[0]))
         takes = [(number, who) for number in free]
     of = dict(takes)
     whose = {who: tuple(n for n in free if of.get(n) == who) for who in (of[n] for n in free if n in of)}

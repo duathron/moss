@@ -222,6 +222,7 @@ class _Turn:
     is_entering: bool = False  # it is about an appointment for the calendar: no word of it is in the protocol
     has_lost_entry: bool = False  # moss has asked for its day or time, and this message is about something else
     takes: tuple[tuple[tuple[int, ...], str], ...] = ()  # of more than one person, see `chat_plans.who_answer`
+    asks_which: str = ""  # its `reply`: the message is taken up like the command, but nothing is done
 
 
 def when_text(at: datetime) -> str:
@@ -861,6 +862,8 @@ def _new_text(
     """The reply to a message that answered nothing, one addition at most, and whether a `claim` took it."""
     now_ts = int(now.timestamp())
     text = one_form(typed)
+    if turn.asks_which:
+        return turn.asks_which, None, True
     if turn.takes:
         return chat_plans.hand_out(conn, member_id, turn.takes, now_ts), None, True
     if answered.outcome == "none":
@@ -1327,11 +1330,8 @@ def respond(
             msg, turn.help = replace(msg, text="Hilfe"), which
         whose = _safely(conn, member_id, partial(_who_answer, conn, member_id, msg, now_ts, knew), None)
         if whose is not None:
-            if whose.reply:
-                turn.reply = below(left, whose.reply)
-                return [Outbound(msg.sender, turn.reply)]
             msg = replace(msg, text=whose.typed)
-            turn.takes = whose.takes if len(whose.takes) > 1 else ()
+            turn.takes, turn.asks_which = whose.takes if len(whose.takes) > 1 else (), whose.reply
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
         # "passt" can be the answer to a question of the first weeks that is still open: then only a "ja" reports

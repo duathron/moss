@@ -585,9 +585,9 @@ def _command(span: Span, who: str, today: date) -> str:
 type Groups = list[structure.Part | list[str]]  # see `structure.laid_out`
 
 
-def _closed(table: Table, today: date) -> Groups:
-    """When what is closed, and who is there."""
-    if len(table) > 1 or sum(len(_spans(days)) for days in table.values()) > IN_ONE_LINE:
+def _closed(table: Table, today: date, *, is_long: bool = False) -> Groups:
+    """When what is closed, and who is there. `is_long`: the message has parts, so this one has its heading too."""
+    if is_long or len(table) > 1 or sum(len(_spans(days)) for days in table.values()) > IN_ONE_LINE:
         return [
             structure.Part(
                 f"{name} zu, {_count(len(days))}",
@@ -603,9 +603,18 @@ def _closed(table: Table, today: date) -> Groups:
     return [[*lines, *([f"Da ist: {', '.join(there)}"] if there else [])]]
 
 
-def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date) -> Groups:
+def _laid_out(conn: sqlite3.Connection, member_id: int, table: Table, today: date, rest: Groups, hint: str = "") -> str:
+    """The map with `rest` below it."""
+    short, long = (
+        structure.laid_out([*_map(conn, member_id, table, today, is_long=is_long), *rest], hint)
+        for is_long in (False, True)
+    )
+    return long if "\n\n" in short else short
+
+
+def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date, *, is_long: bool) -> Groups:
     there, absent = _without_absent(conn, member_id, table)
-    open_days, closed = _open_days(there), _closed(table, today)
+    open_days, closed = _open_days(there), _closed(table, today, is_long=is_long)
     lines = _absent_lines(absent, open_days, today)
     if not open_days:
         return [*closed, [*lines, ALL_CLEAR_TEXT]]
@@ -709,7 +718,7 @@ def _show(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     how = f"{'Eintragen' if open_days else 'Ändern'}: {_command((first, first, 1), 'Oma', today)}."
     how += f" Löschen: Vergiss {closures[0].number}."
     numbers = [NUMBERS_TEXT] if len(closures) > 1 else []
-    return structure.laid_out([*_map(conn, member_id, table, today), numbers], how)
+    return _laid_out(conn, member_id, table, today, [numbers], how)
 
 
 def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: int, year: int | None) -> str:
@@ -747,7 +756,7 @@ def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: 
     sections = tuple(Section(one.first_on, one.last_on, one.who) for one in typed)
     _gather(conn, member_id, Care((Closing(name, sections),), tuple(changes)), now)
     notes = [*_before(before, today), *_unknown(typed, today), *_stored(stored, wanted, today), *left_out]
-    return structure.laid_out([*_map(conn, member_id, {name: days}, today), notes, [ASK_TEXT]])
+    return _laid_out(conn, member_id, {name: days}, today, [notes, [ASK_TEXT]])
 
 
 def _unknown(typed: Iterable[_Stretch], today: date) -> list[str]:

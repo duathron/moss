@@ -71,7 +71,7 @@ def claim(
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
-    stays, waits, moves = [], [], []
+    stays, waits, moves, free = [], [], [], []
     late: list[Item] = []
     for item, plan, put_off in open_steps(conn, member_id, today, tomorrow):
         if item.on is None or item.on < today:
@@ -85,6 +85,7 @@ def claim(
             why = _no_room(plan, latest, today) if new <= tomorrow else "du danach weg bist"
             after = f", {when}{whose}" + ("" if item.fixed else f", weil {why}")
             stays.append(briefing._step(conn, member_id, item, after))
+            free += [(item.number, bool(item.fixed))] if item.owner == "open" else []
             continue
         new = at_home
         after = f", {when}, dann {chat_plans.day_words(new, today)}"
@@ -98,6 +99,7 @@ def claim(
         for one in sorted(briefing.appointments(conn, member_id, today, tomorrow), key=briefing._by_time)
         if not _is_over(one, here)
     ]
+    stays += briefing.who_lines(conn, member_id, free)
     named_parts = ((STAYS_TEXT, stays), (APPOINTMENTS_TEXT, dates), (CAN_WAIT_TEXT, waits))
     lines: list[Part | str] = [Part(heading, found) for heading, found in named_parts if found] or [NOTHING_TEXT]
     if unread := briefing.calendar_text(conn, member_id, here):

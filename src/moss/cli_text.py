@@ -30,7 +30,8 @@ HELP_TEXT = message(
             "Erinnern und merken",
             [
                 "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket",
-                "Alles loswerden: Kopf leeren: Turnbeutel, Geschenk",
+                "Antwort darauf: erledigt oder später",
+                "Alles loswerden, zum Beispiel: Kopf leeren: Turnbeutel, Geschenk",
             ],
         ),
         Part("Nachfragen", ["Termine: Was ist am Samstag?", "Alles, was ich weiß: Was weißt du?"]),
@@ -39,7 +40,7 @@ HELP_TEXT = message(
             [
                 "Voller Tag: Land unter",
                 "Ruhe: Pause",
-                "Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt",
+                "Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt",
             ],
         ),
         "Alles, was geht: Hilfe alles",  # no hint: that would go below the notice into the help
@@ -54,18 +55,20 @@ HELP_ALL_TEXT = message(
             [
                 "Vorausdenken: plane Sommerfest am 5. Juli",
                 "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder",
-                "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37, 37 wartet",
-                "Text schreiben: vorbereiten 14: Einladung",
+                "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37",
+                "Ihr wartet auf jemanden, der Schritt ruht so lange: 37 wartet",
+                "Text schreiben, zum Beispiel: vorbereiten 14: Einladung",
             ],
         ),
         Part(
             "Erinnern und merken",
             [
                 "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket",
-                "Danach: erledigt, oder später (nach 30 Minuten noch einmal)",
-                "Merken: Papiermüll jeden Mittwoch. Für immer: Regel: …",
-                "Alles loswerden: Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk",
-                "Nächstes Mal: Beim nächsten Schwimmen: Badekappe einpacken",
+                "Antwort darauf: erledigt, oder später (nach 30 Minuten noch einmal)",
+                "Merken: Papiermüll jeden Mittwoch",
+                "Was bei euch immer gilt, merke ich mir mit: Regel: …",
+                "Alles loswerden, zum Beispiel: Kopf leeren: Turnbeutel, Geschenk",
+                "Nächstes Mal, so: Beim nächsten Schwimmen: Badekappe einpacken",
             ],
         ),
         Part(
@@ -80,16 +83,16 @@ HELP_ALL_TEXT = message(
             [
                 "Voller Tag: Land unter",
                 "Verreist: Ich bin Dienstag bis Donnerstag weg",
-                "Betreuung: Kita zu: 7.5., 2.8. bis 20.8.",
+                "Schließtage, zum Beispiel: Kita zu: 7.5., 2.8. bis 20.8.",
                 "Ruhe: Pause (2 Stunden), Weiter beendet sie",
             ],
         ),
         Part(
             "Wenn etwas nicht passt",
             [
-                "Einstellen: Einspielen",
+                "Wie ich euch verstanden habe, auch zum Ändern: Einspielen",
                 "Missverstanden: Protokoll an",
-                "Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt",
+                "Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt",
             ],
         ),
     ],

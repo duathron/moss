@@ -944,6 +944,9 @@ def is_done(chat: Chat, *numbers: int) -> list[bool]:
         ("• Ort buchen, Fest, bis Fr 15.01. ({0})", True),
         ("• 09:30 „Zahnarzt ({0})“", False),  # what somebody else has written is no number of moss
         ("Fr 15.01.: 09:{0:02} „Zahnarzt“", False),  # and the minutes are none
+        ("• 09:30 „Zahnarzt ({0})", False),  # nor if the quote ends inside the title
+        ("Eure Woche\n\n• Ort buchen, Fest, bis Fr 15.01. ({0})\n\nHeute", False),  # the rest may be cut away
+        ("Das ist jetzt dran\n• Ort buchen, Fest ({0})\n• Kuchen ba…", False),
     ],
 )
 def test_a_reply_to_one_line_settles_its_step_in_the_old_form_and_in_the_new(
@@ -954,7 +957,47 @@ def test_a_reply_to_one_line_settles_its_step_in_the_old_form_and_in_the_new(
     assert is_done(chat, now, later) == [counts, False]
 
 
-def test_a_reply_to_the_whole_morning_settles_the_step_of_moss_and_no_number_of_a_title(chat: Chat) -> None:
+@pytest.mark.parametrize("word", ["ok", "👍"])
+def test_an_ok_to_a_quote_settles_only_what_moss_has_spoken_of(chat: Chat, word: str) -> None:
+    now, later = two_steps(chat)
+    chat.go("01-15 18:00")
+    [evening] = [said for said in chat.to(MIKA) if "Heute noch offen" in said]
+    for quote in (evening, f"• Ort buchen, Fest, bis Fr 15.01. ({now})"):  # both only say that it is open
+        chat.get("01-15 18:05", reply(word, quote))
+        assert is_done(chat, now, later) == [False, False], quote
+    chat.get("01-15 18:06", reply(word, f"Ist „Ort buchen“ ({now}) erledigt?"))
+    assert is_done(chat, now, later) == [True, False]
+
+
+def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
+    """Only after that very question: quoted, or the last message of moss."""
+    now, later = two_steps(chat)
+    third, _ = two_steps(chat)
+
+    def owners() -> list[str]:
+        return [memory.find_step(chat.conn, M, n)[-1].owner for n in (now, later, third)]  # type: ignore[index]
+
+    chat.get("01-15 06:30", text("ich"))
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    assert f"• Wer übernimmt {now} und {third}? Zum Beispiel: ich {now} oder der andere {third}" in morning
+    [asked] = chat.get("01-15 07:00", text("ich"))
+    assert asked.startswith("Da sind noch 2 frei. Welche meinst du: ") and owners() == ["open"] * 3
+    chat.get("01-15 07:01", reply("ich 99", morning))
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:02", reply(f"{now} ich, {third} beide", morning))
+    assert owners() == ["member", "open", "both"]
+    chat.get("01-15 07:03", text("zurück"))
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:04", text("alle ich"))  # null control: `zurück` was answered last
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:05", reply("alle ich", morning))
+    assert owners() == ["member", "open", "member"]
+    [said] = chat.get("01-15 07:06", reply("beide", morning))
+    assert "nichts mehr frei" in said and owners() == ["member", "open", "member"]
+
+
+def test_a_reply_to_the_whole_morning_asks_and_names_no_number_of_a_title(chat: Chat) -> None:
     now, later = two_steps(chat)
     chat.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, ?, NULL, NULL)", (int(chat.clock.timestamp()),))
     titles = (f"Zahnarzt ({later})", f"• Kuchen backen ({later})", f"Zum Beispiel: erledigt {later}", "**Heute dran**")
@@ -963,8 +1006,8 @@ def test_a_reply_to_the_whole_morning_settles_the_step_of_moss_and_no_number_of_
     chat.go("01-15 06:45")
     morning = chat.to(MIKA)[-1]
     assert all(f"• „{title}“" in morning.splitlines() for title in titles)
-    chat.get("01-15 09:00", reply("erledigt", morning))
-    assert is_done(chat, now, later) == [True, False]
+    [asked] = chat.get("01-15 09:00", reply("erledigt", morning))
+    assert asked.startswith(f"Ist „Ort buchen“ ({now}) erledigt?") and is_done(chat, now, later) == [False, False]
 
 
 def test_a_reply_never_settles_a_reminder_its_writer_cannot_have_seen(chat: Chat) -> None:

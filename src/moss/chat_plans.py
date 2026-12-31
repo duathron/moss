@@ -295,12 +295,17 @@ def _around(day: date) -> str:
 _LIKE_MOSS: Final = re.compile(r"\b(?:schreibt?|antworte[nt]?|ja|nein|passt|moss|claude)\b")
 # A number of moss, see `structure.numbered`, a new line of it, or a quotation mark without its other one: whatever
 # stands behind that one would count as quoted.
-_LIKE_A_NUMBER: Final = re.compile(r"\(\s*\d+\s*\)|^\s*[•*-]|„[^“]*\Z|\A[^„]*“")
+_LIKE_A_NUMBER: Final = re.compile(r"[(（]\s*\d+\s*[)）]|^\s*[•*-]|„[^“]*\Z|\A[^„]*“")
 
 
 # The commands that `_NAMES_A_COMMAND` leaves out, and those of one word.
 _ALSO_A_COMMAND: Final = re.compile(
     r"\bvergiss\b|\bnimm \d|\A\W*(?:pause|weiter|zurueck|hilfe|fertig|erledigt|plane das)\W*\Z"
+)
+# The headings of the briefings and of "Land unter", and the question `ASK_WHO_TAKES`.
+_LIKE_A_HEADING: Final = re.compile(
+    r"wer uebernimmt \d|\A\W*(?:(?:heute )?noch offen|ueberfaellig|heute dran|das braucht euch noch|gut zu wissen"
+    r"|laeuft schon|termine|ausserdem|vorrat|das muss bleiben|was diese woche zusammenhaengt)\W*\Z"
 )
 
 
@@ -309,7 +314,7 @@ def sounds_like_moss(text: str) -> bool:
     whole = text.casefold().replace("…", "")  # the end of a cut one is no command
     if _LIKE_A_NUMBER.search(text) is not None or _NAMES_A_COMMAND.search(whole) is not None:
         return True
-    return any(one.search(thinking._fold(text)) is not None for one in (_LIKE_MOSS, _ALSO_A_COMMAND))
+    return any(one.search(thinking._fold(text)) is not None for one in (_LIKE_MOSS, _ALSO_A_COMMAND, _LIKE_A_HEADING))
 
 
 def unmarked(text: str) -> str:
@@ -4441,12 +4446,12 @@ def split_who(
     return tuple(taken), left.strip(" ,.;\n") if taken else text
 
 
-def hand_out(conn: sqlite3.Connection, member_id: int, taken: Iterable[tuple[int, str]], now: int) -> str:
+def hand_out(conn: sqlite3.Connection, member_id: int, taken: Iterable[tuple[tuple[int, ...], str]], now: int) -> str:
     said, parents = [], _parents(conn, member_id)
-    for number, who in taken:
+    for numbers, who in taken:
         try:
             with memory._transaction(conn):
-                said.append(_changed(conn, member_id, Command("wer", (number,), who=who), now, frozenset(), parents))
+                said.append(_changed(conn, member_id, Command("wer", numbers, who=who), now, frozenset(), parents))
         except _No as no:
             said.append(no.reply)
     return "\n".join(said)
@@ -4469,6 +4474,104 @@ def _only_who(conn: sqlite3.Connection, member_id: int, text: str, now: int, par
             return _changed(conn, member_id, got, now, frozenset(), parents)
     except _No as no:
         return no.reply
+
+
+ASK_WHO_TAKES: Final = "Wer übernimmt {numbers}? Zum Beispiel: {ways}"
+WHICH_FREE: Final = "Da sind noch {n} frei. Welche meinst du: {numbers}? Zum Beispiel: {who} {first} oder {who} alle"
+NONE_FREE: Final = "Davon ist nichts mehr frei."
+ASKED_WHO: Final = re.compile(
+    r"^(?:• )?(?:Wer übernimmt|Da sind noch \d+ frei\. Welche meinst du:) (?P<numbers>\d+(?:(?:, | und | oder )\d+)*)\?"
+    r"(?P<how> Zum Beispiel: (?P<who>\D+) \d+ oder (?P=who) alle$)?.*$",
+    re.MULTILINE,
+)
+_ASKS_WHO: Final = re.compile(r"\b[Ww]er\b[^?\n]*\?")
+_COMMAND_WITH_MARK: Final = re.compile(r": Was [^?\n]*\?")  # "Alles Offene zeigt: Was ist offen?" asks nothing
+
+
+def _in_words(numbers: Sequence[int], word: str) -> str:
+    *most, last = map(str, numbers)
+    return f"{', '.join(most)} {word} {last}" if most else last
+
+
+def who_takes(conn: sqlite3.Connection, member_id: int, free: Sequence[int]) -> str:
+    """The one question for steps that nobody does, with answers as this parent can type them."""
+    parents = _parents(conn, member_id)
+    ways = [_cmd("wer", free[0], who="ich")]
+    found = {number: memory.find_step(conn, member_id, number) for number in free}
+    shared = [number for number, at in found.items() if at is not None and not at[0].private]
+    other = next((p for p in parents if p.id != member_id and p.active), None)
+    if other is not None and shared:
+        is_clear = other.name is not None and [p.name for p in parents].count(other.name) == 1
+        who = _typed_name(other, parents, member_id) if is_clear else "der andere"
+        ways.append(_cmd("wer", next((n for n in shared if n != free[0]), shared[0]), who=who))
+    return ASK_WHO_TAKES.format(numbers=_in_words(free, "und"), ways=" oder ".join(ways))
+
+
+@dataclass(frozen=True, repr=False)
+class WhoAnswer:
+    """What an answer to that question means. `takes`: the steps of each person it names. `typed`: the same as commands.
+    `reply`: it is not clear yet, or there is nothing left to take."""
+
+    typed: str = ""
+    takes: tuple[tuple[tuple[int, ...], str], ...] = ()
+    reply: str = ""
+
+
+def who_answer(conn: sqlite3.Connection, member_id: int, text: str, asked_in: str, now: int) -> WhoAnswer | None:
+    """`ich`, `alle Jonas`, `4 ich, 6 Jonas` after "Wer übernimmt 4, 6 und 10?" in `asked_in`, the message of moss that
+    this one answers. Only the steps named there count, and only while nobody does them. A name alone is no answer if
+    something else is asked there too. None: it says something else."""
+    asked = ASKED_WHO.search(asked_in)
+    if asked is None or _is_question(text):
+        return None
+    parents, found = _parents(conn, member_id), dict[int, _Target]()
+    for number in map(int, re.findall(r"\d+", asked["numbers"])):
+        if (at := memory.find_step(conn, member_id, number)) is not None and at[2].owner == "open":
+            found[number] = _Target(*at)
+    free = [number for number, target in found.items() if _why_closed(target, now) is None]
+    names = {tuple(_words(p.name)): _typed_name(p, parents, member_id) for p in parents if p.name is not None}
+    people = {**names, **_WHO, ("wir",): "beide"}
+    words = [w for w in _words(_one_form(text)) if w not in _POLITE | {"das", "und", "u", "ja", "ok"}]
+    if len(words) > 1:
+        words = [w for w in words if w not in _SAY_DO]
+    said, shape = list[str](), ""  # W: a person, N: a number, A: all of them
+    if not words:
+        return None
+    while words:
+        name = next((one for one in sorted(people, key=len, reverse=True) if tuple(words[: len(one)]) == one), ())
+        shape += "W" if name else "N" if words[0].isdecimal() else "A" if words[0] in ("alle", "alles") else "?"
+        said.append(people[name] if name else words[0])
+        del words[: len(name) or 1]
+    if shape in ("A", "N" * len(shape)) and asked["who"]:  # moss has asked only which ones
+        said, shape = [asked["who"], *said], f"W{shape}"
+    if re.fullmatch(r"(?:N+W)+", shape):
+        said, shape = said[::-1], shape[::-1]
+    if "offen" in said or not re.fullmatch(r"W|WA|AW|(?:WN+)+", shape) or (shape, said[-1]) == ("AW", "beide"):
+        return None
+    takes: list[tuple[int, str]] = []
+    if "N" in shape:
+        who = ""
+        for kind, one in zip(shape, said, strict=True):
+            who = one if kind == "W" else who
+            takes += [(int(one), who)] if kind == "N" else []
+        if len({number for number, _ in takes}) < len(takes) or not {number for number, _ in takes} <= {*free}:
+            return None
+    else:
+        before, after = (_COMMAND_WITH_MARK.sub("", one) for one in asked_in.split(asked[0], 1))
+        asks_more = _ASKS_WHO.search(before + after) is not None or "?" in after.partition("\n\n")[2]
+        if shape == "W" and asks_more:
+            return None
+        who = said[shape.index("W")]
+        if not free:
+            return WhoAnswer(reply=NONE_FREE)
+        if shape == "W" and len(free) > 1:
+            numbers = _in_words(free, "oder")
+            return WhoAnswer(reply=WHICH_FREE.format(n=len(free), numbers=numbers, who=who, first=free[0]))
+        takes = [(number, who) for number in free]
+    of = dict(takes)
+    whose = {who: tuple(n for n in free if of.get(n) == who) for who in (of[n] for n in free if n in of)}
+    typed = ", ".join(_cmd("wer", *numbers, who=who) for who, numbers in whose.items())
+    return WhoAnswer(typed, tuple((numbers, " ".join(_words(who))) for who, numbers in whose.items()))
 
 
 # ---- words instead of a number, and questions back ---------------------------------------------------------------

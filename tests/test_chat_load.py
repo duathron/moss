@@ -1,5 +1,6 @@
 """Part W6-2, "Land unter" (plan section 3.2, rows 2-1 to 2-6 and 2-13). NOW is Friday, 15 January 2027, 09:00."""
 
+import re
 from collections.abc import Iterator
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -90,6 +91,13 @@ def test_2_1_deadline_appointment_and_proposal_stand_apart(w: World) -> None:
     )
     assert say(w, "ja") == f"Verschoben: {today}, {tomorrow}. Es bleiben Vorschläge, keine Fristen."
     assert (stored(w, fixed).due_on, stored(w, today).due_on) == (d("01-16"), d("01-22"))
+
+
+def test_a_deadline_that_nobody_has_is_asked_for_there_too(w: World) -> None:
+    one(w, "Anmeldung abgeben", "01-16", due_fixed=True, **MINE)
+    assert "Wer übernimmt" not in say(w, "Land unter")
+    free = one(w, "Antrag", "01-16", due_fixed=True)
+    assert f"({free})\n• Wer übernimmt {free}? Zum Beispiel: ich {free} oder " in say(w, "Land unter")
 
 
 def test_2_1_an_appointment_of_several_days(w: World) -> None:
@@ -241,5 +249,5 @@ def test_an_unread_calendar_is_told(w: World) -> None:
 def test_an_open_question_about_the_family_does_not_take_it(w: World, text: str) -> None:
     say(w, "Fragen")
     number = one(w, "Kuchenform suchen", "01-16", **MINE)
-    assert f"({number})" in say(w, text)
+    assert re.search(rf"Kuchenform suchen, .*\({number}\)\n", say(w, text))
     assert say(w, "ja").startswith(("Verschoben: ", "Notiert."))

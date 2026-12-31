@@ -484,7 +484,7 @@ class Round:
                 memory.set_marker(self._conn, "sending", _NOTHING)
                 return
             thing = number if kind in ("followup", "rhythm") else None
-            receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing))
+            receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing, text=text))
             settling.passed(self._conn, member, now)  # a question in this very message is noted by `done`
             self._not_noted[message] = tried + 1
             self._note(message, done, sent=True)

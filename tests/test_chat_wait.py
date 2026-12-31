@@ -81,7 +81,7 @@ def test_it_rests_until_its_day_then_one_question_and_then_it_is_open(live: Live
     assert "Fliesen" not in told(live, "01-22 18:00")
     for when in ("01-23 06:45", "01-24 06:45"):
         assert f"Fliesen, Fest, seit Mi 20.01., du ({tiles})" in under(told(live, when), "Noch offen")
-    assert lines(told(live, "01-24 18:00"), tiles) != []
+    assert under(told(live, "01-24 18:00"), "Noch offen")[0].startswith("Fliesen, Fest, ")
 
 
 def test_the_question_alone_is_worth_a_briefing(live: Live) -> None:
@@ -138,7 +138,7 @@ def test_on_the_day_it_is_due_the_question_stands_for_the_one_at_six(live: Live)
     say(live.w, f"{tiles} {CRAFT} 22.1.")
     assert question(tiles, "Fliesen", "Fr 22.01.") in told(live, "01-22 06:45")
     said = told(live, "01-22 18:00")
-    assert f"({beside})" in said and "Fliesen" not in said
+    assert lines(said, beside)[0].startswith("Heute noch offen: Farbe, ") and "Fliesen" not in said
 
 
 def test_a_question_that_comes_a_week_late_counts_from_its_morning(live: Live) -> None:
@@ -163,8 +163,9 @@ def test_nobody_is_asked_to_take_a_step_that_rests(live: Live) -> None:
     fixed = one(live.w, "Antrag", "01-26", due_fixed=True)
     say(live.w, f"{fixed} wartet bis 22.1.")
     week = told(live, "01-17 18:00")
-    ends = f"Wer macht das? Antrag, Fest, bis Di 26.01., wartet bis Fr 22.01. ({fixed})"
-    assert under(week, "Das braucht euch noch") == [f"Wer macht das? Farbe, Fest, bis Di 26.01. ({free})", ends]
+    ends = f"Antrag, Fest, bis Di 26.01., wartet bis Fr 22.01. ({fixed})"
+    asks = f"Wer übernimmt {free} und {fixed}? Zum Beispiel: ich {free} oder Jonas {fixed}"
+    assert under(week, "Das braucht euch noch") == [f"Farbe, Fest, bis Di 26.01. ({free})", ends, asks]
     assert "Fliesen" not in week
 
 
@@ -532,7 +533,8 @@ def test_an_order_for_monday_and_a_step_that_nobody_has(live: Live) -> None:
     mine, free = one(live.w, "Turnbeutel", "01-25", **MINE), one(live.w, "Brotdose", "01-25")
     said = told(live, "01-17 18:00")
     assert under(said, "Schon für Montag, 25.01.") == [f"Turnbeutel, Fest, du ({mine})", "Katzenfutter bestellen"]
-    assert under(said, "Das braucht euch noch") == [f"Wer macht das? Brotdose, Fest, bis Mo 25.01. ({free})"]
+    asks = f"Wer übernimmt {free}? Zum Beispiel: ich {free} oder Jonas {free}"
+    assert under(said, "Das braucht euch noch") == [f"Brotdose, Fest, bis Mo 25.01. ({free})", asks]
     assert said.count("Brotdose") == 1
 
 

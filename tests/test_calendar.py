@@ -522,7 +522,7 @@ def test_24_the_sentence_of_the_question_leads_to_a_plan(
     assert kept.health and kept.private is private
     assert len(memory.entries(family.conn, M2, "plan", "active")) == (0 if private else 1)
     assert fake.sent == []  # Claude was there, and nobody asked it
-    assert "Folgetermin Kinderarzt Mika" in family.briefing("2027-03-12 06:45")[M1]
+    assert "• Folgetermin Kinderarzt Mika (2)\n" in family.briefing("2027-03-12 06:45")[M1]
 
 
 def test_24_a_briefing_that_did_not_get_out_asks_the_next_morning(
@@ -568,7 +568,7 @@ def test_24_a_week_of_the_family_over_the_real_start(tmp_path: Path) -> None:
     offered = says("2027-02-28 12:00", "plane Folgetermin am 12.3.\n")
     assert "Vorschlag für euch beide: „Folgetermin“, Fr 12.03. (1)" in offered
     assert "ist eingeplant" in says("2027-02-28 12:01", "ja 1\n")
-    assert "Folgetermin" in says("2027-03-12 06:45")
+    assert "• Folgetermin (2)\n" in says("2027-03-12 06:45")
 
 
 # ---- what is not stored, and what goes again ---------------------------------------------------------------------

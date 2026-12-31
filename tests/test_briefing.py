@@ -212,13 +212,14 @@ def test_the_week_with_every_block(world: World) -> None:
         "Gesundheit, daran denkt bitte selbst\n• Do 04.03. Zahnarzt Lena\n\n"
         "Kommt bald, nichts vorbereitet\n• Mo 01.03. Straßenfest\n\n"
         "Das braucht euch noch\n"
-        f"• Wer macht das? Termin für die U9 machen, Lena, bis Fr 05.03. ({termin})\n"
+        f"• Termin für die U9 machen, Lena, bis Fr 05.03. ({termin})\n"
+        f"• Wer übernimmt {termin}? Zum Beispiel: ich {termin} oder der andere {termin}\n"
         f"• Vorschlag: U7, Lena, 15.11.2026 bis spätestens 14.06.2027 ({new})\n"
         f"• Vorschlag: Zoo, etwa Sa 03.04. ({zoo})\n"
         f"• Vorschlag: Sommerschuhe, So 28.03., ich frage zum letzten Mal ({asked})\n\n"
         "Ich konnte diese Woche nicht alles durchdenken. Schaut für die nächsten Wochen bitte selbst in den "
         "Kalender.\n\n"
-        f"Zum Beispiel: erledigt {old}, ich {termin} oder zeig {new}"
+        f"Zum Beispiel: erledigt {old} oder zeig {new}. Einplanen: ja {new}"
     )
 
 
@@ -393,6 +394,23 @@ def test_the_week_names_a_plan_once(world: World) -> None:
     assert weekly(world, M1, "02-21").count("Fest") == 1  # there is no room for it
 
 
+def test_the_title_stands_behind_the_first_step_that_is_left(world: World) -> None:
+    first, second = step("Karten", due_on=d("02-23")), step("Saal", due_on=d("02-25"), due_fixed=True)
+    add(world, plan("Fest", steps=(first, second)))
+    for n in range(70):
+        fest(world, f"Mehr {n}", f"Nummer {n}", "02-22" if n < 5 else "02-26", due_fixed=n >= 5)
+    text = weekly(world, M1, "02-21")
+    assert "Karten" not in text and "\n• Saal, Fest (" in text
+
+
+def test_of_many_free_steps_the_deadlines_are_asked_for_first(world: World) -> None:
+    free = [todo(world, f"Ding {n}", "02-02", due_fixed=n > 6) for n in range(10)]
+    text = daily(world, M1, "02-02")
+    [asked] = re.findall(r"• Wer übernimmt (.*)\? Zum", text)
+    named = [int(n) for n in re.findall(r"\d+", asked)]
+    assert named == [*free[:3], *free[7:]] and "\n• Auch frei: 4 weitere, alle zeigt: Was ist offen?" in text
+
+
 def test_the_morning_names_a_plan_once(world: World) -> None:
     steps = tuple(step(f"Schritt {n}", due_on=d("02-01"), owner="both") for n in range(3))
     add(world, plan("Fest", steps=steps))
@@ -401,10 +419,10 @@ def test_the_morning_names_a_plan_once(world: World) -> None:
     assert len(re.findall(r"^• Schritt \d, seit Mo 01\.02\., ihr beide \(\d+\)$", text, re.M)) == 3
 
 
-def test_w3_a_title_alone_offers_no_yes(world: World) -> None:
+def test_w3_below_a_title_alone_the_look_at_it_stands_before_the_yes(world: World) -> None:
     n = propose(world, idea("Idee"), by=None)
     text = weekly(world, M1, "02-21")
-    assert f"ja {n}" not in text and f"nein {n}" not in text and f"zeig {n}" in text
+    assert text.endswith(f"({n})\n\nZum Beispiel: zeig {n}. Einplanen: ja {n}") and f"nein {n}" not in text
 
 
 # ---- rows P: nothing private -------------------------------------------------------------------------------------
@@ -526,9 +544,9 @@ def test_x4_who_does_it(world: World) -> None:
     assert "Plan Kerzen, du (" in daily(world, M2, "02-02")
     world.conn.execute("UPDATE member SET active = 0 WHERE id = ?", (M2,))
     text = daily(world, M1, "02-02")  # nobody does it: the line names nobody, and the question stands once for all
-    assert "• Kerzen, Plan Kerzen (2)\n" in text and "• Wer übernimmt 2?\n" in text
+    assert "• Kerzen, Plan Kerzen (2)\n" in text and "• Wer übernimmt 2? Zum Beispiel: ich 2" in text
     todo(world, "Lampions", "02-02")
-    assert "• Wer übernimmt 2 und 5?\n" in daily(world, M1, "02-02")
+    assert "• Wer übernimmt 2 und 5? Zum Beispiel: ich 2" in daily(world, M1, "02-02")
 
 
 def test_x5_the_longest_proposal_is_whole(world: World) -> None:

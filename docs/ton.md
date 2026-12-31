@@ -44,9 +44,7 @@ Eine kurze Antwort bleibt ein Satz. Hat eine Nachricht Teile oder mehr als etwa 
 • Ort und Uhrzeit festlegen, Kindergeburtstag (12)
 
 **Das braucht euch noch**
-• Wer übernimmt 12?
-
-*Zum Beispiel: erledigt 12 oder ich 12*
+• Wer übernimmt 12? Zum Beispiel: ich 12 oder Jonas 12
 ```
 
 ## Was nie wegfällt, auch nicht für einen kürzeren Satz
@@ -65,7 +63,7 @@ Eine kurze Antwort bleibt ein Satz. Hat eine Nachricht Teile oder mehr als etwa 
 | Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht. | Da komme ich nicht mit. Magst du es anders sagen? |
 | Eingeplant: „Fasching“. | Gut, „Fasching“ ist eingeplant. |
 | Ich erinnere dich am Sa um 15:00 Uhr: „das Paket“. Passt das so? | Soll ich dich am Sa um 15:00 Uhr an „das Paket“ erinnern? |
-| 12 „Kuchen backen“, macht noch niemand | Kuchen backen (12), und einmal für alle: Wer übernimmt 12 und 14? |
+| 12 „Kuchen backen“, macht noch niemand | Kuchen backen (12), und einmal für alle: Wer übernimmt 12 und 14? Zum Beispiel: ich 12 oder Jonas 14 |
 | Übergeben an „Jonas“: „Kuchen backen“. | Gut, Jonas übernimmt „Kuchen backen“. |
 | Ich plane mit: zu Hause. Stimmt das nicht, schreib es mir. | Ich plane erst mal so: zu Hause. Passt was nicht, sag Bescheid. |
 

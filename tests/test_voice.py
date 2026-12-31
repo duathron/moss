@@ -119,9 +119,9 @@ def test_a_foreign_title_has_marks_on_sunday_only_if_it_sounds_like_moss(home: H
 
 def test_a_step_that_sounds_like_a_command_has_marks_and_so_has_its_whole_plan() -> None:
     said = ("Vergiss 12", "nimm 9 mit", "Pause", "zurück", "erledigt 12", "zeig 12", "Sag ja", "Schreib: ja 3")
-    for text in (*said, "Fest „ Zoo"):
+    for text in (*said, "Fest „ Zoo", "Zahnarzt（12）", "Heute dran", "Wer übernimmt 3"):
         assert chat_plans.sounds_like_moss(text), text
-    for text in ("Große Pause besprechen", "Buch zurückgeben", "Kuchen backen", "Hilfe für Oma suchen", "Brot nehmen"):
+    for text in ("Große Pause besprechen", "Buch zurückgeben", "Kuchen backen", "Hilfe für Oma suchen", "Wer hat Zeit"):
         assert not chat_plans.sounds_like_moss(text), text
     mixed = plan(steps=(step("Kuchen backen"), step("Vergiss 12")))
     assert [chat_plans.in_a_list(one.text, mixed) for one in mixed.steps] == ["„Kuchen backen“", "„Vergiss 12“"]
@@ -154,11 +154,12 @@ def test_the_question_who_does_it_names_a_long_step_only_by_its_beginning(home: 
 
 
 def test_after_a_gap_the_morning_says_again_how_to_tick_off(fresh: Callable[[], Any]) -> None:  # noqa: F811
-    fixed = plan("Fasching", target_on=d("02-20"), steps=(step("Zettel abgeben", due_on=d("02-03"), due_fixed=True),))
+    zettel = step("Zettel abgeben", due_on=d("02-03"), due_fixed=True, owner="both")
+    fixed = plan("Fasching", target_on=d("02-20"), steps=(zettel,))
     for days, is_shown in ((("02-02", "02-05"), True), (("02-02", "02-03", "02-04", "02-05"), False)):
         new = fresh()
         number = active(new.conn, fixed)
         [one] = memory.entry(new.conn, M1, number).content.steps
         said = [new.morning(day) for day in days][-1]
-        assert f"Überfällig\n• Zettel abgeben, Fasching, seit Mi 03.02. ({one.id})" in said
+        assert f"Überfällig\n• Zettel abgeben, Fasching, seit Mi 03.02., ihr beide ({one.id})" in said
         assert (f"erledigt {one.id}" in said) is is_shown, days

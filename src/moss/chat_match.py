@@ -2083,16 +2083,23 @@ def _note_again(desk: _Desk, knew: Knew) -> None:
 
 _BEFORE_IT: Final = re.compile(r"(?<![\d.:])(\d{1,9}) „")  # as moss wrote until W12: such a message can still be quoted
 _BEHIND_IT: Final = re.compile(r"\((\d{1,9})\)")
+_QUOTED_THERE: Final = re.compile("„[^“]*(?:“|$)")  # also a title in which a cut quote ends
+_IN_A_SENTENCE: Final = re.compile(r"“ \((\d{1,9})\)")
 
 
 def _numbers_in(quote_of: str, kind: Bare) -> set[int]:
     """The numbers of moss in a text of its own that a parent has quoted. Whatever stands in quotation marks there is of
     somebody else, and it has them as soon as it has such a number itself (`chat_plans.sounds_like_moss`). An "ok" below
-    a longer message says that it was read, and not that all in it is done."""
+    a list, also one with a single line, says that it was read: it counts only for a thing moss has spoken of."""
     before = {int(n) for n in _BEFORE_IT.findall(quote_of)}
-    if kind == "ok" and "\n\n" in quote_of:
-        return before
-    return before | {int(n) for n in _BEHIND_IT.findall(chat_plans._IN_QUOTES.sub("", quote_of))}
+    if kind == "ok":
+        return before | {int(n) for n in _IN_A_SENTENCE.findall("" if "\n\n" in quote_of else quote_of)}
+    return before | {int(n) for n in _BEHIND_IT.findall(_QUOTED_THERE.sub("", quote_of))}
+
+
+# One line of moss, alone or with the two commands of `briefing.followup_text` below it. Of anything longer Signal may
+# have kept only the first part, and then there was more than the one step that can still be read.
+_WHOLE: Final = re.compile(r"[^\n]*[^\n…](?:\nSchreib: erledigt \d+\. Oder: verschiebe \d+ auf [A-Z][a-z]+)?")
 
 
 def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None:
@@ -2113,7 +2120,9 @@ def _quoted(desk: _Desk, short: _Short, quote_of: str, knew: Knew) -> str | None
             found = [one for one in desk.open_things if one.kind == "rhythm" and quote(one.text) in quote_of]
     if not found:
         return None
-    return _settled(desk, piece, found[0]) if len(found) == 1 else _say(desk, desk._several(piece, found))
+    if len(found) > 1 or (found[0].kind == "step" and not _WHOLE.fullmatch(quote_of.strip())):
+        return _say(desk, _of(desk, piece, found))
+    return _settled(desk, piece, found[0])
 
 
 # After "Ist … erledigt?", besides the plain yes and no and `_BARE_DONE`.

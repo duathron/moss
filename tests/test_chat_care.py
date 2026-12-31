@@ -74,8 +74,8 @@ def calendars(w: World, *rows: tuple[int | None, str, str | None, str]) -> None:
 def test_1_the_example_of_the_plan(w: World) -> None:
     calendars(w, (None, "2027-05-07", "19:00", "Elternabend"))
     assert say(w, KITA) == (
-        "Kita zu, 16 Tage: Fr 07.05., Mo 02.08. bis Fr 20.08.\n"
-        "Da ist: Mo 02.08. bis Fr 06.08. „Opa“\n\n"
+        "Kita zu, 16 Tage\n"
+        "• Fr 07.05.: offen\n• Mo 02.08. bis Fr 06.08.: „Opa“\n• Mo 09.08. bis Fr 20.08.: offen\n\n"
         "Geklärt sind 5, offen 11.\n"
         "Der erste offene Tag ist Fr 07.05.\n"
         "Die längste Lücke: Mo 09.08. bis Fr 20.08., 10 Tage.\n\n"
@@ -285,7 +285,8 @@ def test_2_a_weekend_counts_nothing_and_parts_no_gap(w: World) -> None:
 def test_3_a_day_counts_once_for_each_institution(w: World) -> None:
     kept(w, "Kita zu: 2.8. bis 6.8. (Oma)", "Kita zu: 5.8. bis 10.8.")
     assert say(w, "Betreuung").startswith(
-        "Kita zu, 7 Tage: Mo 02.08. bis Di 10.08.\nDa ist: Mo 02.08. bis Fr 06.08. „Oma“\n\nGeklärt sind 5, offen 2.\n"
+        "Kita zu, 7 Tage\n• Mo 02.08. bis Fr 06.08.: „Oma“\n• Mo 09.08. bis Di 10.08.: offen\n\n"
+        "Geklärt sind 5, offen 2.\n"
     )
     kept(w, "Schule zu: 5.8. bis 6.8.")  # nobody is there for the school child
     assert say(w, "Lückenkarte").startswith(
@@ -302,14 +303,14 @@ def test_3_a_day_counts_once_for_each_institution(w: World) -> None:
 
 def test_3_what_is_stored_already_is_named_and_nobody_is_lost(w: World) -> None:
     kept(w, "Kita zu: 1.3. bis 5.3. (Oma), 7.5. (Opa), 7.5.")  # today is open or not like any other day
-    assert "Kita zu, 6 Tage: Mo 01.03. bis Fr 05.03., Fr 07.05.\n" in say(w, "Betreuung")
+    assert "Kita zu, 6 Tage\n• Mo 01.03. bis Fr 05.03.: „Oma“\n• Fr 07.05.: „Opa“\n" in say(w, "Betreuung")
     reply = say(w, "Kita zu: 1.3., 2.3. (offen), 3.3. (Opa)")
-    assert "\nDa ist: Mo 01.03. „Oma“, Mi 03.03. „Opa“\n\nGeklärt sind 2, offen 1.\n" in reply
+    assert "\n• Mo 01.03.: „Oma“\n• Di 02.03.: offen\n• Mi 03.03.: „Opa“\n\nGeklärt sind 2, offen 1.\n" in reply
     assert "\nBisher steht da: Di 02.03. bis Mi 03.03. „Oma“\n" in reply
     assert "\nSteht schon bei mir: Mo 01.03. bis Fr 05.03. (löschen: Vergiss 1)\n" in reply
     say(w, "ja")
     reply = say(w, "Betreuung")
-    assert "Da ist: Mo 01.03. „Oma“, Mi 03.03. „Opa“, Do 04.03. bis Fr 05.03. „Oma“, Fr 07.05. „Opa“" in reply
+    assert "• Mi 03.03.: „Opa“\n• Do 04.03. bis Fr 05.03.: „Oma“\n• Fr 07.05.: „Opa“\n" in reply
     assert "Der erste offene Tag ist Di 02.03." in reply
     kept(w, "Kita zu: 4.3. (Oma)")  # the same once more: nothing has changed meanwhile
     assert "zweimal etwas anderes" in say(w, "Kita zu: 8.3. (Oma), 8.3. (offen)")
@@ -455,12 +456,12 @@ def test_8b_what_the_other_has_entered_before_the_yes_stays(w: World) -> None:
     assert "steht jemand da" in say(w, "Kita zu: 7.5. (Babysitter), 10.5. (Oma)")
     kept(w, "Betreuung 7.5.: offen", "Betreuung 10.5.: Opa", member=M2)
     assert "inzwischen geändert, ich lasse es so: Fr 07.05., Mo 10.05." in say(w, "ja")
-    assert "Da ist: Mo 10.05. „Opa“\n\nGeklärt ist 1, offen 1." in say(w, "Betreuung")
+    assert "• Mo 10.05.: „Opa“\n\nGeklärt ist 1, offen 1." in say(w, "Betreuung")
     # and if the other one has entered a closure that was not there before
     say(w, "Kita zu: 13.5. (Oma), 14.5. (Oma)")
     kept(w, "Kita zu: 13.5. (Opa)", member=M2)
     assert "inzwischen geändert, ich lasse es so: Do 13.05." in say(w, "ja")
-    assert "Do 13.05. „Opa“, Fr 14.05. „Oma“\n" in say(w, "Betreuung")
+    assert "• Do 13.05.: „Opa“\n• Fr 14.05.: „Oma“\n" in say(w, "Betreuung")
 
 
 def test_8b_the_institution_is_named_if_the_question_had_several(w: World) -> None:
@@ -488,8 +489,8 @@ def test_8b_in_all_closures_of_the_institution(w: World, talk: str, there: str |
     replies = [say(w, line[2:], member=M1 if line[0] == "A" else M2) for line in talk.split("|")]
     assert "Das hat sich inzwischen geändert, ich lasse es so: Fr 07.05." in replies[-1]
     assert not any("Das hat sich inzwischen geändert" in reply for reply in replies[:-1])
-    shown = "Da ist noch niemand eingetragen." if there is None else f"Da ist: Fr 07.05. „{there}“"
-    assert say(w, "Betreuung").split("\n")[1] == shown
+    shown = "\nDa ist noch niemand eingetragen.\n" if there is None else f"\n• Fr 07.05.: „{there}“\n"
+    assert shown in say(w, "Betreuung")
 
 
 # ---- 5-9: forgetting ---------------------------------------------------------------------------------------------

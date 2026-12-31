@@ -221,6 +221,7 @@ class _Turn:
     is_only_a_wish: bool = False  # "das ist privat" and nothing else: no list may go to Claude with it
     is_entering: bool = False  # it is about an appointment for the calendar: no word of it is in the protocol
     has_lost_entry: bool = False  # moss has asked for its day or time, and this message is about something else
+    takes: tuple[tuple[tuple[int, ...], str], ...] = ()  # of more than one person, see `chat_plans.who_answer`
 
 
 def when_text(at: datetime) -> str:
@@ -860,6 +861,8 @@ def _new_text(
     """The reply to a message that answered nothing, one addition at most, and whether a `claim` took it."""
     now_ts = int(now.timestamp())
     text = one_form(typed)
+    if turn.takes:
+        return chat_plans.hand_out(conn, member_id, turn.takes, now_ts), None, True
     if answered.outcome == "none":
         if receipt.has_asked_about_private(member_id):
             last = receipt.last_text(conn, member_id, now_ts, turn.knew)
@@ -1117,6 +1120,7 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
     """Notes what this reply was, for `receipt.last_text`. The question in it counts first. The reply stands already, so
     an error here must not hide it."""
     kind: receipt.Reply = "info"
+    text = turn.reply or ""
     if turn.is_protocol and turn.said is not None:
         receipt.note_text(member_id, turn.said)
         return
@@ -1126,10 +1130,10 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
         elif confirm.asked_at(conn, member_id, now):
             # `about`: the question is only the offer to keep what nobody has understood, or what moss does not have
             is_offer = turn.is_unread or bool(confirm.thoughts_asked_about(conn, member_id, for_both=True))
-            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else ""))
+            receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else "", text=text))
             return
         elif turn.said is not None:
-            receipt.note_text(member_id, replace(turn.said, is_kept=turn.is_kept and turn.asks))
+            receipt.note_text(member_id, replace(turn.said, is_kept=turn.is_kept and turn.asks, text=text))
             return
         elif keep.changed_at(conn, member_id, now) == now:
             kind = "changed"
@@ -1139,7 +1143,7 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
             kind = "facts"
     except Exception as exc:
         log.warning("kind of a reply not known: %s", type(exc).__name__)
-    receipt.note_text(member_id, receipt.LastText(kind, now, is_kept=turn.is_kept and turn.asks))
+    receipt.note_text(member_id, receipt.LastText(kind, now, is_kept=turn.is_kept and turn.asks, text=text))
 
 
 def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> bool:
@@ -1286,6 +1290,17 @@ def _one_message(conn: sqlite3.Connection, member_id: int, text: str, now: int, 
     _safely(conn, member_id, partial(_write_down, conn, member_id, text, now, turn, was, before), None)
 
 
+def _who_answer(
+    conn: sqlite3.Connection, member_id: int, msg: Inbound, now: int, knew: Knew | None
+) -> chat_plans.WhoAnswer | None:
+    """An answer to "Wer übernimmt …?": in the message that was quoted, or in the last one that its writer has read."""
+    asked_in = msg.quoted
+    if asked_in is None and receipt.has_written_like(member_id, chat_plans.ASKED_WHO):
+        last = receipt.last_text(conn, member_id, now, knew)
+        asked_in = None if last is None else last.text
+    return None if asked_in is None else chat_plans.who_answer(conn, member_id, msg.text, asked_in, now)
+
+
 def respond(
     conn: sqlite3.Connection,
     member_id: int,
@@ -1310,6 +1325,13 @@ def respond(
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
         if (which := _asks_for_help(msg.text)) is not None:
             msg, turn.help = replace(msg, text="Hilfe"), which
+        whose = _safely(conn, member_id, partial(_who_answer, conn, member_id, msg, now_ts, knew), None)
+        if whose is not None:
+            if whose.reply:
+                turn.reply = below(left, whose.reply)
+                return [Outbound(msg.sender, turn.reply)]
+            msg = replace(msg, text=whose.typed)
+            turn.takes = whose.takes if len(whose.takes) > 1 else ()
         has_asked = protocol.has_asked(conn, member_id, now_ts, knew)
         said = confirm.read_answer(msg.text)
         # "passt" can be the answer to a question of the first weeks that is still open: then only a "ja" reports
@@ -1381,7 +1403,8 @@ def respond(
             if whole is not None and whole.is_short and answered.outcome == "activated":
                 core = PLANNED_TEXT
             if whole is not None and whole.takes and answered.outcome == "activated":
-                hand_out = partial(chat_plans.hand_out, conn, member_id, whole.takes, now_ts)
+                takes = [((number,), who) for number, who in whole.takes]
+                hand_out = partial(chat_plans.hand_out, conn, member_id, takes, now_ts)
                 more = _safely(conn, member_id, hand_out, more)  # so moss need not ask who does it
             core = below(beside, core)
             think_on = partial(chat_talk.think_on, conn, member_id, answered, now_ts, engine, send_now)

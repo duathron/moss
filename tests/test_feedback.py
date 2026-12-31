@@ -530,7 +530,7 @@ def test_one_of_yesterday_is_taken_over_signal(chat: Chat) -> None:  # noqa: F81
 
 
 def test_parents_learn_of_it_where_they_look(room: Room) -> None:
-    assert f"Klappt etwas nicht: {feedback.EXAMPLE}\n" in room.say("Hilfe")
+    assert "Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt\n" in room.say("Hilfe")
     assert "Feedback: …" in cli_text.WELCOME_TEXT
     room.later(ODD)
     assert "Feedback: …" in room.later(ODD)

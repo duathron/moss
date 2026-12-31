@@ -401,7 +401,7 @@ def test_f30_without_a_briefing_nothing_is_stored(t: Talk, text: str) -> None:
 
 def test_f32_the_help_fits_on_one_screen() -> None:
     lines, everything = (list(filter(None, text.split("\n"))) for text in (cli_text.HELP_TEXT, cli_text.HELP_ALL_TEXT))
-    assert len(lines) <= 16 and max(map(len, lines + everything)) <= 72
+    assert len(lines) <= 17 and max(map(len, lines + everything)) <= 72
     for word in ("Eintrag", "aktiv", "Filter", "API", "Vorschlag", "Modell"):
         assert word not in cli_text.HELP_TEXT + cli_text.HELP_ALL_TEXT
 
@@ -421,7 +421,7 @@ COMMANDS = {
     "später": cli_text.NOTHING_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
     "Regel: …": "Wie heißt eure Regel?",
-    "Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk": "Das ist alles neu für mich:",
+    "Kopf leeren: Turnbeutel, Geschenk": "Das ist alles neu für mich:",
     "Beim nächsten Schwimmen: Badekappe einpacken": "Notiert, nur für dich: ",
     "Was ist am Samstag?": "Am Sa 16.01. steht bei mir nichts.",
     "Wie lange reicht das Futter?": "Zu „Futter“ steht bei mir nichts.",
@@ -430,12 +430,12 @@ COMMANDS = {
     "Fragen": Q["self"],
     "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
-    "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage:",
+    "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage\n",
     "Pause": "Gut, bis 11:00 Uhr ist Ruhe",
     "Weiter": "Da bin ich wieder.",
     "Einspielen": "So habe ich euch verstanden\n\n",
     "Protokoll an": "Dein Protokoll ist an\n\n",
-    "Feedback: Termin wird nicht richtig erkannt": "Danke, dein Feedback ist notiert.",
+    "Feedback: Termin wird nicht erkannt": "Danke, dein Feedback ist notiert.",
 }
 
 
@@ -453,7 +453,7 @@ def test_f32_every_command_of_the_help_does_something(t: Talk) -> None:
 
 def test_the_short_help_has_commands_of_the_long_one_and_the_way_to_it(t: Talk) -> None:
     lines = [line.partition(": ")[2] for line in cli_text.HELP_TEXT.split("\n") if line.startswith("• ")]
-    assert len(lines) == 9 and {*lines} - {*COMMANDS} == {"zeig", "Kopf leeren: Turnbeutel, Geschenk"}
+    assert len(lines) == 10 and {*lines} - {*COMMANDS} == {"zeig", "erledigt oder später"}
     assert cli_text.HELP_TEXT.endswith("\nAlles, was geht: Hilfe alles")
     for typed in ("Hilfe", "?", "Hilfe!", "Was kann ich dir sagen?"):
         assert t.say(typed) == f"{cli_text.HELP_TEXT}\n\n{cli_text.CLAUDE_NOTICE}", typed
@@ -472,26 +472,28 @@ def test_f32_the_help_names_nothing_else() -> None:
         "Planen\n"
         "• Vorausdenken: \n"
         "• Ansehen, antworten: , \n"
-        "• Schritte: , , , \n"
-        "• Text schreiben: \n\n"
+        "• Schritte: , , \n"
+        "• Ihr wartet auf jemanden, der Schritt ruht so lange: \n"
+        "• Text schreiben, zum Beispiel: \n\n"
         "Erinnern und merken\n"
         "• Erinnern: \n"
-        "• Danach: , oder  (nach 30 Minuten noch einmal)\n"
-        "• Merken: . Für immer: \n"
-        "• Alles loswerden: \n"
-        "• Nächstes Mal: \n\n"
+        "• Antwort darauf: , oder  (nach 30 Minuten noch einmal)\n"
+        "• Merken: \n"
+        "• Was bei euch immer gilt, merke ich mir mit: \n"
+        "• Alles loswerden, zum Beispiel: \n"
+        "• Nächstes Mal, so: \n\n"
         "Nachfragen\n"
         "• Frag mich:  \n"
         "• Wissen: , , \n\n"
         "Wenn es eng wird\n"
         "• Voller Tag: \n"
         "• Verreist: \n"
-        "• Betreuung: \n"
+        "• Schließtage, zum Beispiel: \n"
         "• Ruhe:  (2 Stunden),  beendet sie\n\n"
         "Wenn etwas nicht passt\n"
-        "• Einstellen: \n"
+        "• Wie ich euch verstanden habe, auch zum Ändern: \n"
         "• Missverstanden: \n"
-        "• Klappt etwas nicht: "
+        "• Klappt etwas nicht, schreib: "
     )
 
 

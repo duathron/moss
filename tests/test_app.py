@@ -44,14 +44,15 @@ def test_help_text_exact() -> None:
         "• Ansehen: zeig\n\n"
         "Erinnern und merken\n"
         "• Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
-        "• Alles loswerden: Kopf leeren: Turnbeutel, Geschenk\n\n"
+        "• Antwort darauf: erledigt oder später\n"
+        "• Alles loswerden, zum Beispiel: Kopf leeren: Turnbeutel, Geschenk\n\n"
         "Nachfragen\n"
         "• Termine: Was ist am Samstag?\n"
         "• Alles, was ich weiß: Was weißt du?\n\n"
         "Wenn es eng wird oder hakt\n"
         "• Voller Tag: Land unter\n"
         "• Ruhe: Pause\n"
-        "• Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt\n\n"
+        "• Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt\n\n"
         "Alles, was geht: Hilfe alles"
     )
 

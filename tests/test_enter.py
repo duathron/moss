@@ -372,6 +372,7 @@ ORDERS = {
     "Leg bitte einen Termin am 3.2. um 15 Uhr an: Zahnarzt": "Mi, 03.02., 15:00: Zahnarzt.",
     "Trag Zahnarzt am 3.2. um 15 Uhr in Google ein": "Mi, 03.02., 15:00: Zahnarzt.",
     "Trag Turnen am 3.2. um 15 Uhr für 2 Stunden ein": "Mi, 03.02., 15:00 bis 17:00: Turnen.",
+    "Trag İpek am Mİttwoch, den 3. FebruaR um 15 Uhr ein": "Mi, 03.02., 15:00: İpek.",
     "Schreib bitte in den Kalender: Turnen am 3.2. um 15 Uhr": "Mi, 03.02., 15:00: Turnen.",
     "Eintragen bitte: Turnen 3.2. 15 Uhr, dauert 1,5 Stunden": "Mi, 03.02., 15:00 bis 16:30: Turnen.",
     "Trag am 14.2. um 10 Uhr Zahnarzt und am 15.2. um 11 Uhr Friseur ein": chat_enter.ONE_BY_ONE_TEXT,

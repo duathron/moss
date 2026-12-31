@@ -94,6 +94,7 @@ _ORDER: Final = _form(  # to do something, and with it no appointment: "Lösch d
     r"|aender|buch|fahr|geh|bring|hol|ruf|sag|leg|erstell|schau|guck|such|zeig|frag|pass|erinner|merk|kauf|bestell"
     r"|besorg|mach|wart|komm|denk)(?:e|)|vergiss|gib|sieh|sprich|lies)\b"
 )
+_NEXT_TIME: Final = _form(r"beim\s+n(?:ä|ae)chsten\b")  # "Beim nächsten Termin: Versichertenkarte" is of `chat_next`
 _HELLO: Final = _form(r"(?:(?:hallo|hey|hi|moss|ach|oh|so|also|ok|okay)\b[\s,.:!]*)+")
 _THANKS: Final = _form(r"[\s,.!]*(?:\b(?:bitte|danke)\b[\s,.!]*)*\Z")
 _ONLY_FOR_ME: Final = _form(
@@ -144,6 +145,10 @@ _ALONE: Final = _form(rf"\b(?:am|den|zum)\s+\d{{1,2}}\.(?!\s?\d|\s?(?:{chat_plan
 _WITH_DATE: Final = _form(
     rf"\b(?P<d>\d{{1,2}})\.\s?(?:(?P<m>\d{{1,2}})\.?|(?P<name>{chat_plans._MONTH_WORD})\b\.?)\s?(?P<y>\d{{4}})?"
 )
+# `re.IGNORECASE` takes "Aprİl" and "Samſtag" for a month and a weekday, but no table of `parse` has them
+_IN_A_TABLE: Final = (*parse._WEEKDAYS, *chat_plans._SHORT_DAYS, *_HOURS, chat_plans._MONTH_WORD)
+_DAY_WORD: Final = _form(rf"\b(?:{'|'.join(_IN_A_TABLE)})\b")
+_ODD: Final = str.maketrans("İıſ", "Iis")
 _NEXT: Final = _form(rf"\bn(?:ä|ae)chste[nr]\s+(?P<day>{'|'.join(parse._WEEKDAYS)})")
 _GONE_BY: Final = _form(r"\b(?:vor)?gestern\b")
 
@@ -393,6 +398,7 @@ def _cut_long(text: str) -> tuple[str, int | None]:
 
 def _read(text: str, now: int) -> tuple[Wanted, str]:
     """All that this text says of an appointment, and the words of its title as they were typed."""
+    text = _DAY_WORD.sub(lambda word: word[0].translate(_ODD), text)
     is_whole = _WHOLE_DAY.search(text) is not None
     rest, long = _cut_long(_WHOLE_DAY.sub(" ", text))
     rest, at, minutes, is_unclear = _cut_time(rest)
@@ -430,7 +436,7 @@ def _ordered(text: str, now: int) -> Wanted | None:
     if len(text) > MOST_CHARS:
         return None
     bare = _bare(_after_hello(text))
-    if chat_plans._REGULAR.search(bare) is not None or "dass" in chat_plans._words(bare):
+    if _NEXT_TIME.match(bare) or chat_plans._REGULAR.search(bare) is not None or "dass" in chat_plans._words(bare):
         return None
     found, rest = _read(re.sub(r"\s*:(?!\d)\s*", " : ", bare), now)  # else the colon behind a day goes with it
     if (order := _thing(rest)) is None:

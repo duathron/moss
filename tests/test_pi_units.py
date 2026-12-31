@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pi_world import BREW_PYTHON, PI
 
-from moss import google
+from moss import chat_enter, google
 
 UNITS = PI / "units"
 WALL = UNITS / "moss-.service.d/wall.conf"
@@ -204,6 +204,7 @@ def test_the_target_starts_all_and_never_by_itself():
         "moss-bridge.service",
         "moss-chat.service",
         "moss-model.service",
+        "moss-calendar.path",
         *(path.name for path in UNITS.glob("*.timer")),
     }
     assert target["AssertPathIsMountPoint"] == [DATA]
@@ -226,8 +227,19 @@ def test_a_timer_is_what_the_table_says_and_stops_with_the_target(name, more):
     assert unit == {"PartOf": ["moss.target"], **more}
 
 
+def test_the_chat_wakes_the_calendar_by_a_file_it_may_write():
+    unit = read(UNITS / "moss-calendar.path")
+    assert unit.pop("Description")
+    assert unit == {"PartOf": ["moss.target"], "PathChanged": [f"{DATA}/daten/{chat_enter.FLAG}"]}
+    assert f"{DATA}/daten" in read(UNITS / "moss-chat.service")["BindPaths"]
+
+
 def test_the_check_looks_at_every_file_of_google():
     text = (PI / "commands/check.sh").read_text()
-    for folder, name in (("kalender", google.KEY_FILE), ("drive", google.DRIVE_KEY_FILE)):
+    for folder, name in (
+        ("kalender", google.KEY_FILE),
+        ("kalender", google.ENTER_KEY_FILE),
+        ("drive", google.DRIVE_KEY_FILE),
+    ):
         for one in (google.CLIENT_FILE, name):
             assert text.count(f"{folder}/.config/moss/{one}") == 2, one  # who may read it, and that nobody else can

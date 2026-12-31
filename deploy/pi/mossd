@@ -51,6 +51,8 @@ HILFE='sudo mossd COMMAND
   calendar read            die erlaubten Kalender jetzt lesen
   calendar allow N both|M  Kalender N erlauben, für beide oder nur für Eintrag M
   calendar forget N        Kalender N vergessen
+  calendar login-write     noch einmal anmelden, damit moss Termine eintragen darf
+  calendar write N         den Kalender festlegen, in den moss einträgt
   drive login              Sicherungen auch ins Google Drive des moss-Kontos legen
   model [remove]           ein kleines Sprachmodell für diesen Pi laden, oder es wieder entfernen
   set backup-key FILE      öffentlichen Schlüssel für die Sicherung ablegen
@@ -198,7 +200,7 @@ ablegen() { # ablegen DIENST ZIEL: what comes in goes into a file that only `mos
 }
 
 anhalten() { # all at once: a stop of the target alone returns before its services have ended
-    systemctl stop moss.target 'moss-*.timer' 'moss-*.service'
+    systemctl stop moss.target 'moss-*.path' 'moss-*.timer' 'moss-*.service'
 }
 pausiere() { # stop a unit until this command ends, if it runs or tries to
     case $(systemctl show -p ActiveState --value "$1") in
@@ -324,6 +326,7 @@ status() {
     zeile "letzte Sicherung" sicherung
     zeile "am Mac angekommen" mac
     zeile "in Google Drive" drive
+    zeile Eintragen eintragen
     zeile Sprachmodell modell
     wert=$(vor_datei /etc/moss/monat)
     if [[ ! -f /etc/moss/monat ]] || (($(alter /etc/moss/monat) > 3456000)); then # 40 days
@@ -548,6 +551,12 @@ calendar_forget() {
     moss calendar moss.calendar --db "$DB" --forget "$1"
 }
 
+calendar_login_write() { moss calendar moss.calendar --db "$DB" --login-write --port 8765; }
+calendar_write() {
+    nummer "${1:-}"
+    moss calendar moss.calendar --db "$DB" --write "$1"
+}
+
 # ---- backup
 
 set_backup_key() {
@@ -667,7 +676,8 @@ haupt() {
         "set backup-key") set_backup_key "$@" ;;
         "add account" | "reset account" | "set username" | "find id" | "add parent" | "move parent" | "remove parent" | \
             "verify parent" | "set claude-key" | "set claude-release" | "set google-client" | "calendar login" | \
-            "calendar show" | "calendar read" | "calendar allow" | "calendar forget" | backup | restore | swap)
+            "calendar show" | "calendar read" | "calendar allow" | "calendar forget" | "calendar login-write" | \
+            "calendar write" | backup | restore | swap)
             nur_offen
             "${befehl//[ -]/_}" "$@"
             ;;

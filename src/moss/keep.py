@@ -20,6 +20,7 @@ from moss import family, local, memory, privacy, receipt, scheduler, store
 from moss.memory import (
     Care,
     Covering,
+    Entering,
     EntryError,
     Fact,
     Gathered,
@@ -881,7 +882,20 @@ def carry_out(conn: sqlite3.Connection, member_id: int, gathered: Gathered, now:
             if not is_same or not set_goes(conn, member_id, content, now):
                 return Done("goes", left=((content.day, content.title),))
             return Done("goes", texts=(content.title,), days=(content.day,))
+        if gathered.kind == "enter":
+            return _enter(conn, member_id, content, now)
         return _let_go(conn, member_id, content, now)
+
+
+def _enter(conn: sqlite3.Connection, member_id: int, new: Entering, now: int) -> Done:
+    """Without a day in what it did: the same appointment is there meanwhile."""
+    day = new.day.isoformat()
+    row = (day, None, new.at, new.title)
+    if row in store.shared_appointments(conn, day, day):
+        return Done("enter", texts=(new.title,))
+    if not store.enter_appointment(conn, member_id, row, new.minutes, now, health=new.is_health):
+        return Done("enter", left=((new.day, new.title),))
+    return Done("enter", texts=(new.title,), days=(new.day,))
 
 
 type _Moved = tuple[tuple[tuple[int, date], ...], tuple[tuple[int, int], ...], tuple[int, ...]]

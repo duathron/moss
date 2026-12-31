@@ -384,7 +384,8 @@ sudo mossd model
 It says how much it loads and asks first: 2.5 GB, and about 3.4 GB on the card in the end. That can take an hour on a slow
 line; moss goes on meanwhile. If the line breaks or you close the window, type it again: it goes on where it stopped. At
 the end the chat starts anew, and the first start of the model takes some minutes. **Good:** `Fertig. Das Sprachmodell
-läuft.` From then on `sudo mossd status` says in the line `Sprachmodell` whether it works. The same command repairs it.
+läuft.` From then on `sudo mossd status` says in the line `Sprachmodell` whether it works. The same command repairs
+it: it loads anew only what is damaged, and prepares the model once more.
 
 | What | From where | Where it lies |
 |---|---|---|
@@ -394,7 +395,7 @@ läuft.` From then on `sudo mossd status` says in the line `Sprachmodell` whethe
 
 Both files are taken only with the checksums in `deploy/pi/commands/model.sh`. The service has no network, sees nothing
 of the family but the text it is asked about, and writes none of it down. It needs about 2 GB of memory. When memory gets
-tight, the system ends the model first and starts it again after two minutes.
+tight, the system ends the model first and starts it again after two minutes, or later if that happens again and again.
 
 To remove all of it: `sudo mossd model remove`. After a `mossd rollback` to a version that does not know the model yet,
 nothing of it runs, but the files still lie there: `sudo rm -r /opt/moss/modell /var/cache/moss-modell`.

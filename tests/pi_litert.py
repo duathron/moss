@@ -1,10 +1,10 @@
 """A stand-in for the package `litert_lm` of the small model, as far as `deploy/pi/model.py` uses it. Copied under that
 name into a folder of its own by `test_pi_model.py` and `pi_system.py`. It loads nothing.
 
-It says "ja" to a text with "Fieber". "lange" makes it work until it is cancelled, "kaputt" makes it fail with the text
-in its message. In the folder for the prepared weights it keeps `events`: each question, and that the engine was closed.
-While a file `wait` lies there it is still loading; with a file `broken` it does not load. Like the real one it crashes
-when the engine is closed before a conversation.
+It says "ja" to a text with "Fieber". "lange" makes it work until it is cancelled, "hängt" for ever, "kaputt" makes it
+fail with the text in its message. In the folder for the prepared weights it keeps `events`: each question, and that the
+engine was closed. While a file `wait` lies there it is still loading; with a file `broken` it does not load. Like the
+real one it crashes when the engine is closed before a conversation.
 """
 
 import enum
@@ -63,8 +63,8 @@ class Conversation:
             os.write(2, text.encode())  # so does the real one, whatever the severity
             raise RuntimeError(text)
         end = time.monotonic() + (20 if "lange" in text else 0)
-        while time.monotonic() < end:
-            if self.is_cancelled:
+        while time.monotonic() < end or "hängt" in text:
+            if self.is_cancelled and "hängt" not in text:
                 raise RuntimeError("cancelled")
             time.sleep(0.01)
         said = "ja" if "Fieber" in self.heard else "nein"

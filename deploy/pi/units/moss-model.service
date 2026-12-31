@@ -21,7 +21,10 @@ CPUWeight=20
 ExecStart=/home/linuxbrew/.linuxbrew/opt/python@3.14/bin/python3.14 -P -s /opt/moss/aktuell/deploy/pi/model.py \
     /var/lib/moss/modell/socket /opt/moss/modell/gemma-4-E2B-it.litertlm /var/cache/moss-modell /opt/moss/modell/paket
 Restart=always
+# If it ends again and again it waits longer each time: each start reads 2.5 GB.
 RestartSec=2min
+RestartSteps=5
+RestartMaxDelaySec=1h
 KillSignal=SIGINT
 # Loading cannot be interrupted, and takes some seconds.
 TimeoutStopSec=30

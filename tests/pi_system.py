@@ -621,6 +621,16 @@ def small_model() -> None:
     def runs() -> bool:
         return bool(re.search("Sprachmodell: +läuft$", moss("status").stdout, re.MULTILINE))
 
+    folder, away = DATA / "modell", DATA / "modell-away"
+    folder.rename(away)  # so it is right after an update to the first version with a model
+    run("systemctl", "restart", "moss-chat")
+    check("without the folder of the model the chat starts", wait(is_up, 45), journal("moss-chat"))
+    with changed("moss-chat.service", f"[Service]\nBindPaths={folder}:{DATA}/chat/.config/moss/modell\n"):
+        run("systemctl", "restart", "moss-chat")
+        check("null: without the `-` it does not", not wait(is_up, 10))
+    away.rename(folder)
+    run("systemctl", "restart", "moss-chat")
+    check("and with it again", wait(is_up, 45), journal("moss-chat"))
     unit, place, cache = "moss-model", Path("/opt/moss/modell"), Path("/var/cache/moss-modell")
     is_calm = (show(unit, "ActiveState"), show(unit, "Result")) == ("inactive", "success")
     check("without its files the model does nothing", is_calm and not cache.exists(), journal(unit))

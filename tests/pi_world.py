@@ -139,17 +139,18 @@ elif name == "systemctl" and args[:2] == ["start", "moss-upload.service"]:
     (world / "var/lib/moss-stand/upload/gut").touch()
 elif name == "systemctl" and args[0] == "is-active":
     sys.exit(0 if is_there("runs") else 3)
-elif name == "curl":  # the folder `net` instead of it; `cut-net`: once the line breaks in the middle
+elif name == "curl":  # the folder `net` instead of it; `cut-net`: so often the line breaks in the middle
     source = world / "net" / args[-1].rsplit("/", 1)[-1]
     target = pathlib.Path(args[args.index("--output") + 1])
     there = target.stat().st_size if target.exists() and "--continue-at" in args else 0
     rest = source.read_bytes()[there:]
-    if is_there("cut-net"):
-        os.rename(world / "cut-net", world / "cut-net-done")
+    cuts = int((world / "cut-net").read_text()) if is_there("cut-net") else 0
+    if cuts:
+        (world / "cut-net").write_text(str(cuts - 1))
         rest = rest[: len(rest) // 2]
     with open(target, "ab" if there else "wb") as file:
         file.write(rest)
-    sys.exit(18 if is_there("cut-net-done") and there == 0 and len(rest) < source.stat().st_size else 0)
+    sys.exit(18 if cuts else 0)
 elif name == "df" and is_there("free"):
     print("Filesystem 1024-blocks Used Available Capacity Mounted on")
     print("/dev/muster 1 1", (world / "free").read_text(), "1% /")

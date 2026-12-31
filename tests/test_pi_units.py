@@ -102,6 +102,8 @@ TABLE = {
             "OOMScoreAdjust": ["1000"],  # when memory gets tight it goes first
             "CPUWeight": ["20"],
             "Restart": ["always"],
+            "RestartSteps": ["5"],  # both together, or systemd ignores them
+            "RestartMaxDelaySec": ["1h"],
             "KillSignal": ["SIGINT"],
         },
     ),

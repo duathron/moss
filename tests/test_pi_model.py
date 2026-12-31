@@ -37,7 +37,7 @@ class Service:
     """The real program as a process of its own, in a folder with a short name: the path of a socket has little room."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder, self.place = folder, folder / "socket"
+        self.folder, self.place, self.program = folder, folder / "socket", PI / "model.py"
         (folder / "package").mkdir()
         shutil.copy(ROOT / "tests/pi_litert.py", folder / "package/litert_lm.py")
         self.place.touch()  # what a crash has left
@@ -47,7 +47,7 @@ class Service:
             sys.executable,
             "-P",
             "-s",
-            PI / "model.py",
+            self.program,
             self.place,
             "none",
             self.folder,
@@ -114,7 +114,10 @@ def test_each_question_has_its_answer_and_no_text_is_in_the_log(service):
         ({"was": "gesundheit", "text": "Mika hat Fieber"}, {"ja": True}),
         ({"was": "gesundheit", "text": "Der Kuchen ist fertig"}, {"ja": False}),  # nothing is left of the one before
         ({"was": "gesundheit", "text": "Mika hat Fieber"}, {"ja": True}),  # the same as the first one
-        ({"was": "gesundheit", "text": "Der Kuchen ist fertig. " * 170 + "Mika hat Fieber."}, {"ja": True}),
+        (
+            {"was": "gesundheit", "text": "Alle da. Mika hat Fieber. ".join(["Der Kuchen ist fertig. " * 200] * 2)},
+            {"ja": True},
+        ),
         ({"was": "gesundheit", "text": "kaputt, Mika"}, {"fehler": "modell"}),
         ({"was": "gesundheit", "text": "\ud800"}, {"ja": False}),
         ({"was": "verstehen", "text": "x" * 401, "heute": today}, {"fehler": "zu lang"}),
@@ -127,6 +130,8 @@ def test_each_question_has_its_answer_and_no_text_is_in_the_log(service):
         assert service.ask(**question) == answer, question
     for line in (b"\n", b"[1]\n", b"\xff\n", b"[" * 30_000 + b"\n"):
         assert service.ask(line) == {"fehler": "frage"}, line[:9]
+    with service.send(b"") as silent:
+        assert silent.wait(10) == 0  # nobody waits for him
     said = service.ask(was="verstehen", text="Hallo Mika", heute=today)
     assert json.loads(said["antwort"]) == {"absicht": "unklar", "zeit": None, "text": today}
     assert service.end() == 0
@@ -150,6 +155,23 @@ def test_the_work_for_a_caller_who_left_ends_and_the_next_one_has_his_answer(ser
             assert json.loads(second.stdout.read()) == {"ja": True}
     assert time.monotonic() - began < 10  # by itself the first one takes 20 seconds
     assert "gescheitert" not in service.said()
+
+
+def test_a_model_that_hangs_ends_the_service_once_the_caller_has_left(service):
+    service.program = service.folder / "model.py"
+    text = (PI / "model.py").read_text(encoding="utf-8")
+    assert "\nGONE = 60.0 " in text
+    service.program.write_text(text.replace("\nGONE = 60.0 ", "\nGONE = 1.0 "), encoding="utf-8")
+    service.start()
+    assert service.is_ready()
+    with service.send(json.dumps({"was": "gesundheit", "text": "hängt"}).encode() + b"\n") as caller:
+        time.sleep(2)
+        assert service.process.poll() is None  # as long as he waits it goes on
+        caller.kill()
+    time.sleep(0.4)
+    assert service.process.poll() is None  # the time counts from here
+    assert service.process.wait(10) == 1
+    assert service.said().splitlines()[-1] == "Das Modell hängt. Der Dienst endet und beginnt neu."
 
 
 @pytest.mark.parametrize("state", ["loading", "idle", "at work"])
@@ -219,6 +241,8 @@ def pi(tmp_path):
         for key, value in (("BYTES", len(body)), ("SUMME", hashlib.sha256(body).hexdigest())):
             [old] = [line for line in text.splitlines() if line.startswith(f"{what}_{key}=")]
             text = text.replace(old, f"{what}_{key}={value}")
+    assert text.count("sleep 5\n") == 1
+    text = text.replace("sleep 5\n", "sleep 0\n")
     script.write_text(text, encoding="utf-8")
     pi.net, pi.place, pi.names = net, pi.folder / "opt/moss/modell", names
     return pi
@@ -253,14 +277,19 @@ def test_a_yes_loads_it_and_remove_takes_all_of_it_away(pi):
     done = pi.run("model")
     assert done.returncode == 1 and "Es läuft noch nicht" in done.stderr  # what the chat cannot reach is not done
     (pi.folder / "model").write_text("bereit")
-    (pi.place / pi.names[0]).write_bytes(b"weights, but broken")  # the same command repairs it
+    for name in pi.names:
+        (pi.place / name).write_bytes(b"broken")  # the same command repairs it
+    prepared = pi.folder / "var/cache/moss-modell/half"
+    prepared.parent.mkdir(parents=True)
+    prepared.touch()
     done = pi.run("model", typed="ja\n")
-    assert "ist beschädigt und wird neu geladen" in done.stdout
+    assert done.stdout.count("ist beschädigt und wird neu geladen") == 2 and not prepared.exists()
     assert (pi.place / pi.names[0]).read_bytes() == (pi.net / pi.names[0]).read_bytes()
-    (pi.folder / "var/cache/moss-modell").mkdir(parents=True)
+    prepared.parent.mkdir(exist_ok=True)
+    (pi.data / "modell/socket").touch()  # with it there the chat would wait for a model
     before = len(pi.calls("systemctl"))
     assert pi.run("model", "remove", typed="ja\n").returncode == 0
-    assert not pi.place.exists() and not (pi.folder / "var/cache/moss-modell").exists()
+    assert not pi.place.exists() and not prepared.parent.exists() and not (pi.data / "modell/socket").exists()
     assert ["stop", "moss-model.service"] in pi.calls("systemctl")[before:]
 
 
@@ -268,9 +297,11 @@ def test_a_download_that_broke_off_goes_on_where_it_stopped(pi):
     (pi.net / pi.names[1]).rename(pi.folder / "wheel")
     pi.place.mkdir()
     shutil.copy(pi.folder / "wheel", pi.place / pi.names[1])
-    (pi.folder / "cut-net").touch()
+    (pi.folder / "cut-net").write_text("6")
     done = pi.run("model", typed="ja\n")
-    (pi.net / pi.names[0]).write_bytes(b"WEIGHTS " * 500 + b"weights " * 500)  # its first half is not asked for again
+    assert (
+        pi.place / f"{pi.names[0]}.teil"
+    ).stat().st_size == 7750  # five times it went on, each time half of the rest
     assert (done.returncode, lies(pi)) == (1, {pi.names[1], f"{pi.names[0]}.teil"})
     assert "es geht dort weiter: sudo mossd model" in done.stderr
     assert line_of(pi) == "nicht fertig geladen: sudo mossd model"
@@ -293,6 +324,8 @@ def test_without_room_nothing_is_loaded_and_nobody_is_asked(pi):
     done = pi.run("model")
     assert (done.returncode, lies(pi)) == (1, set())
     assert "fehlt der Platz" in done.stderr and "(ja/nein)" not in done.stderr
+    (pi.folder / "locked").touch()
+    assert "In einem anderen Fenster läuft das gerade schon" in pi.run("model").stderr
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,7 @@ if [[ ${1:-} == remove ]]; then
     [[ -e $ORT || -e $VORRAT ]] || halt "Hier liegt kein Sprachmodell. Es gibt nichts zu tun."
     ja "Das kleine Sprachmodell entfernen? moss läuft ohne es weiter." || halt "Nichts geändert."
     systemctl stop moss-model.service
-    rm -rf "$ORT" "$VORRAT"
+    rm -rf "$ORT" "$VORRAT" "$DATEN/modell/socket" # with the socket there the chat would take the model for broken
     sag "Entfernt. Wieder holen: sudo mossd model"
     return 0
 fi
@@ -47,11 +47,19 @@ rest() { # rest ZIEL BYTES: what is still to be loaded
     if [[ -f $1 ]] || ((da >= $2)); then sag 0; else sag "$(($2 - da))"; fi
 }
 hole() { # hole ZIEL VON BYTES SUMME: goes on where it stopped, and gives the name only to what fits
+    local versuch
     [[ ! -f $1 ]] || return 0
-    (($(bytes "$1.teil") >= $3)) ||
-        curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 --speed-limit 1000 \
-            --speed-time 60 --retry 5 --max-filesize "$3" --progress-bar --continue-at - --output "$1.teil" "$2" ||
-        halt "Das Laden hat aufgehört. Was da ist, bleibt, und es geht dort weiter: sudo mossd model"
+    for versuch in 1 2 3 4 5; do # not `--retry` of curl: that begins again where this command began
+        if (($(bytes "$1.teil") >= $3)) ||
+            curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 --speed-limit 1000 \
+                --speed-time 60 --max-filesize "$3" --progress-bar --continue-at - --output "$1.teil" "$2"; then
+            break
+        fi
+        ((versuch < 5)) ||
+            halt "Das Laden hat aufgehört. Was da ist, bleibt, und es geht dort weiter: sudo mossd model"
+        sag "Das Laden stockt. Ich versuche es gleich weiter."
+        sleep 5
+    done
     if ! stimmt "$1.teil" "$4"; then
         rm -f "$1.teil"
         halt "${1##*/} ist nicht die Datei, die moss erwartet. Ich habe sie nicht benutzt und wieder gelöscht.
@@ -66,8 +74,7 @@ pruefe_da "$MODELL" "$MODELL_SUMME"
 pruefe_da "$PAKET" "$PAKET_SUMME"
 if [[ ! -f $MODELL || ! -f $PAKET ]]; then
     laden=$(($(rest "$MODELL" "$MODELL_BYTES") + $(rest "$PAKET" "$PAKET_BYTES")))
-    brauche=$laden
-    [[ -d $VORRAT ]] || brauche=$((brauche + DAZU))
+    brauche=$((laden + DAZU))
     frei=$(($(df -Pk /opt/moss | awk 'NR == 2 { print $4 }') * 1024))
     ((frei > brauche + 500000000)) || halt "Dafür fehlt der Platz: Es braucht noch $(gb "$brauche") GB und etwas Luft, frei sind $(gb "$frei") GB. Nichts geladen."
     sag "Das Sprachmodell ist von Google und läuft nur hier auf dem Pi, ohne Internet. Zu laden sind noch $(gb "$laden") GB.
@@ -79,7 +86,7 @@ Auf der Karte belegt es am Ende etwa 3,4 GB, frei sind $(gb "$frei") GB."
 fi
 
 systemctl stop moss-model.service
-rm -rf "$ORT/paket"
+rm -rf "$ORT/paket" "$VORRAT" # made anew, for a half one has no checksum that would show it
 # The Python of the system, as root: a wheel is a ZIP file, and nothing that lies in it is run here.
 python3 -I -m zipfile -e "$PAKET" "$ORT/paket" ||
     halt "Das Paket ließ sich nicht auspacken. Ist die Karte voll? moss läuft ohne das Modell weiter."
@@ -93,7 +100,7 @@ if ! systemctl is-active --quiet moss.target; then
 fi
 systemctl start moss-model.service
 systemctl try-restart moss-chat.service # a folder that was missing at its start does not appear in it later
-sag "Alles da. Das Modell startet jetzt. Beim ersten Mal dauert das ein paar Minuten."
+sag "Alles da. Das Modell startet jetzt. Das dauert ein paar Minuten."
 ende=$((SECONDS + FRIST))
 while pruefe_modell && [[ $ZUSTAND != fertig ]] && ((SECONDS < ende)); do sleep 2; done
 [[ $ZUSTAND == fertig ]] || halt "Es läuft noch nicht: $WAS"

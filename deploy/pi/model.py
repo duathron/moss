@@ -15,8 +15,9 @@ One question for each connection: one line of JSON, at most 32 KB, answered by o
 over 400 characters that is to be understood. `modell`: the model has failed at this question.
 
 Questions are answered one after the other. If the caller closes the connection, the work on his question ends as
-soon as the model lets go. No text and no answer is printed, written or kept: each question gets a copy of a
-conversation that knows only its instruction, and that copy is thrown away after it.
+soon as the model lets go. If it never does, the service ends itself, and systemd starts it again. No text and no answer
+is printed, written or kept: each question gets a copy of a conversation that knows only its instruction, and that copy
+is thrown away after it.
 """
 
 import json
@@ -34,6 +35,8 @@ from moss.prompts import gesundheit, verstehen
 
 LINE = 32 * 1024  # bytes of a question
 PATIENCE = 2.0  # seconds for a caller to send his line
+GONE = 60.0  # seconds after a caller has left: work that has not ended by then never will
+LOADING = 15 * 60.0  # seconds. The first start takes some minutes, for the weights are prepared
 CONTEXT = 2560  # tokens of one conversation: instruction, question and answer
 ANSWER = 160  # tokens
 ROOM = 400  # tokens that must be free for one more sentence
@@ -195,6 +198,12 @@ def is_gone(caller: socket.socket) -> bool:
     return any(events & select.POLLHUP for _, events in waiting.poll(0))
 
 
+def give_up() -> None:
+    """The package hangs, and a thread cannot be ended from outside. systemd starts this service again."""
+    print("Das Modell hängt. Der Dienst endet und beginnt neu.")
+    os._exit(1)
+
+
 def answer(caller: socket.socket, pool: ThreadPoolExecutor, model: Model, loading: Future) -> dict[str, object]:
     line = receive(caller)
     if len(line) > LINE:
@@ -207,10 +216,14 @@ def answer(caller: socket.socket, pool: ThreadPoolExecutor, model: Model, loadin
         return {"bereit": True}
     if question["was"] == "verstehen" and len(question["text"]) > WHOLE:
         return {"fehler": "zu lang"}
-    job = pool.submit(model.ask, question)
+    job, here = pool.submit(model.ask, question), time.monotonic()
     while not job.done():
-        if is_gone(caller):
+        if not is_gone(caller):
+            here = time.monotonic()
+        else:
             model.cancel()
+            if time.monotonic() - here > GONE:
+                give_up()
         wait([job], 0.05)
     if (problem := job.exception()) is None:
         return job.result()
@@ -224,10 +237,15 @@ def serve(listening: socket.socket, model: Model) -> None:
     listening.settimeout(1)
     with ThreadPoolExecutor(1) as pool:
         loading = made = pool.submit(model.load)
+        began, was_asked = time.monotonic(), False
         try:
             while True:
                 if made.done():
                     made.result()
+                    if was_asked:
+                        made, was_asked = pool.submit(model.prepare), False
+                elif not loading.done() and time.monotonic() - began > LOADING:
+                    give_up()
                 try:
                     caller, _ = listening.accept()
                 except TimeoutError:
@@ -239,9 +257,7 @@ def serve(listening: socket.socket, model: Model) -> None:
                         caller.sendall(json.dumps(said).encode() + b"\n")
                     except OSError:
                         pass  # he has gone
-                if made.done():
-                    made.result()
-                    made = pool.submit(model.prepare)
+                was_asked = True
         finally:
             closing = pool.submit(model.close)
             while not closing.done():

@@ -320,6 +320,14 @@ _NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has m
 )
 
 
+# A line in which a title can stand without quotation marks: in a list, with its number behind it, or beside a day or a
+# time. A sentence that has quotation marks has them around everything that is not of moss.
+_WITH_A_TITLE: Final = re.compile(
+    r"^(?:(?:•|[a-z]\)|\d+) .*|.*\(\d+\)\W*|.*[^“] \(\d+\).*|(?!.*„).*(?:\d\d\.\d\d\.|\d\d:\d\d(?! Uhr)).*)$",
+    re.MULTILINE,
+)
+
+
 @cache
 def _vocabulary() -> frozenset[str]:
     """The words with a capital that moss itself uses: from its fixed sentences, but nothing that they have in quotes or
@@ -330,10 +338,11 @@ def _vocabulary() -> frozenset[str]:
 
 
 def _own_and_others(text: str, people: frozenset[str]) -> Iterator[tuple[str, bool]]:
-    """A part of the answer in pieces: is this one a word of moss itself? What stands in quotes never is, and no word in
-    a name of the family. Whatever moss does not know as its own goes through the filter."""
+    """A part of the answer in pieces: is this one a word of moss itself? What stands in quotes never is, nor in a line
+    that can have a title without them: cut at a word like "Familie", a name would look like none. And no word in a name
+    of the family. Whatever moss does not know as its own goes through the filter."""
     at = 0
-    quoted = [found.span() for found in _IN_QUOTES.finditer(text)]
+    quoted = [found.span() for pattern in (_IN_QUOTES, _WITH_A_TITLE) for found in pattern.finditer(text)]
     words = [found for found in _CAPITAL.finditer(text) if found[0] in _vocabulary()]
     for found in sorted((*words, *_NUMBERS.finditer(text)), key=lambda one: one.start()):
         is_quoted = any(start <= found.start() < end for start, end in quoted)

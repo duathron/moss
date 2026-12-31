@@ -10,7 +10,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +18,8 @@ import pytest
 from confirm_world import M1, M2, World, put_row
 from llm_world import ScriptedClaude
 from local_world import Small
-from memory_world import person, plan, step
-from test_agenda import add, at, d
+from memory_world import person, plan, rhythm, step, stock
+from test_agenda import add, at, d, propose
 from test_settling import Claude, Home
 from test_sundays import ask as ask_only
 from test_sundays import begin
@@ -882,6 +882,46 @@ def test_a_misunderstood_sentence_that_becomes_a_thought_still_counts(on: Desk, 
     assert number is not None
     said = on.say(f"melden {number[1]}")
     assert said == protocol.NO_TEXT_LEFT_TEXT.format(n=number[1])
+
+
+def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
+    """In lists and short answers titles have no quotation marks: a word like "Familie" in one is not moss speaking."""
+    title = "bei Familie Koch, Alte Straße 5, Code 4711"
+    in_clear = re.compile("Koch|Alte Straße|4711")
+    today = d("02-02")
+    on.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'all', NULL, ?)", (on.now,))
+    for days, clock, word in ((0, "12:00", "Essen"), (0, None, "Umzug"), (1, "10:00", "Kaffee"), (1, None, "Besuch")):
+        row = (str(today + timedelta(days)), clock, f"{word} {title}")
+        on.conn.execute("INSERT INTO appointment (calendar_id, day, at, title) VALUES (1, ?, ?, ?)", row)
+    steps = [
+        step(f"{word} {title}", due_on=today + timedelta(days), due_fixed=True, owner=owner)
+        for word, days, owner in (
+            ("Zelt", -1, "both"),
+            ("Blumen", 0, "both"),
+            ("Karte", 0, "open"),
+            ("Obst", 2, "open"),
+        )
+    ]
+    feast = plan(f"Feier {title}", target_on=today + timedelta(9), steps=tuple(steps))
+    number = add(on.w, feast)
+    offered = propose(on.w, plan(f"Fest {title}", target_on=today + timedelta(20)), by=None)
+    add(on.w, stock(f"Futter {title}", counted_on=today))
+    add(on.w, rhythm(f"Tonne {title}", first_on=today))
+    first = memory.entry(on.conn, M1, number).content.steps[0].id  # type: ignore[union-attr]
+    lists = "Was ist heute?|Was ist morgen?|Was steht diese Woche an?|Was ist offen?|Was ist überfällig?"
+    lists += "|Was ist am wichtigsten?|Was kann ich dir abnehmen?|Was weißt du?|Was weißt du über Vorhaben?"
+    lists += f"|Was weißt du über Vorräte?|zeig|zeig {number}|zeig {offered}|Land unter|Wer macht mehr?"
+    lists += f"|Was habe ich verpasst?|Was ist mit den Blumen?|Wann ist das Essen?|ich {first + 2}|erledigt {first}"
+    lists += f"|Kita zu: {today:%d.%m.}"
+    for text in lists.split("|"):
+        before = len(on.notes())
+        assert in_clear.search(on.say(text)), text  # null control: moss itself says it
+        assert len(on.notes()) == before + 1 and on.notes()[-1][3], text
+        on.say("melden")
+        on.say("ja")
+    assert "Familie UNBEKANNT" in on.bytes and not in_clear.search(on.bytes)
+    shared = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC), is_to_share=True)
+    assert "Blumen" in shared and not in_clear.search(shared)
 
 
 def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:

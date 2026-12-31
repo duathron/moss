@@ -166,6 +166,33 @@ def test_in_doubt_moss_asks_and_nothing_is_lost(room: Room) -> None:
     assert room.say(ask) == feedback.UNSURE_TEXT and room.later("nein", 4) == feedback.ONCE_MORE_TEXT
 
 
+def test_a_sentence_left_in_doubt_is_named_once(
+    room: Room, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    line = f"{cli_text.LEFT_TEXT}\n"
+    doubt = "Feedback Girlande steht aus"
+    plain = room.later("Was ist offen?")
+    # above every kind of answer, once
+    for other in ("Was ist offen?", "Feedback: hm", "Feedback", ODD):
+        assert room.later(doubt, 20) == feedback.UNSURE_TEXT
+        said = room.later(other, 9)
+        assert said.startswith(line) and said != line and "Girlande" not in said, other
+        assert line not in room.later("Was ist offen?")
+    # the next doubtful one is asked about like the first
+    room.later(doubt, 20)
+    assert room.later(doubt) == line + feedback.UNSURE_TEXT
+    # not after an answer, not when the question has ended, not after the question about the message before
+    for answer, minutes in (("ja", 1), ("nein", 1), ("später", 1), ("Was ist offen?", 11)):
+        room.later(doubt, 20)
+        assert line not in room.later(answer, minutes) + room.later("Was ist offen?"), answer
+    room.later(ODD, 20)
+    assert ASKS in room.later("Feedback: so nicht") and line not in room.later("Was ist offen?")
+    # an error costs the line only
+    room.later(doubt, 20)
+    monkeypatch.setattr(feedback, "leaves_open", lambda *_, **__: 1 / 0)
+    assert room.later("Was ist offen?") == plain and "Girlande" not in caplog.text
+
+
 def test_right_after_not_being_understood(room: Room) -> None:
     """The usual moment: moss has just offered to keep that sentence as a thought. That offer stands aside for the
     question about the sentence, and comes once more."""

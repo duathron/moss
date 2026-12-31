@@ -360,6 +360,27 @@ def _claimed(
     return UNSURE_TEXT
 
 
+def leaves_open(
+    conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None, *, is_later: bool
+) -> bool:
+    """Is this message something else than an answer to "Meinst du mich?"? Then the sentence before is gone, and moss
+    says so: once, since every message ends the question."""
+    asked = _offered.get(member_id)
+    if asked is None or asked.number is not None or confirm.read_answer(typed) is not None:
+        return False
+    if not 0 <= now - asked.at <= confirm.TTL_SECONDS:
+        return False
+    return not (is_later and _is_last(conn, member_id, asked, now, knew))  # "später" is told what to write
+
+
+def _is_last(conn: sqlite3.Connection, member_id: int, asked: Asked, now: int, knew: Knew | None) -> bool:
+    """Is this question the last thing moss has written that the writer could know, and still in time?"""
+    last = None if knew is not None and not knew.text(asked.at) else receipt.last_text(conn, member_id, now, knew)
+    if last is None or (last.about, last.number) != ("feedback", asked.number):
+        return False
+    return 0 <= now - last.at <= confirm.TTL_SECONDS
+
+
 def _ask(member_id: int, asked: Asked) -> None:
     receipt.note_text(member_id, receipt.LastText("info", asked.at, number=asked.number, about="feedback"))
     _offered[member_id] = asked
@@ -479,10 +500,7 @@ def laid_beside(
         if asked.thoughts and not confirm.waiting(conn, member_id):
             confirm.gather(conn, member_id, memory.Gathered("thoughts", asked.thoughts), asked.offered_at)
         return None
-    last = receipt.last_text(conn, member_id, now, knew)
-    if last is None or (last.about, last.number) != ("feedback", asked.number):
-        return None
-    if not 0 <= now - last.at <= confirm.TTL_SECONDS:
+    if not _is_last(conn, member_id, asked, now, knew):
         return None
     receipt.note_text(member_id, receipt.LastText("info", now))
     is_yes = said is not None and said.yes

@@ -198,6 +198,8 @@ UNDONE_TEXTS = {
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."
 NOT_TOUCHED_TEXT = "Das hat sich inzwischen geändert, ich lasse es so: {left}."
+# instead of a yes or no to "Meinst du mich?" (`feedback.UNSURE_TEXT`)
+LEFT_TEXT = "Den Satz von eben habe ich nicht notiert, auch nicht als Feedback."
 LAPSED_TEXT = "Die Frage von eben gilt nicht mehr."  # above the reply to a command that came instead of a yes or no
 
 RECEIPT_TEXT = "Danke, „{text}“ ist erledigt."

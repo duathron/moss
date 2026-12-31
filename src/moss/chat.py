@@ -104,6 +104,7 @@ from moss.cli_text import (
     LAPSED_TEXT,
     LATER_FAILED_TEXT,
     LATER_TEXT,
+    LEFT_TEXT,
     NO_TEXT_TEXT,
     NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
@@ -1176,6 +1177,13 @@ def _feedback_text(
     return _safely(conn, member_id, partial(feedback.claim, conn, member_id, text, at, waits=waits), None)
 
 
+def _left_text(conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None) -> str:
+    """The line above the answer if this message leaves "Meinst du mich?" without one, or nothing."""
+    at, is_later = int(now.timestamp()), snooze(one_form(text), now) is not None
+    leaves = partial(feedback.leaves_open, conn, member_id, text, at, knew, is_later=is_later)
+    return f"{LEFT_TEXT}\n" if _safely(conn, member_id, leaves, None) else ""
+
+
 def _what_waits(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> feedback.Waits:
     """What would a yes be for now? In doubt for something else."""
     last, was = receipt.last_text(conn, member_id, now, knew), settling.before(conn, member_id, now, knew)
@@ -1244,11 +1252,12 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     local.here().begin()
+    left = _left_text(conn, member_id, msg.text, now, knew)
     about_moss = _feedback_text(conn, member_id, msg.text, now, knew)
     if isinstance(about_moss, feedback.Normal):
         msg = replace(msg, text=about_moss.text, quoted=None)
     elif about_moss is not None:
-        return [Outbound(msg.sender, about_moss)]
+        return [Outbound(msg.sender, left + about_moss)]
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
@@ -1261,12 +1270,12 @@ def respond(
         if has_asked and not (is_unsure and settling.before(conn, member_id, now_ts, knew).topic is not None):
             is_later = snooze(one_form(msg.text), now) is not None
             if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew, is_later=is_later)) is not None:
-                return [Outbound(msg.sender, _after_report(conn, member_id, about, now_ts, turn))]
+                return [Outbound(msg.sender, left + _after_report(conn, member_id, about, now_ts, turn))]
         if (
             knew is not None
             and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None
         ):
-            turn.reply = _with_the_mark(conn, member_id, now_ts, turn, crossed)
+            turn.reply = left + _with_the_mark(conn, member_id, now_ts, turn, crossed)
             return [Outbound(msg.sender, turn.reply)]
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
         turn.by = "code"  # unless `_understood_text` finds out something else
@@ -1388,6 +1397,7 @@ def respond(
             reply += "" if again is None else f"\n{again}"
         if has_asked and not turn.is_protocol:
             reply = f"{protocol.PASSED_TEXT}\n{reply}"
-        turn.reply = reply = _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply)
+        reply = left + _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply)
+        turn.reply = reply
         chat_talk.note_said(member_id, reply, now_ts)
         return [Outbound(msg.sender, text) for text in (hello.strip(), reply) if text]

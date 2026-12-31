@@ -342,7 +342,8 @@ def test_an_empty_morning_does_not_say_nothing_while_a_proposal_waits(tmp_path: 
     home = Home(World(tmp_path, greeted=False))
     home.thinking = OFF._replace(is_on=False)
     home.restart()
-    home.say("Hilfe", "02-02 12:00")
+    for parent in (M1, M2):
+        home.say("Hilfe", "02-02 12:00", parent)
     home.through("02-02 12:15", "02-06 23:45")
     home.sent.clear()
     feast = plan("Kinderfest", target_on=d("04-28"), steps=(step("Gäste einladen", due_on=d("04-03")),))
@@ -356,6 +357,7 @@ def test_an_empty_morning_does_not_say_nothing_while_a_proposal_waits(tmp_path: 
     # without its name: else the same list would come every morning
     expected = settling.NO_DATE_TEXT if proposal == "waits" else settling.NOTHING_DUE_TEXT
     assert [text for who, _, text in home.sent if who == M1] == [expected]
+    assert [text for who, _, text in home.sent if who == M2] == [settling.NOTHING_DUE_TEXT]  # has not seen it
     home.w.close()
 
 

@@ -10,7 +10,7 @@ Es ist kein Freund der Familie und tut auch nicht so.
    moss fragt, klingt wie eine Frage und nicht schon wie die Antwort, und was die Frage nahelegt, versteht moss auch:
    „passt so“, „nicht so“ (`confirm.py`).
 3. **moss nimmt es auf sich.** „Da komme ich nicht mit“, nicht „Deine Eingabe ist ungültig“. Niemand bekommt die Schuld.
-4. **Höchstens ein Befehl** unter einer Antwort, und nur, wenn er jetzt hilft. Alle Befehle stehen in `Hilfe`, viele
+4. **Höchstens ein Befehl** unter einer Antwort, und nur, wenn er jetzt hilft. Alle Befehle stehen in `Hilfe alles`, viele
    auch hinter `zeig`. Listen, in denen jede Zeile ihren Befehl hat, sind erlaubt. Versteht moss zweimal hintereinander
    nichts, nennt es `Hilfe`.
 5. **Keine Etiketten, keine Klammern mit Erklärungen.** „Danke, „Kuchen backen“ ist erledigt.“, nicht

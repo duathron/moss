@@ -431,7 +431,7 @@ def is_confidential(
     names, _ = family.for_filter(conn, member_id)
     private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
     gathered = private.gathered - {*offered}
-    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now)}
+    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
     return (
         _is_for_one(" ".join(chat_plans._words(text)), text, names, thinking.Reader(names))
         or tells(text, things, private.people)

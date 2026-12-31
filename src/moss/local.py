@@ -90,6 +90,12 @@ class Model:
 
     # ---- health ----
 
+    def hold(self, texts: Iterable[str]) -> None:
+        """These are marked as health where they are stored: that counts here as its own yes, also without a model."""
+        for text in texts:
+            if key := _key(text):
+                self._learn(key, True)
+
     def begin(self) -> None:
         """A new message, or a new step of moss's own work: whoever waits for it waits `LONGEST` at most."""
         self._spent = 0.0

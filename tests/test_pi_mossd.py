@@ -21,7 +21,7 @@ from pi_terminal import KEY, PASTES, paste
 from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, Bridge, text
 
-from moss import access, protocol_file
+from moss import access, protocol_file, store
 
 ACCOUNT = OWN.replace("-", "")
 DIGITS = "12345 67890 " * 6
@@ -171,7 +171,7 @@ def test_messages_and_guides_name_nothing_that_does_not_exist():
 def test_stop_waits_for_the_services_too(pi):
     good(pi.run("stop"))
     [stop] = [call for call in pi.calls("systemctl") if call[1] == "moss.target"]
-    assert stop == ["stop", "moss.target", "moss-*.timer", "moss-*.service"]
+    assert stop == ["stop", "moss.target", "moss-*.path", "moss-*.timer", "moss-*.service"]
 
 
 def test_the_overview(pi):
@@ -573,12 +573,34 @@ def test_the_calendar(pi):
         ("allow", "1", "both"): ["--allow", "1", "--for", "both"],
         ("allow", "1", "2"): ["--allow", "1", "--for", "2"],
         ("forget", "1"): ["--forget", "1"],
+        ("login-write",): ["--login-write", "--port", "8765"],
+        ("write", "1"): ["--write", "1"],
     }
     for words, options in wanted.items():
         done = pi.run("calendar", *words)  # there is no login and no network: moss itself says so
         assert done.stderr.startswith("moss-calendar: "), done.stderr
         assert pi.calls("systemd-run")[-1][-len(options) :] == options
     assert pi.run("calendar", "allow", "1", "alle").returncode == 1
+
+
+def test_the_overview_says_whether_moss_can_enter_appointments(pi):
+    good(pi.run("add", "parent", typed=f"{MIKA}\n"))
+    assert "nicht eingerichtet" in line_of(pi, "Eintragen:")
+    token = pi.data / "kalender/.config/moss/google-events-token.json"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text("{}")
+    assert "sudo mossd calendar write N" in line_of(pi, "Eintragen:")
+    with contextlib.closing(store.open_store(pi.data / "daten/moss.db")) as conn:
+        store.allow_calendar(conn, 1, "familie-muster", None)
+        store.set_target(conn, 1)
+        assert line_of(pi, "Eintragen:").endswith("  geht, nichts wartet")
+        store.enter_appointment(conn, 1, ("2027-02-14", None, "10:00", "Kunstwort"), 60, 1, health=True)
+        assert line_of(pi, "Eintragen:").endswith("  geht, 1 warten auf Google")
+        for problem, command in (("login", "login-write"), ("refused", "show"), ("unreadable", "read")):
+            store.set_target_problem(conn, problem)
+            line = line_of(pi, "Eintragen:")
+            assert "1 warten auf Google" in line and line.endswith(f"sudo mossd calendar {command}")
+            assert "Kunstwort" not in line
 
 
 # ---- backup

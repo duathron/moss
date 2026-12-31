@@ -177,6 +177,7 @@ Good to know on the way:
 | Claude | `set claude-key`, `set claude-release FILE` |
 | Google | `set google-client FILE`, `calendar login` |
 | calendars | `calendar show`, `calendar allow 1 both` (instead of `both` the number of one parent), `calendar read` |
+| let moss enter appointments, voluntary (`docs/calendar.md`, 7) | `calendar login-write`, `calendar write N` |
 
 A file for it first goes into the memory of the Pi, never onto the unencrypted card:
 `scp FILE NAME@moss.local:/dev/shm/`. The tunnel for a login, in a second window on the Mac:
@@ -264,6 +265,7 @@ private to one parent.
 | moss shall have another user name | `mossd set username USERNAME` |
 | a calendar less | `mossd calendar show`, `mossd calendar forget N` |
 | moss says it cannot read the calendar | `mossd calendar read`, then the table in `docs/calendar.md`, 6; a new login is `mossd calendar login` |
+| `Eintragen` in `status` says entries wait | the command it names; the reasons are in `docs/calendar.md`, 7 |
 | the backups shall go into Google Drive too | `mossd drive login`: `docs/backup.md`, step 6 |
 | moss says that backups fail or do not arrive | `mossd status` shows which: the backup, the Drive or the Mac. Then the tables in `docs/backup.md`, steps 5 and 6 |
 | the database is broken, or you want an older day back | `mossd restore`, compare the numbers, `mossd swap`. Everything since that backup is missing |

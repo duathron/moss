@@ -109,6 +109,10 @@ the appointments of a calendar stay; remove them in the chat with `Vergiss ...` 
 uv run python -m moss.calendar --db "$D/moss.db" --forget 2
 ```
 
+With a calendar that belongs to the moss account, moss also enters an appointment there after a yes: `Trag am 14.2. um
+10 Uhr den Zahnarzt ein` (`docs/calendar.md`, step 7). The title then stands in Google Calendar in the clear, also that
+of a visit to the doctor, because the parents want to see it there. It never goes to Claude.
+
 ## Principles
 
 - Runs locally. By default no language model is asked: moss understands messages with its own rules and opens no

@@ -94,7 +94,7 @@ Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
-GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes"]
+GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes", "enter"]
 Action = Literal["activate", "forget", "choice"] | StepAction | GatheredKind
 OptionAction = Literal["done", "drop", "move", "wait", "take", "give", "forget", "stock", "did"]
 UndoAction = Literal[
@@ -342,12 +342,24 @@ class AskedGoes(Goes):
 
 
 @dataclass(frozen=True, repr=False)
+class Entering:
+    """An appointment for the calendar of both parents. `at`: "HH:MM", None for a whole day, and then without
+    `minutes`. `is_health`: no word of it ever goes to Claude."""
+
+    title: str
+    day: date
+    at: str | None
+    minutes: int | None
+    is_health: bool
+
+
+@dataclass(frozen=True, repr=False)
 class Gathered:
     """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was. `for_both`:
     these `thoughts` are something done, and after the yes the other parent reads them too."""
 
     kind: GatheredKind
-    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | None
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | Entering | None
     for_both: bool = False
 
 
@@ -358,6 +370,7 @@ _GATHERED: Final[dict[str, Any]] = {
     "care": Care,
     "forget": Gone,
     "goes": AskedGoes,
+    "enter": Entering,
 }
 
 
@@ -1831,6 +1844,8 @@ def _in_form(content: Any) -> Any:
     spans = [content] if isinstance(content, Journey) else []
     if isinstance(content, Care):
         spans = [section for one in content.closings for section in one.sections]
+    if isinstance(content, Entering):
+        return replace(content, title=_text(content.title, 100))
     if any(span.last_on < span.first_on for span in spans):  # the yes could only fail
         raise EntryError from None
     if not isinstance(content, Care):

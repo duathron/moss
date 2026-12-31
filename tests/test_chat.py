@@ -329,7 +329,7 @@ SETTLES |= {("keep.py", "_reminder_option"), ("chat_match.py", "_one"), ("chat_m
 # "Soll ich Jonas erinnern?" and "Soll ich dich erinnern?": moss offers a reminder, and only a yes saves it
 OFFERS = {("chat.py", "_offered"), ("chat_match.py", "_offer"), ("chat_match.py", "_remind_other")}
 # the hooks of these files have the same names, and are no way to a yes or to an offer
-OTHERS = {"chat_match", "chat_choice", "chat_over"}
+OTHERS = {"chat_match", "chat_choice", "chat_over", "chat_enter"}
 
 
 def scan(root: Path) -> list[str]:

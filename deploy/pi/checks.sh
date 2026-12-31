@@ -194,6 +194,27 @@ pruefe_kalender() {
         ist fertig "$KALENDER erlaubt und gelesen"
     fi
 }
+pruefe_eintragen() { # moss enters appointments only if somebody wants it: a login of its own, and one calendar for it
+    local gesehen wie warten
+    ! zu && ! halb || return 0
+    if [[ ! -s $GOOGLE/google-events-token.json ]]; then
+        ist frei "nicht eingerichtet: sudo mossd calendar login-write"
+        return
+    fi
+    gesehen=$(blick backup eintragen) && [[ $gesehen =~ ^(aus|gut|login|refused|unreadable)\ [0-9]+$ ]] || {
+        ist unsichtbar "$NICHT_GELESEN"
+        return
+    }
+    read -r wie warten < <(sag "$gesehen")
+    if [[ $warten == 0 ]]; then warten="nichts wartet"; else warten="$warten warten auf Google"; fi
+    case $wie in
+        aus) ist offen "noch kein Kalender dafür, $warten: sudo mossd calendar show, dann sudo mossd calendar write N" ;;
+        gut) ist fertig "geht, $warten" ;;
+        login) ist kaputt "$warten. Google verlangt eine neue Anmeldung: sudo mossd calendar login-write" ja ;;
+        refused) ist kaputt "$warten. Der Kalender muss dem moss-Konto gehören und für beide erlaubt sein: sudo mossd calendar show" ja ;;
+        *) ist kaputt "$warten. moss versucht es jede halbe Stunde. Jetzt gleich: sudo mossd calendar read" ;;
+    esac
+}
 pruefe_zeichen() {
     local wert=""
     ! zu || return 0

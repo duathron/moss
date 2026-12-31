@@ -1,0 +1,8 @@
+# The chat has something for the calendar: it touches an empty file, and the service that alone reaches Google starts at
+# once. The file stays. What fails, or comes in the last second of a run, is taken by the next run of the timer.
+[Unit]
+Description=moss: something waits for the calendar
+PartOf=moss.target
+
+[Path]
+PathChanged=/var/lib/moss/daten/eintragen

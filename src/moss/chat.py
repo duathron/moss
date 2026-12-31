@@ -43,6 +43,7 @@ from moss import (
     chat_back,
     chat_choice,
     chat_dates,
+    chat_enter,
     chat_facts,
     chat_family,
     chat_forms,
@@ -65,6 +66,7 @@ from moss import (
     scheduler,
     settling,
     state,
+    store,
     sundays,
     thinking,
     visits,
@@ -214,6 +216,8 @@ class _Turn:
     is_kind: bool = False  # only a kind word: whatever moss has asked is still asked
     is_kept: bool = False  # "privat: …", or the answer to a question of moss about such a message
     is_only_a_wish: bool = False  # "das ist privat" and nothing else: no list may go to Claude with it
+    is_entering: bool = False  # it is about an appointment for the calendar: no word of it is in the protocol
+    has_lost_entry: bool = False  # moss has asked for its day or time, and this message is about something else
 
 
 def when_text(at: datetime) -> str:
@@ -370,6 +374,7 @@ def _understood_text(
     # taken long: a yes compares the two. Only a day or an hour of the parent is read by the clock after it.
     now_ts = int(now.timestamp())
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
+    local.here().hold(store.health_titles(conn))
     held = chat_facts.hold(conn, member_id, text, now_ts, is_message=True)
     if held is not None:
         if held == NO_TIME_TEXT:
@@ -470,6 +475,9 @@ def _understood_text(
         if taken is None and is_open:
             if (question := _offer_to_think(conn, member_id, text, now_ts, engine, turn)) is not None:
                 return question, None
+        news = partial(_news, conn, member_id, text, now_ts, turn)
+        if taken is None and (question := _safely(conn, member_id, news, None)) is not None:
+            return question, None
         if taken is None:
             taken = _taken_up(conn, member_id, text, now_ts, understood.reason, found)
         if taken is not None and not taken.is_kept:
@@ -502,6 +510,22 @@ def _understood_text(
         return chat_facts.ask_word(conn, member_id, left, is_open, now_ts, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
+
+
+def _news(conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn) -> str | None:
+    """Shall moss enter the appointment that this message tells of?"""
+    said = chat_enter.offer(conn, member_id, text, now, is_kept=turn.is_kept, stays_here=_stays_here(turn))
+    return None if said is None else _entering(conn, member_id, said, now, turn)
+
+
+def _entering(conn: sqlite3.Connection, member_id: int, said: chat_enter.Said, now: int, turn: _Turn) -> str:
+    """The reply about an appointment for the calendar, and what moss offers instead if it does not belong there."""
+    turn.by, turn.is_entering = "code", True
+    turn.asks |= said.asks
+    turn.is_kept |= said.is_private
+    if said.proposal is None:
+        return said.text
+    return f"{said.text}\n{_offered(conn, member_id, said.proposal, now)}"
 
 
 def _stays_here(turn: _Turn) -> bool:
@@ -571,7 +595,9 @@ def _is_that_time(text: str, thing: str) -> bool:
     told = _TELLS.findall(thinking._fold(_A_CLOCK.sub(" ", text)))
     if _BEFORE_IT.search(whole) is not None or any(word and word not in _TO_ME for word in told):
         return False
-    clause = next((one for one in re.split(r"[,;.!]\s+|\s+und\s+", text) if _A_CLOCK.search(one)), "")
+    # the full stop of a date ("am 14. Februar") ends nothing
+    parted = re.split(r"[,;!]\s+|(?<!\d)\.\s+|\s+und\s+", text)
+    clause = next((one for one in parted if _A_CLOCK.search(one)), "")
     if _TELLS.search(thinking._fold(clause)) is not None:
         return True
     has_the_thing = bool({*chat_dates._keys(thing)} & {*chat_dates._keys(clause)})
@@ -845,6 +871,17 @@ def _new_text(
         text = timed
         if (belongs := _where_it_belongs(conn, member_id, text, now_ts, turn)) is not None:
             return *belongs, True
+    with confirm.undone_on_error(conn, member_id):
+        kept, here = turn.is_kept, _stays_here(turn)
+        enters = chat_enter.claim(conn, member_id, text, now_ts, turn.knew, is_kept=kept, stays_here=here)
+        if enters is not None and enters.is_lost:
+            enters, turn.has_lost_entry = None, True
+        if enters is None and chat_facts.waits_for_a_name(conn, member_id, text, now_ts):
+            # nothing short goes to Claude there, but this one stays on the device anyway
+            enters = chat_enter.offer(conn, member_id, text, now_ts, is_kept=kept, stays_here=here, is_whole=True)
+        if enters is not None:
+            chat_plans.forget_text(member_id)
+            return _entering(conn, member_id, enters, now_ts, turn), None, True
     if (known := chat_state.claim(conn, member_id, text, now_ts, engine)) is not None:
         return known, None, True
     with confirm.undone_on_error(conn, member_id):
@@ -1152,7 +1189,7 @@ def _write_down(
     if was is None or turn.reply is None or turn.is_protocol:
         return None
     asked = _has_asked(conn, member_id, now, turn)
-    is_kept = sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
+    is_kept = turn.is_entering or sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
     heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept)
     texts, is_answer = protocol.note(conn, member_id, now, was, heard), is_bare_answer(text)
     if texts is not None and (before is not None or not is_answer):  # a "nein" by itself says nothing
@@ -1188,6 +1225,8 @@ def _what_waits(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew |
     """What would a yes be for now? In doubt for something else."""
     last, was = receipt.last_text(conn, member_id, now, knew), settling.before(conn, member_id, now, knew)
     if replace(was, thoughts=()) != settling.Before() or chat_facts.asked_at(conn, member_id, now):
+        return "other"
+    if chat_enter.is_waiting(conn, member_id, now, knew):  # for its day, its time or the yes
         return "other"
     if not confirm.waiting(conn, member_id):
         is_over = last is None or (last.kind in ("info", "changed", "back") and last.about != "report")
@@ -1342,6 +1381,10 @@ def respond(
             if (how := _way_out(answered)) is not None:
                 own = answered.saved_id if answered.for_member is None else None
                 turn.said = receipt.LastText("info", now_ts, own, thing=how)
+            elif answered.done is not None and answered.done.kind == "enter":
+                turn.is_entering = True
+                if answered.done.days:
+                    turn.said = receipt.LastText("info", now_ts, about="enter")
         waited = partial(chat_talk.go_on_waiting, conn, member_id, now_ts, engine, send_now)
         more = "\n".join(filter(None, (more, _safely(conn, member_id, waited, None)))) or None
         core = _with_the_mark(conn, member_id, now_ts, turn, core)
@@ -1363,6 +1406,7 @@ def respond(
             is_passed_over = answered.lost == "thoughts" and ((was_offered and not turn.is_unread) or is_kept)
             if turn.is_protocol and not turn.was.thoughts:  # the protocol brings only those back
                 is_passed_over = False
+            is_passed_over |= answered.lost == "enter" and turn.is_entering  # "nein, um 11": asked again
             if not is_passed_over and (answered.lost != "activate" or not (claimed or word)):
                 # the command may have changed something: "Nichts geändert." above its reply would be wrong
                 said = UNDONE_TEXTS[answered.lost]
@@ -1373,6 +1417,8 @@ def respond(
                 reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
+        elif turn.has_lost_entry and not turn.is_entering:
+            reply = f"{UNDONE_TEXTS['enter']}\n{reply}"
         hello = ""  # who is speaking: a message of its own, so that the reply does not drown in it
         if first and not is_help_text:
             rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own

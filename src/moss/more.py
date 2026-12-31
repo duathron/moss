@@ -19,6 +19,7 @@ from moss import (
     chat_away,
     chat_care,
     chat_dates,
+    chat_enter,
     chat_goes,
     chat_head,
     chat_known,
@@ -62,6 +63,7 @@ _ANSWERS: Final = {
     "care": chat_care,
     "forget": chat_known,
     "goes": chat_goes,
+    "enter": chat_enter,
 }
 
 
@@ -183,6 +185,7 @@ def daily(
 ) -> Extra:
     """`is_asked`: the briefing has a question already, besides these blocks."""
     blocks = _Blocks()
+    blocks.read(lambda: chat_enter.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_match.daily(conn, member_id, today, now))
     blocks.read(lambda: chat_goes.daily(conn, member_id, today, now))
     # a step that has waited until today is told in any case, what is left of an old plan has time until tomorrow

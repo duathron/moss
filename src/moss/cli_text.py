@@ -100,6 +100,7 @@ KEPT_PRIVATE_TEXT = "Gut, „{text}“ siehst nur du."
 BACK_HINT = "Doch nicht? Schreib: zurück"
 NOTHING_BACK_TEXT = "Mehr kann ich nicht zurücknehmen."
 NOT_BACK_TEXT = "Das kann ich nicht zurücknehmen."
+NOT_ENTERED_BACK_TEXT = "Lösch den Termin bitte selbst im Google Kalender, ich nehme dort nichts heraus."
 WAY_OUT_TEXT = " Soll es weg, schreib: {how}"
 CHANGE_TEXT = " Ändern geht so: {how}"
 # To an answer that was sent before the question (Signal): nothing happens, the question stays open.
@@ -194,6 +195,7 @@ UNDONE_TEXTS = {
     "away": "Nichts geändert.",
     "care": "Nichts geändert.",
     "goes": "Nichts geändert.",
+    "enter": "Eingetragen ist nichts.",
 }
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."

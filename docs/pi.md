@@ -268,7 +268,7 @@ private to one parent.
 | moss says that backups fail or do not arrive | `mossd status` shows which: the backup, the Drive or the Mac. Then the tables in `docs/backup.md`, steps 5 and 6 |
 | the database is broken, or you want an older day back | `mossd restore`, compare the numbers, `mossd swap`. Everything since that backup is missing |
 | a new version of moss, the one before it, the updates of the month | `mossd update`, `mossd rollback`, `mossd monthly`: next section |
-| read what a parent has reported as misunderstood | `mossd reports`: see below |
+| read what the parents say about moss, or have reported as misunderstood | `mossd reports`: see below |
 | a small language model on the Pi itself, as a help | `mossd model`, to remove it `mossd model remove`: "The small model" below |
 | do the services still see only their own secrets | `mossd check` |
 | all commands | `mossd` alone |
@@ -280,7 +280,19 @@ by hand; do not type that block on the Pi, its paths are those of the Mac. Does 
 (`Es ist nichts zurückgeholt`)? Then the swap was already done: `sudo mossd start`. If it says that the database is
 missing but a part of it still lies there: start nothing, and ask.
 
-**`mossd reports`.** Each parent can write `Protokoll an`. moss then notes their messages and the beginning of its
+**`mossd reports`.** First the feedback of the parents, then what they have reported from their protocol.
+
+Each parent can write `Feedback: Termin wird nicht richtig erkannt` at any time, and moss stores it at once. You see it
+with the newest first: a number, the time, the version of moss, the text with the names replaced, and how moss took the
+message before it: who has understood it, what came of it, and which fixed answer moss gave. The message itself is there
+only if the parent has said `ja` to that. `nichts bekannt` means that there was none in the half hour before, or that
+moss must not say more about it. It is never said who has written it. Feedback that sounds like health, a present or
+something private is marked `(vertraulich, bitte nicht weitergeben)`; `mossd reports --share` leaves the text of it out
+and only counts it, so that output may go to whoever repairs moss. Read it first all the same: the filter does not see
+everything. `mossd status` says how much feedback there is and how much of it is new since your last `mossd reports`.
+After eight weeks it is deleted. The parents see and delete their own with `Feedback`. It is in no backup.
+
+Each parent can also write `Protokoll an`. moss then notes their messages and the beginning of its
 answers for 7 days, with names replaced and without anything it recognises as health, private or a present for one of
 you, and without what a parent has missed in moss (`Gefehlt: …`) and the overview (`Einspielen`). With `melden` a parent
 sees one entry, says `ja`, and only then it stands in `mossd reports`, for eight weeks and without their name. A message
@@ -288,8 +300,9 @@ that moss did not understand and that then became private, a thought for example
 as `nicht verstanden, ohne Text`: without its words it cannot be reported, so it never stands in `mossd reports`. What
 was reported before keeps its text there for the eight weeks. `Protokoll aus` deletes all of it. The protocol is in no
 backup and never leaves the Pi by itself. Whoever has `sudo` could also read what was not reported: please do not. If
-you ever begin with a new database, delete `moss.db.protokoll` beside it too: it knows the parents only by their number,
-and another one could have that number then.
+you ever begin with a new database, delete `moss.db.protokoll` and `moss.db.feedback` beside it too: they know the
+parents only by their number, and another one could have that number then. After a `mossd rollback` to a version from
+before the feedback, that version leaves `moss.db.feedback` alone, so nothing in it is deleted until the next update.
 
 **`mossd status` is good** when bridge and chat are `active`, no line says `FEHLER`, `NICHT`, `AUS` or `FÄLLIG`, and the
 watch has `nichts zu tun`.
@@ -487,6 +500,7 @@ A card that breaks once often does it again. Think of an SSD.
 | `/opt/moss/aktuell` | the program; older versions lie beside it, `/opt/moss/vor-…` names the one before |
 | `/opt/moss/modell`, `/var/cache/moss-modell` | the small model, if you have loaded it; nothing of the family |
 | `/var/lib/moss/daten/moss.db.protokoll` | the voluntary protocol of the parents, if one of them has switched it on |
+| `/var/lib/moss/daten/moss.db.feedback` | what the parents have written as `Feedback: …`, if there was any |
 | `/var/lib/moss/daten/moss.db.vor-…` | the database from before an update, for 7 days |
 | `/etc/moss/monat` | its date is the last `mossd monthly` that came to its end |
 | `/etc/moss/sicherung.asc` | the public key, not secret |

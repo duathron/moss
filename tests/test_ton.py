@@ -12,7 +12,7 @@ import moss
 
 SOURCE = Path(moss.__file__).parent
 SPOKEN = (
-    *("cli_text", "briefing", "settling", "sundays", "visits", "late", "last_time", "more", "protocol"),
+    *("cli_text", "briefing", "settling", "sundays", "visits", "late", "last_time", "more", "protocol", "feedback"),
     *(path.stem for path in SOURCE.glob("chat*.py")),
 )
 OLD = re.compile(

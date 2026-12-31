@@ -38,6 +38,7 @@ Einspielen                                                   how moss has unders
 Ich bin Dienstag bis Donnerstag weg                          a journey: what waits, what the other parent is offered
 Kita zu: 3.5. bis 21.5.                                      closing days, then `Betreuung 3.5. bis 21.5.: Oma`
 Regel: Zu Geburtstagen gibt es Kuchen                        a rule for your plans
+Feedback: Termin wird nicht richtig erkannt                  for whoever looks after moss; `Feedback` shows yours
 Protokoll an                                                 notes what moss understood, for you, then `melden`
 ```
 

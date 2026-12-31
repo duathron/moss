@@ -55,6 +55,7 @@ from moss import (
     chat_talk,
     confirm,
     family,
+    feedback,
     keep,
     local,
     memory,
@@ -204,6 +205,7 @@ class _Turn:
     said: receipt.LastText | None = None
     is_unread: bool = False  # nobody has understood the message
     by: Literal["code", "claude", "nobody", "down"] | None = None  # who has. None: moss did not take it up
+    is_by_small: bool = False  # `by` is "code", but the small model has read it
     asks: bool = False  # moss asks for a piece that is missing
     was: settling.Before = settling.Before()  # of the first two weeks
     reply: str | None = None  # for the protocol
@@ -389,6 +391,7 @@ def _understood_text(
             understood = replace(understood, outcome=brain.by_code(text, now), is_here=False)
             outcome = understood.outcome
     turn.by = "code" if understood.is_here else _BY.get(understood.reason, "code")
+    turn.is_by_small = understood.is_here
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
         turn.by = "code"
     if isinstance(outcome, brain.Offer) and (
@@ -1135,16 +1138,49 @@ def _count(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) -> N
 
 
 def _write_down(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn, was: protocol.Private | None
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    turn: _Turn,
+    was: protocol.Private | None,
+    before: feedback.Last | None,
 ) -> None:
-    """The entry in the protocol of this parent, if they want one. A message about the protocol itself has none."""
+    """The entry in the protocol of this parent, if they want one, and in memory the message to which a `Feedback: …`
+    may belong. A message about the protocol itself is neither."""
     if was is None or turn.reply is None or turn.is_protocol:
         return None
     asked = _has_asked(conn, member_id, now, turn)
     is_kept = sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
     heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept)
-    protocol.note(conn, member_id, now, was, heard)
+    texts, is_answer = protocol.note(conn, member_id, now, was, heard), is_bare_answer(text)
+    if texts is not None and (before is not None or not is_answer):  # a "nein" by itself says nothing
+        by = "small" if turn.is_by_small and turn.by == "code" else turn.by
+        answered = before if is_answer else None
+        feedback.remember(member_id, now, texts[0], turn.reply, by, asked=asked, answered=answered)
     return None
+
+
+def _feedback_text(conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None) -> str | None:
+    """The answer to `Feedback: …`, and to moss's own question about one. Before everything else and outside of
+    `_one_message`: whatever waits for an answer goes on waiting, and nothing here can be meant by `zurück`."""
+    at, is_later = int(now.timestamp()), snooze(one_form(text), now) is not None
+    if (said := feedback.laid_beside(conn, member_id, text, at, knew, is_later=is_later)) is not None:
+        return said
+    return feedback.claim(conn, member_id, text, at, may_ask=partial(_waits_for_nothing, conn, member_id, at, knew))
+
+
+def _waits_for_nothing(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
+    """Would a yes now be for nothing else? In doubt it would: after a start nobody knows."""
+    last, was = receipt.last_text(conn, member_id, now, knew), settling.before(conn, member_id, now, knew)
+    return (
+        last is not None
+        and last.kind in ("info", "changed", "back")
+        and last.about != "report"
+        and not confirm.waiting(conn, member_id)
+        and not chat_facts.asked_at(conn, member_id, now)
+        and was == settling.Before()
+    )
 
 
 def _protocol_text(conn: sqlite3.Connection, member_id: int, about: protocol.Reply, now: int, turn: _Turn) -> str:
@@ -1182,11 +1218,12 @@ def _one_message(conn: sqlite3.Connection, member_id: int, text: str, now: int, 
     """All that is changed in here belongs together for `zurück`, and the reply is the last text of moss afterwards."""
     is_kept = chat_plans.is_to_keep(text, chat_plans.called(conn, member_id))
     turn, was = _Turn(knew, is_kept=is_kept), protocol.before(conn, member_id, now)
+    before = feedback.take_last(member_id)
     with memory.one_operation(conn, member_id):
         yield turn
     _note_reply(conn, member_id, now, turn)
     _safely(conn, member_id, partial(_count, conn, member_id, now, turn), None)
-    _safely(conn, member_id, partial(_write_down, conn, member_id, text, now, turn, was), None)
+    _safely(conn, member_id, partial(_write_down, conn, member_id, text, now, turn, was, before), None)
 
 
 def respond(
@@ -1202,6 +1239,8 @@ def respond(
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
     local.here().begin()
+    if (about_moss := _feedback_text(conn, member_id, msg.text, now, knew)) is not None:
+        return [Outbound(msg.sender, about_moss)]
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
     with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:

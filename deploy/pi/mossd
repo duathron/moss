@@ -61,7 +61,8 @@ HILFE='sudo mossd COMMAND
   update                   eine neue Version von moss holen: erst ansehen, dann ja oder nein
   rollback                 zurück zur Version vor dem letzten Update
   monthly                  einmal im Monat: Signal-Brücke, Python und System erneuern
-  reports                  lesen, was Eltern aus ihrem Protokoll gemeldet haben
+  reports [--share]        lesen, was Eltern als Feedback geschrieben oder aus ihrem Protokoll gemeldet haben,
+                           mit --share ohne vertrauliches Feedback, zum Weitergeben
   check                    prüfen, ob die Dienste voneinander getrennt sind'
 
 # ---- tools
@@ -333,6 +334,10 @@ status() {
     wert=$(readlink "${HIER%/deploy/pi}" || true)
     sag "Version:          $(version "${wert##*/}")"
     zeile Claude-Freigabe freigabe
+    if offen; then
+        wert=$(moss chat moss.admin --db "$DB" feedback 2>/dev/null) || wert="nicht lesbar"
+        [[ -z $wert ]] || sag "Feedback:         $wert"
+    fi
     if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
         read -r wert </sys/class/thermal/thermal_zone0/temp
         sag "Hitze:            $((wert / 1000)) °C (ab 80 bremst der Pi)"

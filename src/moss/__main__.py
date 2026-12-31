@@ -39,7 +39,21 @@ if __name__ == "__main__":
     crash.end_on_sigterm()
     crash.hear_a_stop()
 
-from moss import access, chat, chat_facts, chat_match, chat_plans, late, local, memory, notify, pilot, thinking, words
+from moss import (
+    access,
+    chat,
+    chat_facts,
+    chat_match,
+    chat_plans,
+    feedback,
+    late,
+    local,
+    memory,
+    notify,
+    pilot,
+    thinking,
+    words,
+)
 from moss.alive import after, is_taken
 from moss.app import run
 from moss.audit import record
@@ -222,7 +236,8 @@ def connect(
         if isinstance(msg, Refused):
             yield Outbound(msg.sender, above + msg.reply)
             return
-        if (instead := late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))) is not None:
+        instead = late.other_day(sent_at, at, is_answer=chat.is_bare_answer(msg.text))
+        if instead is not None and feedback.meant(msg.text, int(at.timestamp())) is None:  # there is no day in that
             yield Outbound(msg.sender, instead)
             return
 

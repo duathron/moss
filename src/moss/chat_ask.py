@@ -263,7 +263,7 @@ class _Thing:
 
     def named(self, after: str = "") -> str:
         """`after`: what is told about it. The number of a step stands behind all of it."""
-        of = f", {self.of}" if self.of else ""
+        of = "" if briefing._same(self.label, self.of) else f", {self.of}"
         return numbered(f"{self.label}{of}{after}", self.number if self.is_step else None)
 
     def place(self, first: date, last: date) -> date | None:

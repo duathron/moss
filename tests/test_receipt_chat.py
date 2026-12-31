@@ -579,7 +579,7 @@ def test_b34_the_numbers_in_the_texts_come_from_the_constants() -> None:
     high = scheduler.SNOOZE_MAX_SECONDS // 3600
     assert f"Sagst du nichts dazu, sind es {minutes} Minuten." in cli_text.SNOOZE_UNCLEAR_TEXT
     assert f"Es geht von {low} Minuten bis {high} Stunden, zum Beispiel" in cli_text.SNOOZE_UNCLEAR_TEXT
-    assert f"nach {minutes} Minuten noch einmal" in cli_text.HELP_TEXT
+    assert f"nach {minutes} Minuten noch einmal" in cli_text.HELP_ALL_TEXT
 
 
 def test_b34_null_control_the_derivation_sees_a_changed_constant(monkeypatch: pytest.MonkeyPatch) -> None:

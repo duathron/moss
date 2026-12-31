@@ -55,6 +55,7 @@ from moss.channel import NotSent, Outbound, Sender
 from moss.cli_text import CLAUDE_NOTICE
 from moss.lookahead import Lookahead, Thinking
 from moss.scheduler import AWAITING_SECONDS, BEFORE_WEEK, EVENING, LAST_CALL, TZ
+from moss.structure import below
 from moss.thinking import Connection, Leftover
 
 log = logging.getLogger(__name__)
@@ -436,7 +437,7 @@ class Round:
             state.first_contact(self._conn, member, now)
 
         if text is not None:
-            text += f"\n{CLAUDE_NOTICE}" if self._thinking.is_on else ""
+            text = below(text, CLAUDE_NOTICE if self._thinking.is_on else "")
             self.deliver(member, "greeting", 0, text, at, done)
 
     def _tell_expired(self, member: int, at: datetime) -> None:
@@ -483,7 +484,8 @@ class Round:
                 memory.set_marker(self._conn, "sending", _NOTHING)
                 return
             thing = number if kind in ("followup", "rhythm") else None
-            receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing))
+            who = chat_plans.who_question(text)
+            receipt.note_text(member, receipt.LastText(_LAST.get(kind, "other"), now, thing, asks_who=who))
             settling.passed(self._conn, member, now)  # a question in this very message is noted by `done`
             self._not_noted[message] = tried + 1
             self._note(message, done, sent=True)
@@ -754,7 +756,7 @@ class Round:
                 continue
             if kind == "followup":
                 text = briefing.followup_text(self._conn, member, items, today)
-                text += "" if notes is None else f"\n{notes[1]}"
+                text = below(text, None if notes is None else notes[1])
             else:
                 text = briefing.rhythm_text(items, at)
             self.deliver(member, kind, items[0].number, text, at, note)

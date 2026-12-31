@@ -62,7 +62,7 @@ def test_t25_an_unseen_plan_is_shown_and_not_planned(w: World, marked: tuple[int
     number = add(w.conn, plan(steps=(step(owner="both"),)))
     if marked:
         seen(w.conn, number, *marked)
-    assert say(w, f"ja {number}") == f"{UNSEEN_TEXT}\n{shown(w, number)}"
+    assert say(w, f"ja {number}") == f"{UNSEEN_TEXT}\n\n{shown(w, number)}"
     assert status(w, number) == "proposed"
     assert memory.marks(w.conn, M1, "shown") == {number: "2027-01-15"}
     assert say(w, f"ja {number}") == "Gut, „Laternenfest“ ist eingeplant."
@@ -99,7 +99,7 @@ def test_t25_the_question_about_a_reminder_is_dropped_and_that_is_said(w: World)
     number = add(w.conn, plan())
     say(w, SENTENCE)
     reply = say(w, f"ja {number}")
-    assert reply == f"Die Erinnerung von eben ist nicht gespeichert.\n{UNSEEN_TEXT}\n{shown(w, number)}"
+    assert reply == f"Die Erinnerung von eben ist nicht gespeichert.\n{UNSEEN_TEXT}\n\n{shown(w, number)}"
     assert (w.pending(), w.reminders(), status(w, number)) == ([], [], "proposed")
 
 
@@ -148,21 +148,21 @@ def test_t27_several_are_listed_the_youngest_first(w: World) -> None:
     a, b = (seen(w.conn, add(w.conn, plan(title))) for title in ("Fasching", "Flohmarkt"))
     before = dump(w.conn)
     assert nothing_decided(w, before, "ja") == (
-        f"Schreib bitte die Nummer dazu:\nja {b}: „Flohmarkt“\nja {a}: „Fasching“"
+        f"Schreib bitte die Nummer dazu\n\n• ja {b}: „Flohmarkt“\n• ja {a}: „Fasching“"
     )
     assert nothing_decided(w, before, "nein") == (
-        f"Schreib bitte die Nummer dazu, wenn du den ganzen Vorschlag meinst:\n"
-        f"nein {b}: „Flohmarkt“\nnein {a}: „Fasching“"
+        f"Schreib bitte die Nummer dazu, wenn du den ganzen Vorschlag meinst\n\n"
+        f"• nein {b}: „Flohmarkt“\n• nein {a}: „Fasching“"
     )
 
 
 def test_t27_more_than_five_are_not_all_listed(w: World) -> None:
     numbers = [seen(w.conn, add(w.conn, plan(f"Fest {n}"))) for n in range(6)]
     lines = say(w, "ja").split("\n")
-    assert [line.partition(":")[0] for line in lines[1:6]] == [f"ja {n}" for n in reversed(numbers[1:])]
-    assert lines[6:] == ["Es gibt noch mehr. Alles mit Nummer zeigt: zeig."]
+    assert [line.partition(":")[0] for line in lines[2:7]] == [f"• ja {n}" for n in reversed(numbers[1:])]
+    assert lines[7:] == ["", "Es gibt noch mehr. Alles mit Nummer zeigt: zeig."]
     set_status(w.conn, numbers[0], "rejected")
-    assert len(say(w, "ja").split("\n")) == 6
+    assert len(say(w, "ja").split("\n")) == 7
 
 
 @pytest.mark.parametrize("case", ["unseen", "other parent", "private", "closed", "past", "no plan"])

@@ -172,9 +172,7 @@ def test_z4_a_morning_and_a_sunday_through_the_real_entry(tmp_path: Path) -> Non
     assert "Gut, „Laternenfest“ ist eingeplant." in start(path, f"{today} 12:00", f"zeig {number}", f"ja {number}")
     assert start(path, f"{first} 06:44") == ""
     morning = start(path, f"{first} 06:45")
-    assert (
-        morning.startswith("Guten Morgen. Heute, ") and "Laterne basteln (Laternenfest), macht noch niemand" in morning
-    )
+    assert morning.startswith("Guten Morgen. Heute ist ") and "\n• Laterne basteln, Laternenfest (" in morning
     assert start(path, f"{first} 06:50") == ""  # once
 
 
@@ -182,7 +180,7 @@ def test_z4_the_sunday_evening_comes_without_a_door_and_without_a_release(tmp_pa
     path = family(tmp_path)
     assert start(path, "2027-02-07 17:59").startswith(HELLO)
     week = start(path, "2027-02-07 18:30")
-    assert week.startswith("Eure Woche, Mo 08.02. bis So 14.02.")
+    assert week.startswith("Eure Woche, 8. bis 14. Februar")
     assert week.count("Eure Woche") == 1  # Jonas is not at this terminal: nothing for him is printed here
     assert "Claude ist nicht eingeschaltet" in week and "nicht alles durchdenken" not in week  # nothing ran at 17:00
     assert start(path, "2027-02-07 18:31") == ""

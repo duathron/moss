@@ -20,10 +20,11 @@ ASK = f"Soll ich dich am {WHEN} an „{TEXT}“ erinnern?"
 SAVED = f"Gut, ich erinnere dich am {WHEN}: „{TEXT}“."
 DROPPED = "Das war kein ja und kein nein, darum ist nichts gespeichert.\n"
 FIRST = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
-    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Was dich an mir stört, schreib so: Feedback: …\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n\n"
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden.\n\n"
+    "• Stimmt etwas nicht, schreib: zurück\n"
+    "• Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "• Was dich an mir stört, schreib so: Feedback: …\n\n"
     "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 RESUMED = "Da bin ich wieder. Was gewartet hat, kommt gleich."
@@ -269,7 +270,7 @@ def test_p9d_dropped_gets_the_dropped_prefix_inside_the_notice(fresh: World) -> 
 
 def test_p9e_hilfe_with_a_pending_offer_is_not_greeted_twice(fresh: World) -> None:
     offer(fresh)
-    assert say(fresh, "Hilfe", delay=1) == DROPPED + HELP_TEXT
+    assert say(fresh, "Hilfe", delay=1) == f"{DROPPED}\n{HELP_TEXT}"
     assert fresh.state() == (None, NOW + 1)
 
 

@@ -43,6 +43,7 @@ from moss import (
 from moss.memory import Entry, EntryError, Fact, Rhythm, Stock, Word
 from moss.scheduler import TZ
 from moss.store import Asking, Topic, TopicState
+from moss.structure import below
 from moss.words import is_known
 
 BASE: Final[tuple[Topic, ...]] = ("self", "partner", "children", "institutions", "animals", "address", "paper")
@@ -736,10 +737,10 @@ def _enter(
     for number, was in numbers.items():
         entry = _still_open(conn, member_id, number, now)
         if entry is not None:
-            return "\n".join([*lines, _confirm(conn, member_id, entry, now, answers=asking is not None, was=was)])
+            return below(*lines, _confirm(conn, member_id, entry, now, answers=asking is not None, was=was))
     if asking is not None and asking.mode == "round" and all_known:
         lines += _go_on(conn, member_id, _question(asking), now)
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def enter_beside(
@@ -953,7 +954,7 @@ def _after_answer(conn: sqlite3.Connection, member_id: int, answered: confirm.An
         left = store.asking(conn, member_id)
         if named and left is not None and left.mode == "stopped":
             _end(conn, member_id, now, let_go=True)
-        return "\n".join(lines)
+        return below(*lines)
     return None
 
 
@@ -972,7 +973,7 @@ def _after_forgetting(conn: sqlite3.Connection, member_id: int, now: int) -> str
     if asking.mode == "single":
         _end(conn, member_id, now)
         return None
-    return "\n".join(_return_to(conn, member_id, _question(asking), now))
+    return below(*_return_to(conn, member_id, _question(asking), now))
 
 
 def _for_the_order(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Asking | None:
@@ -1110,7 +1111,7 @@ def _keep_as_thought(conn: sqlite3.Connection, member_id: int, half: _Half, now:
     from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
 
     offer = chat_over.offer(conn, member_id, half.said, now, "asked")
-    return "\n".join(filter(None, (_NOT_COUNTED_TEXT.format(name=cli_text.quote(half.part.thing)), offer)))
+    return below(_NOT_COUNTED_TEXT.format(name=cli_text.quote(half.part.thing)), offer)
 
 
 def _from_tonight(
@@ -1146,10 +1147,10 @@ def _was_useful(conn: sqlite3.Connection, member_id: int, useful: bool) -> str:
 
 def _begin(conn: sqlite3.Connection, member_id: int, now: int, *, hello: bool) -> str:
     if not hello:
-        return "\n".join(_next(conn, member_id, now, None))
+        return below(*_next(conn, member_id, now, None))
     left = _open_questions(conn, member_id)
     if any(topic in BASE for topic, _ in left):
-        return "\n".join([cli_text.HELLO_TEXT, *_next(conn, member_id, now, None)])
+        return below(cli_text.HELLO_TEXT, *_next(conn, member_id, now, None))
     return cli_text.HELLO_TEXT + _more(left)
 
 
@@ -1165,8 +1166,8 @@ def _skip(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         _end(conn, member_id, now)
         return lead
     if _is_gone(question):
-        return "\n".join([lead, *_next(conn, member_id, now, question)])
-    return "\n".join([_leave(conn, member_id, question, lead, now), *_next(conn, member_id, now, question)])
+        return below(lead, *_next(conn, member_id, now, question))
+    return below(_leave(conn, member_id, question, lead, now), *_next(conn, member_id, now, question))
 
 
 def _stop(conn: sqlite3.Connection, member_id: int, now: int) -> str:
@@ -1175,7 +1176,7 @@ def _stop(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         return cli_text.NO_QUESTION_TEXT
     stays = _stays(conn, member_id, asking, now)
     _end(conn, member_id, now)
-    return "\n".join([*stays, cli_text.ENDED_TEXT])
+    return below(*stays, cli_text.ENDED_TEXT)
 
 
 def _stays(conn: sqlite3.Connection, member_id: int, asking: Asking, now: int) -> list[str]:
@@ -1189,7 +1190,7 @@ def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str,
     """The message is no sentence and no command, and a question is open: it is the answer, or it does not fit."""
     question = _question(asking)
     if asking.mode == "round" and _is_gone(question):  # the other parent has forgotten that person meanwhile
-        return "\n".join(_next(conn, member_id, now, question))
+        return below(*_next(conn, member_id, now, question))
     read = chat_facts.answer_to(asking.topic, text, _today(now))
     if read == "none" and not _is_none_of(asking.topic, text):
         read = chat_facts.Hint(cli_text.ANSWER_HINTS[asking.topic], asking.topic)
@@ -1198,7 +1199,7 @@ def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str,
     if read == "none":
         _close(conn, member_id, question, "none", now)
         if asking.mode == "round":
-            return "\n".join([cli_text.SKIPPED_TEXT, *_next(conn, member_id, now, question)])
+            return below(cli_text.SKIPPED_TEXT, *_next(conn, member_id, now, question))
         _end(conn, member_id, now)
         return cli_text.SKIPPED_TEXT
     # an empty message says nothing, and a bare word was for another question, for example about a reminder
@@ -1210,9 +1211,9 @@ def _answer(conn: sqlite3.Connection, member_id: int, asking: Asking, text: str,
         return read.text
     left = _give_up(conn, member_id, question, now)
     if asking.mode == "round":
-        return "\n".join([*left, *_next(conn, member_id, now, question)])
+        return below(*left, *_next(conn, member_id, now, question))
     _end(conn, member_id, now)
-    return "\n".join(left) or cli_text.SKIPPED_TEXT
+    return below(*left) or cli_text.SKIPPED_TEXT
 
 
 def _is_none_of(topic: Topic, text: str) -> bool:
@@ -1252,7 +1253,7 @@ def _not_yes_or_no(conn: sqlite3.Connection, member_id: int, entry: Entry, askin
         lines += _return_to(conn, member_id, question, now) if is_between else _next(conn, member_id, now, question)
     else:
         _end(conn, member_id, now)
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def is_asking(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
@@ -1330,7 +1331,7 @@ def handle(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: 
         if (short := runs_out(conn, member_id, text, now, is_told=True)) is not None:
             from moss import chat_over  # here, not above: `chat_over` itself imports `chat_facts`
 
-            return "\n".join(filter(None, (short[0], chat_over.once_more(short[1]))))
+            return below(short[0], chat_over.once_more(short[1]))
         return _tell(conn, member_id, chat_facts.how_to_tell(), now)
     if wish.intent == "wissen zeigen":
         return chat_known.show(conn, member_id, wish.text, now)

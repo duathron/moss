@@ -149,7 +149,7 @@ def test_the_calendar_from_google_stands_in_the_briefing(world: Google) -> None:
     assert world.run("--allow", "1", "--for", "both")[0] == 0
     world.asked.clear()
     assert world.run("--read") == (0, "Kalender 1: 1 Termine, Einladungen weggelassen: 1\n")
-    assert world.briefing("2027-02-22 06:45")[M2].endswith("Termin: 15:30 „Elterngespräch“")
+    assert world.briefing("2027-02-22 06:45")[M2].endswith("\n\nTermine\n• 15:30 Elterngespräch")
     keys, events = world.asked
     assert keys[:3] == ("POST", "oauth2.googleapis.com", "/token")
     client = {"client_id": ["1-x.apps.example"], "client_secret": ["client-geheim"]}
@@ -284,7 +284,7 @@ def test_19_a_refused_login_is_told_the_next_morning(world: Google, status: int)
     assert world.briefing("2027-02-22 06:45") == {M1: text, M2: text}
     assert world.briefing("2027-02-23 06:45")[M1] == text  # every morning
     with_date = world.briefing("2027-02-24 06:45")[M1]
-    assert with_date.startswith("Guten Morgen. Heute, Mi 24.02.:\nTermin: 15:30 „Elterngespräch“\nDen Kalender ")
+    assert with_date.startswith("Guten Morgen. Heute ist Mittwoch, 24.02.\n\nDen Kalender ")
     world.keys = OSError()  # without a network nobody knows that the login is good again
     assert world.run("--read")[0] == 4 and problems(world) == ["login"]
     world.keys, world.api = Reply(200, KEYS), Reply(404)  # but now it is
@@ -329,7 +329,7 @@ def test_the_week_says_it_too_and_does_not_say_that_nothing_is_on(world: Google)
     assert world.run("--allow", "1", "--for", "both")[0] == 0
     text = world.briefing("2027-02-21 18:00")[M1]
     said = "Den Kalender konnte ich noch nicht lesen, Termine können fehlen. Schau bitte selbst hinein."
-    assert text.startswith(f"Eure Woche, Mo 22.02. bis So 28.02.\n\n{said}\n\n") and "steht nichts an" not in text
+    assert text.startswith(f"Eure Woche, 22. bis 28. Februar\n\n{said}\n\n") and "steht nichts an" not in text
 
 
 def test_only_who_may_see_the_calendar_is_told(world: Google) -> None:

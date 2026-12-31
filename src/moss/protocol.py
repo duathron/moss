@@ -51,9 +51,10 @@ from moss import (
     sundays,
     thinking,
 )
-from moss.cli_text import CLAUDE_NOTICE, HELP_TEXT, quote
+from moss.cli_text import CLAUDE_NOTICE, HELP_ALL_TEXT, HELP_TEXT, quote
 from moss.only_own import Private, Topics, tells
 from moss.scheduler import TZ
+from moss.structure import Part, message
 from moss.visible import one_form
 
 if TYPE_CHECKING:
@@ -66,13 +67,16 @@ MAX_REPLY: Final = 300
 LISTED: Final = 6  # entries in the answer to `Protokoll`
 _SHORT: Final = 110  # characters of each text in it
 
-ON_TEXT: Final = (
-    "Dein Protokoll ist an. Ich notiere jede Nachricht von dir mit Uhrzeit, ob ich sie verstanden habe und den Anfang "
-    "meiner Antwort, 7 Tage lang. Namen ersetze ich. Gesundheit, Privates, Geschenke für einen von euch und was dir "
-    "gefehlt hat lasse ich aus.\n"
-    "Wer den Pi verwaltet, kann es technisch lesen. Umschriebene Gesundheit und Geschenke erkennt der "
-    "Filter nicht immer.\n"
-    "Ansehen: Protokoll. Falsch verstanden: melden. Ausschalten und sofort löschen: Protokoll aus"
+ON_TEXT: Final = message(
+    "Dein Protokoll ist an",
+    [
+        "Ich notiere jede Nachricht von dir mit Uhrzeit, ob ich sie verstanden habe und den Anfang meiner Antwort, 7 "
+        "Tage lang. Namen ersetze ich. Gesundheit, Privates, Geschenke für einen von euch und was dir gefehlt hat "
+        "lasse ich aus.",
+        "Wer den Pi verwaltet, kann es technisch lesen. Umschriebene Gesundheit und Geschenke erkennt der Filter nicht "
+        "immer.",
+        Part("", ["Ansehen: Protokoll", "Falsch verstanden: melden", "Ausschalten und sofort löschen: Protokoll aus"]),
+    ],
 )
 OFF_TEXT: Final = "Dein Protokoll ist aus. Einträge und Meldungen von dir sind gelöscht."
 FEEDBACK_STAYS_TEXT: Final = " Dein Feedback bleibt. Ansehen und löschen: Feedback"
@@ -98,7 +102,7 @@ NO_TEXT_LEFT_TEXT: Final = (
 ALREADY_TEXT: Final = "Nummer {n} ist schon gemeldet."
 QUESTION_TEXT: Final = (
     "Genau das würde ich aufheben, acht Wochen lang, für den, der den Pi verwaltet, auch wenn du "
-    "den Satz später als Gedanken aufhebst:\n{entry}\nSoll ich Nummer {n} melden?"
+    "den Satz später als Gedanken aufhebst:\n\n{entry}\n\nSoll ich Nummer {n} melden?"
 )
 REPORTED_TEXT: Final = "Nummer {n} ist gemeldet. Wieder löschen: Protokoll aus. Das löscht dein ganzes Protokoll."
 NOT_REPORTED_TEXT: Final = "Gut, ich melde nichts."
@@ -111,6 +115,7 @@ ONCE_MORE_TEXT: Final = "Noch offen: Soll ich mir {thoughts} als Gedanken merken
 # Not one that is about health, a present or something private: such an answer has to be recognised.
 _SPOKEN: Final = (
     cli_text.HELP_TEXT,
+    cli_text.HELP_ALL_TEXT,
     cli_text.CLAUDE_NOTICE,
     cli_text.FIRST_CONTACT_TEXT,
     cli_text.WELCOME_TEXT,
@@ -260,7 +265,7 @@ _SPOKEN: Final = (
     sundays.AGAIN_TEXT,
     PASSED_TEXT,
 )
-_SHOWN: Final = {HELP_TEXT: "(die Hilfe)", CLAUDE_NOTICE: ""}  # too long for an entry
+_SHOWN: Final = {HELP_TEXT: "(die Hilfe)", HELP_ALL_TEXT: "(die Hilfe)", CLAUDE_NOTICE: ""}  # too long for an entry
 _SENTENCES: Final = re.compile(r"\n|(?<=[^\W\d][.?!])\s+")  # not behind the number in "am 5. Juli"
 
 
@@ -315,6 +320,11 @@ _NUMBERS: Final = re.compile(  # of its entries, in a list; a phone number has m
 )
 
 
+# A line in which a title can stand without quotation marks: in a list, or with its number in brackets behind it. A
+# sentence has them around everything that is not of moss.
+_WITH_A_TITLE: Final = re.compile(r"^(?:(?:•|[a-z]\)|\d+) .*|.*\(\d+\)\W*|.*[^“] \(\d+\).*)$", re.MULTILINE)
+
+
 @cache
 def _vocabulary() -> frozenset[str]:
     """The words with a capital that moss itself uses: from its fixed sentences, but nothing that they have in quotes or
@@ -325,10 +335,11 @@ def _vocabulary() -> frozenset[str]:
 
 
 def _own_and_others(text: str, people: frozenset[str]) -> Iterator[tuple[str, bool]]:
-    """A part of the answer in pieces: is this one a word of moss itself? What stands in quotes never is, and no word in
-    a name of the family. Whatever moss does not know as its own goes through the filter."""
+    """A part of the answer in pieces: is this one a word of moss itself? What stands in quotes never is, nor in a line
+    that can have a title without them: cut at a word like "Familie", a name would look like none. And no word in a name
+    of the family. Whatever moss does not know as its own goes through the filter."""
     at = 0
-    quoted = [found.span() for found in _IN_QUOTES.finditer(text)]
+    quoted = [found.span() for pattern in (_IN_QUOTES, _WITH_A_TITLE) for found in pattern.finditer(text)]
     words = [found for found in _CAPITAL.finditer(text) if found[0] in _vocabulary()]
     for found in sorted((*words, *_NUMBERS.finditer(text)), key=lambda one: one.start()):
         is_quoted = any(start <= found.start() < end for start, end in quoted)
@@ -362,7 +373,7 @@ _COUNTS: Final = re.compile(
 _COUNTED: Final = re.compile(  # "Deine Erinnerungen: 2", but no day and no clock time
     r"\b(?:Schritte|Vorhaben|Pläne|Erinnerungen|Einträge|Dinge|Sachen|Termine|Vorschläge): \d+\b(?![.:]\d| Uhr)"
 )
-_LIST_LINES: Final = 3  # so many line breaks: a list, and what is private can be one of its lines
+_LIST_LINES: Final = 4  # so many lines, without the empty ones: a list, and what is private can be one of them
 
 
 # What the messages of the last day were about that were left out for their own words. Only in memory: the next one is
@@ -482,7 +493,9 @@ def _filtered(
         return None
     if not heard.is_unread and tells(both, after.gathered, people):
         return None
-    if was.kept and (reply.count("\n") >= _LIST_LINES or _COUNTS.search(folded[1]) or _COUNTED.search(reply)):
+    if was.kept and (
+        sum(map(bool, reply.split("\n"))) >= _LIST_LINES or _COUNTS.search(folded[1]) or _COUNTED.search(reply)
+    ):
         return None
     today = datetime.fromtimestamp(now, TZ).date()
     said = frozenset(chat_plans._words(heard.text))
@@ -518,7 +531,7 @@ def _filtered(
     answer = "".join(
         _SHOWN.get(text, text) if is_own or not text.strip() else _in_place(text, next(rests)) for text, is_own in parts
     )
-    return protocol_file.cut(message, MAX_TEXT), protocol_file.cut(answer, MAX_REPLY)
+    return protocol_file.cut(message, MAX_TEXT), protocol_file.cut(answer.strip(), MAX_REPLY)
 
 
 # ---- one message -------------------------------------------------------------------------------------------------
@@ -711,7 +724,11 @@ def _listed(entries: list[protocol_file.Entry]) -> str:
     last = entries[:LISTED]
     head = "Dein Protokoll" if len(last) == len(entries) else f"Dein Protokoll, die letzten {len(last)}"
     end = "Falsch verstanden? Schreib: melden und die Nummer"
-    return "\n".join([f"{head}. Namen sind ersetzt.", *(one.lines(_SHORT) for one in reversed(last)), end])
+    blocks: list[Part | str] = []
+    for one in reversed(last):
+        what, *texts = one.lines(_SHORT).split("\n")
+        blocks.append(Part(what, texts) if texts else what)
+    return message(head, ["Namen sind ersetzt.", *blocks], end)
 
 
 def _switched(conn: sqlite3.Connection, member_id: int, on: bool, now: int) -> Reply:

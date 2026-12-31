@@ -157,7 +157,7 @@ def test_what_begins_early_is_told_the_evening_before_it_matters(world: Shared) 
     world.home("Trag Kinderarzt am 10.2. um 8 Uhr ein")
     world.home("ja")
     for text in world.briefing("2027-02-09 06:45").values():
-        assert "Morgen früh: 08:00 „Kinderarzt“, 08:59 „Waldtag“" in text and "Friseur" not in text
+        assert "\n\nMorgen früh\n• 08:00 Kinderarzt\n• 08:59 Waldtag\n" in f"{text}\n" and "Friseur" not in text
 
 
 @pytest.mark.parametrize("is_marked", [True, False])

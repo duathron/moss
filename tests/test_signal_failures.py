@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from memory_world import add, plan, set_status, step
 from signal_world import JONAS, MIKA, Bridge, data, item, text
-from test_agenda import at
+from test_agenda import at, d
 from test_signal import home as home  # a fixture
 from test_signal_chat import RECEIPTS, SAVED, SAVED_ROWS, SENTENCE, Chat, J, M
 from test_signal_chat import chat as chat  # a fixture
@@ -21,7 +22,7 @@ from test_signal_crossed import GIFT, moved_plan, parents, proposed, restart, st
 from test_signal_crossed import fresh as fresh  # a fixture
 from test_smoke import enrolled
 
-from moss import auth, backup, memory, notify, scheduler
+from moss import auth, backup, memory, notify, receipt, scheduler
 from moss.channel import NotSent
 from moss.channels.signal import BridgeError
 from moss.cli_text import FIRST_CONTACT_TEXT, QUOTED_GONE_TEXT, QUOTED_SEVERAL_TEXT
@@ -921,6 +922,117 @@ def test_a_reply_to_something_else_counts_like_no_reply(chat: Chat, quote: Any) 
     chat.reminder(M, "Laterne", "01-15 09:00")
     chat.go("01-15 09:00")
     assert "Danke, „Laterne“ ist erledigt" in chat.get("01-15 09:01", reply("erledigt", quote))[0]
+
+
+def two_steps(chat: Chat) -> tuple[int, int]:
+    """One step for today and one for next month. Their numbers."""
+    today, later = step("Ort buchen", due_on=d("01-15")), step("Kuchen backen", due_on=d("02-19"))
+    number = add(chat.conn, plan("Fest", target_on=d("02-20"), steps=(today, later)), by=M)
+    set_status(chat.conn, number, "active", by=M)
+    first, second = memory.entry(chat.conn, M, number).content.steps  # type: ignore[union-attr]
+    return first.id, second.id
+
+
+def is_done(chat: Chat, *numbers: int) -> list[bool]:
+    return [memory.find_step(chat.conn, M, n)[-1].status == "done" for n in numbers]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("line", "counts"),
+    [
+        ("{0} „Ort buchen“ („Fest“), bis Fr 15.01., macht noch niemand", True),  # as moss wrote until W12
+        ("• Ort buchen, Fest, bis Fr 15.01. ({0})", True),
+        ("• 09:30 „Zahnarzt ({0})“", False),  # what somebody else has written is no number of moss
+        ("Fr 15.01.: 09:{0:02} „Zahnarzt“", False),  # and the minutes are none
+        ("• 09:30 „Zahnarzt ({0})", False),  # nor if the quote ends inside the title
+        ("Eure Woche\n\n• Ort buchen, Fest, bis Fr 15.01. ({0})\n\nHeute", False),  # the rest may be cut away
+        ("Das ist jetzt dran\n• Ort buchen, Fest ({0})\n• Kuchen ba…", False),
+    ],
+)
+def test_a_reply_to_one_line_settles_its_step_in_the_old_form_and_in_the_new(
+    chat: Chat, line: str, counts: bool
+) -> None:
+    now, later = two_steps(chat)
+    chat.get("01-15 09:00", reply("erledigt", line.format(now)))
+    assert is_done(chat, now, later) == [counts, False]
+
+
+@pytest.mark.parametrize("word", ["ok", "👍"])
+def test_an_ok_to_a_quote_settles_only_what_moss_has_spoken_of(chat: Chat, word: str) -> None:
+    now, later = two_steps(chat)
+    chat.go("01-15 18:00")
+    [evening] = [said for said in chat.to(MIKA) if "Heute noch offen" in said]
+    for quote in (evening, f"• Ort buchen, Fest, bis Fr 15.01. ({now})"):  # both only say that it is open
+        chat.get("01-15 18:05", reply(word, quote))
+        assert is_done(chat, now, later) == [False, False], quote
+    chat.get("01-15 18:06", reply(word, f"Ist „Ort buchen“ ({now}) erledigt?"))
+    assert is_done(chat, now, later) == [True, False]
+
+
+def test_who_takes_it_is_answered_with_a_bare_word(chat: Chat) -> None:
+    """Only after that very question: quoted, or the last message of moss."""
+    now, later = two_steps(chat)
+    third, _ = two_steps(chat)
+
+    def owners() -> list[str]:
+        return [memory.find_step(chat.conn, M, n)[-1].owner for n in (now, later, third)]  # type: ignore[index]
+
+    chat.get("01-15 06:30", text("ich"))
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    assert f"• Wer übernimmt {now} und {third}? Zum Beispiel: ich {now} oder der andere {third}" in morning
+    noted = receipt._texts[M][-1]
+    assert noted.asks_who and "Ort buchen" not in noted.asks_who  # the question, and no title of the message
+    assert "übernimmt" not in repr(noted)
+    [asked] = chat.get("01-15 06:57", text("ich"))
+    assert asked.startswith("Da sind noch 2 frei. Welche meinst du: ") and owners() == ["open"] * 3
+    chat.get("01-15 06:58", text("beide"))  # both steps for the one who was named, not both parents
+    assert owners() == ["member", "open", "member"]
+    chat.get("01-15 06:59", text("zurück"))
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:01", reply(f"{now} ich, {later} beide", morning))  # the second one was not asked for
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:02", reply(f"{now} ich, {third} beide", morning))
+    assert owners() == ["member", "open", "both"]
+    chat.get("01-15 07:03", text("zurück"))
+    assert owners() == ["open"] * 3
+    [said] = chat.get("01-15 07:03", reply("ich", f"{morning}\n\nWer kommt mit?"))  # it may mean the other question
+    assert "Da sind noch" not in said and owners() == ["open"] * 3
+    chat.get("01-15 07:04", text("alle ich"))  # null control: `zurück` was answered last
+    assert owners() == ["open"] * 3
+    chat.get("01-15 07:05", reply("alle ich", morning))
+    assert owners() == ["member", "open", "member"]
+    [said] = chat.get("01-15 07:06", reply("beide", morning))
+    assert "nichts mehr frei" in said and owners() == ["member", "open", "member"]
+
+
+@pytest.mark.parametrize("is_between", [True, False])
+def test_the_question_which_steps_is_taken_up_and_replaces_an_older_question(chat: Chat, is_between: bool) -> None:
+    two_steps(chat), two_steps(chat)
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    chat.get("01-15 07:00", text("Protokoll an"))
+    chat.get("01-15 07:01", text(SENTENCE))
+    if is_between:
+        [said] = chat.get("01-15 07:02", reply("ich", morning))
+        assert said.startswith("Das war kein ja und kein nein, darum ist nichts gespeichert.\nDa sind noch 2 frei.")
+        [noted] = chat.get("01-15 07:03", text("Protokoll"))
+        assert "verstanden, nachgefragt\n• Nachricht: „ich“" in noted and "überschnitten" not in noted
+    chat.get("01-15 07:04", text("ja"))
+    assert len(chat.rows("SELECT id FROM reminder")) == (0 if is_between else 1)
+
+
+def test_a_reply_to_the_whole_morning_asks_and_names_no_number_of_a_title(chat: Chat) -> None:
+    now, later = two_steps(chat)
+    chat.conn.execute("INSERT INTO calendar VALUES (1, 'familie', NULL, ?, NULL, NULL)", (int(chat.clock.timestamp()),))
+    titles = (f"Zahnarzt ({later})", f"• Kuchen backen ({later})", f"Zum Beispiel: erledigt {later}", "**Heute dran**")
+    for title in titles:
+        chat.conn.execute("INSERT INTO appointment (calendar_id, day, title) VALUES (1, '2027-01-15', ?)", (title,))
+    chat.go("01-15 06:45")
+    morning = chat.to(MIKA)[-1]
+    assert all(f"• „{title}“" in morning.splitlines() for title in titles)
+    [asked] = chat.get("01-15 09:00", reply("erledigt", morning))
+    assert asked.startswith(f"Ist „Ort buchen“ ({now}) erledigt?") and is_done(chat, now, later) == [False, False]
 
 
 def test_a_reply_never_settles_a_reminder_its_writer_cannot_have_seen(chat: Chat) -> None:

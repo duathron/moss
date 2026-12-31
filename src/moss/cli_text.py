@@ -4,6 +4,8 @@ A command in a text can be typed as it stands and does what the text says. A nam
 parent could send it as it is: "…" stands there, and with it nothing is stored.
 """
 
+from moss.structure import Part, below, message
+
 _NO_MARKS = dict.fromkeys(map(ord, '„“”"'))
 
 
@@ -17,35 +19,103 @@ def constants() -> tuple[object, ...]:
     return tuple(value for name, value in globals().items() if name.isupper() and not name.startswith("_"))
 
 
-HELP_TEXT = (
-    "moss ist dein Familienassistent, ein Computerprogramm, kein Mensch.\n"
-    "Vorausdenken: plane Sommerfest am 5. Juli\n"
-    "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder\n"
-    "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37, 37 wartet\n"
-    "Schreiben: vorbereiten 14: Einladung\n"
-    "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket\n"
-    "Danach: erledigt, oder später (nach 30 Minuten noch einmal)\n"
-    "Merken: Papiermüll jeden Mittwoch. Für immer: Regel: …\n"
-    "Wissen: Was weißt du?, Vergiss …, Fragen. Missverstanden: Protokoll an\n"
-    "Alles loswerden: Kopf leeren: Turnbeutel, Kita-Zettel, Geschenk\n"
-    "Nächstes Mal: Beim nächsten Schwimmen: Badekappe einpacken\n"
-    "Voller Tag: Land unter. Verreist: Ich bin Dienstag bis Donnerstag weg\n"
-    "Nachfragen: Was ist am Samstag? Wie lange reicht das Futter?\n"
-    "Betreuung: Kita zu: 7.5., 2.8. bis 20.8.\n"
-    "Ruhe: Pause (2 Stunden), Weiter beendet sie. Einstellen: Einspielen\n"
-    "Klappt etwas nicht: Feedback: Termin wird nicht richtig erkannt\n"
-    "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja."
+# Every line has its command behind the colon: words of an example are not among those that moss calls its own, see
+# `protocol._vocabulary`. The short one says where all the others are.
+HELP_TEXT = message(
+    "moss, euer Familienassistent",
+    [
+        "Ein Computerprogramm, kein Mensch. Neues gilt erst nach deinem Ja.",
+        Part("Planen", ["Vorausdenken: plane Sommerfest am 5. Juli", "Ansehen: zeig"]),
+        Part(
+            "Erinnern und merken",
+            [
+                "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket",
+                "Antwort darauf: erledigt oder später",
+                "Alles loswerden, zum Beispiel: Kopf leeren: Turnbeutel, Geschenk",
+            ],
+        ),
+        Part("Nachfragen", ["Termine: Was ist am Samstag?", "Alles, was ich weiß: Was weißt du?"]),
+        Part(
+            "Wenn es eng wird oder hakt",
+            [
+                "Voller Tag: Land unter",
+                "Ruhe: Pause",
+                "Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt",
+            ],
+        ),
+        "Alles, was geht: Hilfe alles",  # no hint: that would go below the notice into the help
+    ],
 )
-# What moss does and never does, said once: at the first contact.
-INTRO_TEXT = (
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch "
-    "beiden. Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Was dich an mir stört, schreib so: Feedback: …\n"
+HELP_ALL_TEXT = message(
+    "Alles, was mit moss geht",
+    [
+        "Bestätigen: ja oder nein. Neues gilt erst nach deinem Ja.",
+        Part(
+            "Planen",
+            [
+                "Vorausdenken: plane Sommerfest am 5. Juli",
+                "Ansehen, antworten: zeig 14, antwort 14: 8 Kinder",
+                "Schritte: erledigt 37, verschiebe 37 auf Freitag, ich 37",
+                "Ihr wartet auf jemanden, der Schritt ruht so lange: 37 wartet",
+                "Text schreiben, zum Beispiel: vorbereiten 14: Einladung",
+            ],
+        ),
+        Part(
+            "Erinnern und merken",
+            [
+                "Erinnern: Erinnere mich morgen um 15 Uhr an das Paket",
+                "Antwort darauf: erledigt, oder später (nach 30 Minuten noch einmal)",
+                "Merken: Papiermüll jeden Mittwoch",
+                "Was bei euch immer gilt, merke ich mir mit: Regel: …",
+                "Alles loswerden, zum Beispiel: Kopf leeren: Turnbeutel, Geschenk",
+                "Nächstes Mal, so: Beim nächsten Schwimmen: Badekappe einpacken",
+            ],
+        ),
+        Part(
+            "Nachfragen",
+            [
+                "Frag mich: Was ist am Samstag? Wie lange reicht das Futter?",
+                "Wissen: Was weißt du?, Vergiss …, Fragen",
+            ],
+        ),
+        Part(
+            "Wenn es eng wird",
+            [
+                "Voller Tag: Land unter",
+                "Verreist: Ich bin Dienstag bis Donnerstag weg",
+                "Schließtage, zum Beispiel: Kita zu: 7.5., 2.8. bis 20.8.",
+                "Ruhe: Pause (2 Stunden), Weiter beendet sie",
+            ],
+        ),
+        Part(
+            "Wenn etwas nicht passt",
+            [
+                "Wie ich euch verstanden habe, auch zum Ändern: Einspielen",
+                "Missverstanden: Protokoll an",
+                "Klappt etwas nicht, schreib: Feedback: Termin wird nicht erkannt",
+            ],
+        ),
+    ],
 )
-# Above the reply to the very first message. After a hello `HELLO_TEXT` goes on with the rules and the first question.
-WELCOME_TEXT = "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n" + INTRO_TEXT
-FIRST_CONTACT_TEXT = WELCOME_TEXT + (
-    "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
+# What moss does and never does, said once: at the first contact. Above the reply to the very first message; after a
+# hello `HELLO_TEXT` goes on with the rules and the first question.
+WELCOME_TEXT = message(
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.",
+    [
+        "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden.",
+        Part(
+            "",
+            [
+                "Stimmt etwas nicht, schreib: zurück",
+                "Willst du zwei Stunden Ruhe, schreib: Pause",
+                "Was dich an mir stört, schreib so: Feedback: …",
+            ],
+        ),
+    ],
+)
+FIRST_CONTACT_TEXT = below(
+    WELCOME_TEXT,
+    "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen",
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
@@ -454,7 +524,8 @@ OTHER_KIND_TEXT = "Das kann ich mir dazu nicht merken. Ich weiß: {text}"
 WHO_IS_TEXT = "Wer ist {name}: euer Kind, verwandt, befreundet oder ein Tier?"
 BIRTHDAY_TITLE = "Geburtstag von {name}"
 WHO_MAY_WRITE_TEXT = "Mir schreiben könnt bisher nur ihr Eltern. Das wird am Raspberry Pi festgelegt, nicht hier."
-FAMILY_TEXT = "Euch kenne ich:"
+OVERVIEW_TEXT = "Das weiß ich"
+FAMILY_TEXT = "Euch kenne ich"
 FAMILY_HOW_TEXT = (
     "Fehlt jemand, schreib: … gehört zur Familie. Stimmt ein Name nicht: … heißt eigentlich … "
     "Soll jemand weg: Vergiss …"

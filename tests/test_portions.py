@@ -71,10 +71,10 @@ def test_the_talk_as_the_family_wants_it(talk: Talk) -> None:
     talk.claude.answers = [feast(), settles(*answered, fragen=[PLAN_B])]
     assert talk(FIRST) == (
         "Schön! Bis dahin sind es gut fünf Wochen. Eilig ist nur der Ort. "
-        "Ich habe acht Schritte im Kopf, los geht es mit:\n"
-        "• Ort und Uhrzeit festlegen, bis 20. Januar\n• Gästeliste schreiben, bis 25. Januar\n"
-        "Wo wollt ihr feiern? Wie viele Kinder kommen ungefähr?\n"
-        "Mit „passt“ plane ich es ein, „alles“ zeigt den Rest. Lesen könnt ihr es beide."
+        "Ich habe acht Schritte im Kopf, los geht es mit:\n\n"
+        "• Ort und Uhrzeit festlegen, bis 20. Januar\n• Gästeliste schreiben, bis 25. Januar\n\n"
+        "Wo wollt ihr feiern? Wie viele Kinder kommen ungefähr? Lesen könnt ihr es beide.\n\n"
+        "Mit „passt“ plane ich es ein, „alles“ zeigt den Rest"
     )
     [number] = talk.open()
     said = talk("Spielplatz ab 14 Uhr, 5 Kinder, Motto Wüste. passt", after=3)
@@ -109,7 +109,7 @@ def test_a_deadline_of_a_letter_is_never_left_out(talk: Talk, fixed: int) -> Non
     talk(text)
     said = talk("plane das", after=1)
     assert "03.02." in said and "kann eine Frist sein" in said  # nobody has a step for it
-    assert all(f"„Zettel {n} abgeben“" in said for n in range(1, fixed + 1))
+    assert all(f"• Zettel {n} abgeben," in said for n in range(1, fixed + 1))
 
 
 @pytest.mark.parametrize("kind", ["private", "present", "health"])
@@ -185,7 +185,7 @@ def test_passt_names_what_no_briefing_would_say_in_time_and_the_guesses(talk: Ta
     talk.claude.answers = [feast(schritte=steps, fragen=[ask("Wo wollt ihr feiern?", None, "zu Hause")])]
     assert "Drei holen" not in talk(FIRST)
     said = talk("passt", after=1)
-    assert "Bis Sonntag steht noch an:\n• Drei holen, bis 17. Januar\n" in said and "Vier holen" not in said
+    assert "\n\nBis Sonntag steht noch an\n• Drei holen, bis 17. Januar\n\n" in said and "Vier holen" not in said
     assert "Ich plane erst mal so: zu Hause. Passt was nicht, sag Bescheid." in said
     talk.claude.answers = [settles("Wo wollt ihr feiern?")]
     assert "Danke, das passt zu dem, was wir schon haben." in talk("Nein, im Garten", after=3)
@@ -199,7 +199,7 @@ def test_a_ja_after_a_restart_names_what_nobody_has_read(talk: Talk) -> None:
     chat_plans._states.clear()
     receipt.begin(0)
     said = talk(f"ja {talk.open()[0]}", after=1)
-    assert "Alle vier Schritte zeigt: alles\nBis Sonntag steht noch an:\n• Drei holen" in said
+    assert "Alle vier Schritte zeigt: alles\n\nBis Sonntag steht noch an\n• Drei holen" in said
     assert "Vier holen" in talk("alles", after=2)
 
 
@@ -471,8 +471,8 @@ def test_after_an_answer_moss_says_only_what_has_changed(talk: Talk) -> None:
     talk.claude.answers = [feast(), goes_on]
     talk(FIRST)
     said = talk("Auf dem Spielplatz", after=1)
-    assert said.startswith("Alles klar: „Auf dem Spielplatz“. Das lest ihr beide.\nNeu dazu:\n• Regenplane leihen")
-    assert "Ort und Uhrzeit" not in said and "Fällt weg: „Kuchen backen“" in said and said.count("?") <= 1
+    assert said.startswith("Alles klar: „Auf dem Spielplatz“. Das lest ihr beide.\n\nNeu dazu\n• Regenplane leihen")
+    assert "Ort und Uhrzeit" not in said and "\n\nFällt weg\n• „Kuchen backen“\n" in said and said.count("?") <= 1
     [number] = talk.open()
     assert talk("passt", after=2).startswith("Gut, eingeplant.") and talk.running() == [number]
 
@@ -630,7 +630,9 @@ def test_the_evening_asks_nothing_after_a_question_in_the_morning(home: Home, ab
         runs(home, "Flohmarkt", ("Schminke", "2027-02-05", None))
     elif about == "the family":
         home.past_the_first_day(M1)
-    assert ("?" in home.morning("02-02")) is (about is not None)
+    # who does it is asked every morning and is no question of its own
+    said = home.morning("02-02").replace("• Wer übernimmt 2?", "")
+    assert ("?" in said) is (about is not None)
     home.say(f"antwort {number}: Oma bringt welche", "02-02 12:00")
     evening = home.morning("02-02", clock="18:00")
     assert "Tisch" in evening and ("neu nachdenken?" in evening) is (about is None)

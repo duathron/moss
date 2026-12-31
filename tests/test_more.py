@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from confirm_world import M1, M2, World
+from confirm_world import M1, M2, World, lines_of
 from memory_world import active, add, dump, plan, step, stock
 from test_agenda import at, d
 from test_calendar import Family, on
@@ -124,12 +124,12 @@ def test_13_the_blocks_stand_in_their_place(live: Live, monkeypatch: pytest.Monk
     for n, module in enumerate(WEEKLY):
         monkeypatch.setattr(module, "weekly", part(module.__name__[5:], n))
     extra = more.weekly(live.w.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    first = ["chat_care", "chat_moved", "chat_next"]
-    assert [text.partition(":")[0] for text in extra.blocks] == [*first, "chat_open", "chat_head", "far_view"]
+    first = ["chat_care:", "chat_moved:", "chat_next:"]
+    assert [one.heading for one in extra.blocks] == [*first, "chat_open:", "chat_head:", "far_view:"]
     monkeypatch.setattr(far_view, "weekly", lambda *args: None)
     extra = more.weekly(live.w.conn, M1, d("02-07"), int(at("02-07 18:00").timestamp()))
-    assert [text.partition(":")[0] for text in extra.blocks] == [*first, "chat_open", "chat_head", "chat_rules"]
-    assert "Vorrat:" in without and "chat_" not in without
+    assert [one.heading for one in extra.blocks] == [*first, "chat_open:", "chat_head:", "chat_rules:"]
+    assert "\nVorrat\n• " in without and "chat_" not in without
 
 
 # ---- the 10 lines ------------------------------------------------------------------------------------------------
@@ -145,7 +145,7 @@ def test_never_more_than_ten_new_lines_and_only_what_is_shown_is_noted(
     monkeypatch.setattr(chat_head, "weekly", part("Gedanken", *range(20, 40), noted=head))
     monkeypatch.setattr(chat_rules, "weekly", part("Regel", 50))
     extra = more.weekly(live.w.conn, M1, d("02-07"), 0)
-    lines = "\n".join(extra.blocks).splitlines()
+    lines = lines_of(extra.blocks)
     assert len(lines) == more.MOST_LINES == 10 and lines[-1] == FAILED
     assert (opened, head) == ([], [])
     extra.sent()
@@ -153,9 +153,9 @@ def test_never_more_than_ten_new_lines_and_only_what_is_shown_is_noted(
 
 
 def test_a_line_is_one_line_and_never_too_long(live: Live, monkeypatch: pytest.MonkeyPatch) -> None:
-    long = Part(None, (Line(f"57 „{'x' * 300}“\nnoch eine"),))
+    long = Part(None, (Line(f"„{'x' * 300}“ (57)\nnoch eine"),))
     monkeypatch.setattr(chat_head, "weekly", lambda *args: long)
-    [text] = more.weekly(live.w.conn, M1, d("02-07"), 0).blocks
+    [text] = lines_of(more.weekly(live.w.conn, M1, d("02-07"), 0).blocks)
     assert "\n" not in text and len(text) <= more.MOST_CHARS == 199 and text.endswith("x…“")
 
 

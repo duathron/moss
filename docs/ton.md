@@ -10,19 +10,42 @@ Es ist kein Freund der Familie und tut auch nicht so.
    moss fragt, klingt wie eine Frage und nicht schon wie die Antwort, und was die Frage nahelegt, versteht moss auch:
    „passt so“, „nicht so“ (`confirm.py`).
 3. **moss nimmt es auf sich.** „Da komme ich nicht mit“, nicht „Deine Eingabe ist ungültig“. Niemand bekommt die Schuld.
-4. **Höchstens ein Befehl** unter einer Antwort, und nur, wenn er jetzt hilft. Alle Befehle stehen in `Hilfe`, viele
+4. **Höchstens ein Befehl** unter einer Antwort, und nur, wenn er jetzt hilft. Alle Befehle stehen in `Hilfe alles`, viele
    auch hinter `zeig`. Listen, in denen jede Zeile ihren Befehl hat, sind erlaubt. Versteht moss zweimal hintereinander
    nichts, nennt es `Hilfe`.
 5. **Keine Etiketten, keine Klammern mit Erklärungen.** „Danke, „Kuchen backen“ ist erledigt.“, nicht
-   „Status: erledigt (Schritt)“.
-6. **Anführungszeichen nur, wo sie nötig sind:** um Text aus einem Kalender oder Brief, um alles, was man sonst für ein
-   Wort von moss halten könnte, und wo der Satz ohne sie unklar wäre. Hinter einer Nummer steht ein Schritt ohne.
-   Fremder Text behält sie auch, wenn ein Elternteil den Tag geändert hat (`Plan.is_foreign`), und braucht sie ein Schritt
-   in einer Liste, haben sie alle Schritte dieses Plans.
+   „Status: erledigt (Schritt)“. In Klammern steht am Ende nur die Nummer, mit der man antwortet.
+6. **Anführungszeichen nur, wo sie nötig sind.** Im Satz stehen sie um Text aus einem Kalender oder Brief
+   (`chat_plans.in_a_sentence`, auch wenn ein Elternteil den Tag geändert hat: `Plan.is_foreign`). In einer Liste unter
+   einer Überschrift stehen Termine, Pläne und Schritte ohne, auch fremde (`unmarked`, `in_a_list`). Überall behält sie,
+   was man für ein Wort oder eine Nummer von moss halten könnte („Zahnarzt (12)“, „Schreib: ja 3“). Braucht sie ein
+   Schritt in einer Liste, haben sie alle Schritte dieses Plans.
 7. **Keine Gefühle, kein Plaudern, keine Emojis**, selten ein Ausrufezeichen.
 8. **Ehrlich.** Was moss nur vermutet, heißt „etwa“ oder „Ich plane erst mal so“. Was nicht geklappt hat, steht da.
 9. **Niemandes Geschlecht raten.** „du“, „ihr“ oder der Name, nie „er“ oder „sie“.
 10. **Nichts doppelt.** Was gestern schon dastand und sich nicht geändert hat, muss heute nicht wieder dastehen.
+
+## Aufbau einer längeren Nachricht
+
+Eine kurze Antwort bleibt ein Satz. Hat eine Nachricht Teile oder mehr als etwa vier Zeilen, baut `structure.py` sie:
+
+- Jeder Teil hat eine fette Überschrift und darunter Punkte, dazwischen steht eine leere Zeile.
+- Die Woche geht nach Tagen. Der Tag steht einmal oben, Termine mit Uhrzeit zuerst.
+- Was eine Antwort braucht, steht in einem eigenen Teil: „Das braucht euch noch“. Eine Zeile nennt, wer etwas macht.
+  Steht dort niemand, macht es noch niemand, und eine Frage fragt nach allen zusammen.
+- Die Nummer steht hinten in Klammern. Nur in einer Auswahl steht sie vorn.
+- Höchstens ein Hinweis, ganz unten und kursiv. Er darf zwei oder drei Wege nennen. Eine Frage bleibt ganz unten.
+- Fett und kursiv stehen neben dem Text, nie als Zeichen darin. Ein fremder Titel bleibt eine Zeile und kann darum keine
+  Überschrift, keinen Punkt und keinen Hinweis machen.
+
+```
+**Mittwoch, 20.01.**
+• 09:30 Zahnarzt Mika
+• Ort und Uhrzeit festlegen, Kindergeburtstag (12)
+
+**Das braucht euch noch**
+• Wer übernimmt 12? Zum Beispiel: ich 12 oder Jonas 12
+```
 
 ## Was nie wegfällt, auch nicht für einen kürzeren Satz
 
@@ -40,7 +63,7 @@ Es ist kein Freund der Familie und tut auch nicht so.
 | Das habe ich nicht verstanden. Schreibe Hilfe für eine Übersicht. | Da komme ich nicht mit. Magst du es anders sagen? |
 | Eingeplant: „Fasching“. | Gut, „Fasching“ ist eingeplant. |
 | Ich erinnere dich am Sa um 15:00 Uhr: „das Paket“. Passt das so? | Soll ich dich am Sa um 15:00 Uhr an „das Paket“ erinnern? |
-| 12 Kuchen backen, noch frei | 12 Kuchen backen, macht noch niemand |
+| 12 „Kuchen backen“, macht noch niemand | Kuchen backen (12), und einmal für alle: Wer übernimmt 12 und 14? Zum Beispiel: ich 12 oder Jonas 14 |
 | Übergeben an „Jonas“: „Kuchen backen“. | Gut, Jonas übernimmt „Kuchen backen“. |
 | Ich plane mit: zu Hause. Stimmt das nicht, schreib es mir. | Ich plane erst mal so: zu Hause. Passt was nicht, sag Bescheid. |
 

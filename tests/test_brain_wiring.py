@@ -402,7 +402,7 @@ def test_e12_first_contact_pause_note_and_dropped_with_an_engine(tmp_path: Path)
         laundry = Reading("erinnerung", "in 1 Minute", "die Wäsche")
         script = ScriptedClaude(READ_OFFER, laundry, READ_OFFER, READ_OFFER)
         eng = engine_for(script)
-        assert say(world, QUESTION, eng) == f"{cli_text.FIRST_CONTACT_TEXT}{cli_text.CLAUDE_NOTICE}\n{ASK}"
+        assert say(world, QUESTION, eng) == f"{cli_text.FIRST_CONTACT_TEXT}\n\n{cli_text.CLAUDE_NOTICE}\n{ASK}"
         assert say(world, "nein", eng, delay=1) == "Gut, dann nicht. Gespeichert ist nichts."
         assert say(world, "Pause", eng, delay=2).startswith("Gut, bis ")
         assert say(world, "Kannst du mich in 1 Minute an die Wäsche erinnern?", eng, delay=3).startswith(
@@ -432,7 +432,7 @@ def test_e13_the_pause_hint_is_pinned() -> None:
     ("reading", "expected"),
     [
         (Reading("pause", None, None), "PAUSE_HINT"),
-        (Reading("hilfe", None, None), f"{cli_text.HELP_TEXT}\n{cli_text.CLAUDE_NOTICE}"),
+        (Reading("hilfe", None, None), f"{cli_text.HELP_TEXT}\n\n{cli_text.CLAUDE_NOTICE}"),
         (Reading("frage", None, None), UNKNOWN_TEXT),
         (Reading("unklar", None, None), UNKNOWN_TEXT),
     ],
@@ -544,11 +544,11 @@ def test_f4_the_help_is_never_greeted_and_every_other_first_answer_is(
         world = World(folder, greeted=greeted)
         try:
             eng = engine_for(ScriptedClaude(READ_UNCLEAR)) if model_on else None
-            hello = "" if greeted or text == "Hilfe" else cli_text.FIRST_CONTACT_TEXT
+            hello = "" if greeted or text == "Hilfe" else f"{cli_text.FIRST_CONTACT_TEXT}\n"
             if eng is not None and text == "Hilfe":
-                answer += f"\n{cli_text.CLAUDE_NOTICE}"
+                answer += f"\n\n{cli_text.CLAUDE_NOTICE}"
             elif eng is not None and hello:
-                hello += f"{cli_text.CLAUDE_NOTICE}\n"
+                hello += f"\n{cli_text.CLAUDE_NOTICE}\n"
             assert say(world, text, eng) == hello + answer
         finally:
             world.close()

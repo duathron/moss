@@ -396,8 +396,8 @@ def test_an_answer_says_nothing_twice_and_asks_at_most_ten(conn: sqlite3.Connect
     assert (made.dropped_steps, made.dropped_questions) == (0, 3)
     text = chat_plans.plan_text(conn, M1, made.number or 0, NOW) or ""
     assert (
-        "\nDas hilft mir, muss aber nicht sein:\na) „Frage 1?“\n" in text
-        and "\nWenn ihr mögt:\nd) „Frage 4?“\n" in text
+        "\n\nDas hilft mir, muss aber nicht sein\na) „Frage 1?“\n" in text
+        and "\n\nWenn ihr mögt\nd) „Frage 4?“\n" in text
     )
     fake.answers = [answer(tickets, fragen=[question("Ganz neu?")])]
     again = thinking.refine(conn, DOOR, made.number or 0, [("Frage 1?", "Ja")], (), asked_by=M1, now=NOW)
@@ -583,7 +583,7 @@ def test_the_reason_of_an_idea_is_judged_like_a_connection(conn: sqlite3.Connect
         assert present.gift is not None and present.why_now == kept, text
     left = thinking._leftover(conn, found, "no_room", ())
     shown = briefing.later_text(conn, M1, (left,), date(2027, 1, 17))
-    assert f"„Tisch reservieren“, Mi 10.02. ({why.rstrip('.')})" in shown
+    assert f"• Mi 10.02. Tisch reservieren ({why.rstrip('.')})" in shown
 
 
 # ---- what comes first ----------------------------------------------------------------------------------------------

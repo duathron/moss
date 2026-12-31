@@ -27,7 +27,7 @@ from moss.scheduler import TZ
 
 SCHOOL = "Mika wird sechs. Wisst ihr, wann bei euch die Anmeldung für die Schule läuft?"
 HOLIDAYS = "Wer ist in den Ferien da, wenn die Kita wegfällt?"
-HEADING = "Ein weiter Blick, die nächsten anderthalb Jahre. Zu tun ist jetzt nichts:"
+HEADING = "Ein weiter Blick, anderthalb Jahre voraus. Zu tun ist jetzt nichts"
 FAR = "weitblick"
 
 
@@ -125,8 +125,8 @@ def test_2_the_outlook_comes_first_and_the_far_view_once(live: Live, asked: Clau
     assert asked.asked[-1] == (FAR, "01-03") and asked.far == ["01-03"] and len(asked.asked) > 1
     first, second = (one.number for one in keep.thoughts(live.w.conn, M1))
     block = (
-        f"{HEADING}\n{first} „{SCHOOL}“ (März)\n{second} „{HOLIDAYS}“\n"
-        f"Aufheben: behalte {first}. Dann spreche ich es im März wieder an."
+        f"{HEADING}\n• „{SCHOOL}“, März ({first})\n• „{HOLIDAYS}“ ({second})\n"
+        f"• Aufheben: behalte {first}. Dann spreche ich es im März wieder an."
     )
     assert block in week(live, M1) and block in week(live, M2)
     evening(live, "2027-01-10")
@@ -323,7 +323,7 @@ def test_6_a_month_that_comes_twice_has_its_year_and_without_one_it_is_the_next_
 ) -> None:
     asked.points = [point(month="2028-03")]
     evening(live, "2027-01-03")
-    assert "“ (März 2028)\n" in week(live) and week(live).count("im März 2028 wieder an.") == 1
+    assert "“, März 2028 (" in week(live) and week(live).count("im März 2028 wieder an.") == 1
     asked.points = [point(HOLIDAYS, None)]
     evening(live, "2027-07-04")
     assert "Dann spreche ich es nächsten Sonntag wieder an." in week(live)
@@ -333,7 +333,7 @@ def test_6_the_longest_point_keeps_its_question_mark_and_its_month(live: Live, a
     asked.points = [point("Was macht ihr " + "x " * 77 + "x?", "2028-02")]
     assert len(asked.points[0]["text"]) == thinking.MAX_POINT
     evening(live, "2027-01-03")
-    assert "x?“ (Februar 2028)\n" in week(live)
+    assert "x?“, Februar 2028 (" in week(live)
 
 
 def test_6_who_was_not_reached_on_sunday_gets_it_with_the_next_briefing(live: Live) -> None:

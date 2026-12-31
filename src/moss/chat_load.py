@@ -22,15 +22,16 @@ from moss.cli_text import quote
 from moss.keep import Done
 from moss.memory import Gathered, Plan, PutOff
 from moss.scheduler import TZ
+from moss.structure import Part, message, numbered
 
 WEEK: Final = timedelta(days=7)
 NOTHING_TEXT: Final = (
     "Heute und morgen steht bei mir kein Schritt und kein Termin. Erinnerungen kommen wie immer. "
     "Termine, die ich nicht kenne, sehe ich nicht."
 )
-STAYS_TEXT: Final = "Das muss bleiben:"
-APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet:"
-CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten:"
+STAYS_TEXT: Final = "Das muss bleiben"
+APPOINTMENTS_TEXT: Final = "Termine, die ihr selbst absagen müsstet"
+CAN_WAIT_TEXT: Final = "Das habe nur ich vorgeschlagen, es kann warten"
 REST_TEXT: Final = (
     "Den Rest deiner Nachricht habe ich ausgelassen. Soll ich an etwas denken, schreib es mir bitte einzeln."
 )
@@ -70,35 +71,37 @@ def claim(
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)
-    stays, waits, moves = [], [], []
+    stays, waits, moves, free = [], [], [], []
     late: list[Item] = []
     for item, plan, put_off in open_steps(conn, member_id, today, tomorrow):
         if item.on is None or item.on < today:
             late.append(item)
             continue
         when = _when(item.on, today)
-        whose, latest = briefing._who(conn, member_id, item, today), latest_day(plan, put_off.due_on)
+        whose, latest = briefing._doer(conn, member_id, item, today), latest_day(plan, put_off.due_on)
         new = min(item.on + WEEK, latest)
         at_home = None if new <= tomorrow else day_at_home(conn, member_id, new, item.on, latest)
         if item.fixed or at_home is None:
-            line = f"{briefing._step(conn, member_id, item)}, {when}, {whose}"
             why = _no_room(plan, latest, today) if new <= tomorrow else "du danach weg bist"
-            stays.append(line if item.fixed else f"{line}, weil {why}")
+            after = f", {when}{whose}" + ("" if item.fixed else f", weil {why}")
+            stays.append(briefing._step(conn, member_id, item, after))
+            free += [(item.number, bool(item.fixed))] if item.owner == "open" else []
             continue
         new = at_home
-        line = f"{_named(conn, member_id, item)}, {when}, dann {chat_plans.day_words(new, today)}"
+        after = f", {when}, dann {chat_plans.day_words(new, today)}"
         if new == latest:
             which = "Tag" if plan.end_on is None else "erste Tag" if latest == plan.target_on else "letzte Tag"
-            line += f", das ist der {which} von {quote(plan.title)}"
-        waits.append(line if whose == "du" else f"{line} ({whose})")
+            after += f", das ist der {which} von {quote(plan.title)}"
+        waits.append(_named(conn, member_id, item, after + ("" if whose == ", du" else whose)))
         moves.append(replace(put_off, new_on=new))
     dates = [
         f"{_when(max(one.day, today), today)} {_appointment(one, today)}"
         for one in sorted(briefing.appointments(conn, member_id, today, tomorrow), key=briefing._by_time)
         if not _is_over(one, here)
     ]
+    stays += briefing.who_lines(conn, member_id, free)
     named_parts = ((STAYS_TEXT, stays), (APPOINTMENTS_TEXT, dates), (CAN_WAIT_TEXT, waits))
-    lines = [line for heading, found in named_parts if found for line in (heading, *found)] or [NOTHING_TEXT]
+    lines: list[Part | str] = [Part(heading, found) for heading, found in named_parts if found] or [NOTHING_TEXT]
     if unread := briefing.calendar_text(conn, member_id, here):
         lines.append(unread)
     lines += overdue(late)
@@ -109,7 +112,7 @@ def claim(
             raise RuntimeError("nothing to ask about")
         which = "diesen Schritt" if len(moves) == 1 else f"diese {len(moves)}"
         lines.append(f"Soll ich {which} verschieben?")
-    return "\n".join(lines)
+    return message("", lines) if any(isinstance(one, Part) for one in lines) else "\n".join(map(str, lines))
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
@@ -136,13 +139,11 @@ def _no_room(plan: Plan, latest: date, today: date) -> str:
     return f"{title} nur bis {_when(latest, today)} geht"
 
 
-def _named(conn: sqlite3.Connection, member_id: int, item: Item) -> str:
-    """Number and text; for a check-up the child too, because its steps read the same for every child."""
-    return (
-        briefing._step(conn, member_id, item)
-        if item.checkup
-        else f"{item.number} {briefing._of_plan(conn, member_id, item, item.text)}"
-    )
+def _named(conn: sqlite3.Connection, member_id: int, item: Item, after: str = "") -> str:
+    """Text and number; for a check-up the child too, because its steps read the same for every child."""
+    if item.checkup:
+        return briefing._step(conn, member_id, item, after)
+    return numbered(f"{briefing._of_plan(conn, member_id, item, item.text)}{after}", item.number)
 
 
 def _is_over(one: Appointment, here: datetime) -> bool:
@@ -151,7 +152,7 @@ def _is_over(one: Appointment, here: datetime) -> bool:
 
 
 def _appointment(one: Appointment, today: date) -> str:
-    return briefing._clock(one if one.day >= today else replace(one, at=None), today)
+    return briefing._clock(one if one.day >= today else replace(one, at=None), today, title=briefing._plain)
 
 
 # ---- also for `chat_away` ----------------------------------------------------------------------------------------

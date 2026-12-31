@@ -12,6 +12,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -23,6 +24,7 @@ from moss.keep import Done
 from moss.memory import Entering, Gathered
 from moss.parse import Proposal
 from moss.scheduler import TZ
+from moss.structure import below
 from moss.thinking import entry_title
 
 if TYPE_CHECKING:
@@ -49,6 +51,7 @@ NOTHING_TEXT: Final = "Gut, ich trage nichts ein."
 DONE_TEXT: Final = "Gut, mache ich. In Google steht es in etwa zwei Minuten."
 WAITS_TEXT: Final = "Gemerkt. Google nimmt es gerade nicht an, ich versuche es weiter."
 TOLD_TEXT: Final = "Ich erinnere euch beide {when}."
+EARLY_TEXT: Final = "Morgen früh"
 LATE_TEXT: Final = "Noch nicht in Google: {what}. Ich versuche es weiter, vergessen wird nichts."
 WHY_TEXTS: Final = {  # what only somebody at the device can change
     "login": "Google verlangt eine neue Anmeldung am moss-Gerät.",
@@ -699,7 +702,7 @@ def _go_on(conn: sqlite3.Connection, member_id: int, half: _Half, now: int) -> S
         raise RuntimeError("nothing to ask about")
     _halves[member_id] = half
     says = _line(Appointment(found.day, found.title, found.at), today, _ends(found))
-    return Said("\n".join(filter(None, (f"{says}.", _beside(conn, member_id, found), ASK_TEXT))))
+    return Said(below(f"{says}.", _beside(conn, member_id, found), ASK_TEXT))
 
 
 def _ends(found: Wanted) -> str:
@@ -799,8 +802,8 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> Pa
         for one in briefing.appointments(conn, member_id, tomorrow, tomorrow)
         if one.day == tomorrow and one.at is not None and one.at < EARLY
     ]
-    says = [briefing._clock(one, today, lambda found: chat_dates.beside(conn, member_id, found)) for one in early]
-    lines = [Line(f"Morgen früh: {', '.join(says)}")] if says else []
+    says = partial(chat_dates.beside, conn, member_id)
+    lines = [Line(briefing._clock(one, today, says, title=briefing._plain), under=EARLY_TEXT) for one in early]
     late = store.late_entries(conn, member_id, now - LATE)
     if late:
         ats = [None if one.at is None else time.fromisoformat(one.at) for one in late]

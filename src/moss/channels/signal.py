@@ -15,12 +15,15 @@ import socket
 import stat
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from moss.channel import MAX_TEXT, Inbound, NotSent, Outbound, Sender
+from moss.structure import Text
 
 log = logging.getLogger(__name__)
 
@@ -39,9 +42,11 @@ MAX_PAUSE: Final = 60.0
 BUSY_PAUSE: Final = 5.0
 BUSY_SECONDS: Final = 90.0  # longer than a request left behind by a stopped moss, if there is a network
 ALREADY_RECEIVING: Final = -1  # error codes of the bridge
+NO_NETWORK: Final = -3
 NO_ACCOUNT: Final = -32602
 # Unknown key and rate limit: with these the bridge has sent nothing. "Failed to send" (-1) can also be a lost network.
 SURELY_NOT: Final = (NO_ACCOUNT, -4, -5)
+MOST_PLAIN: Final = 100  # texts, far more than can wait for their next try at the same time
 LONG_TEXT: Final = "text/x-signal-plain"  # the rest of a long message, not a file of the sender
 
 # to the parent
@@ -152,6 +157,7 @@ class SignalChannel:
         self._answered: float | None = None  # when a `receive` last came back
         self._looked = clock()
         self._refused: dict[str, tuple[float, float]] = {}  # to whom nothing gets out: the first and the last failure
+        self._plain = deque[int](maxlen=MOST_PLAIN)  # hashes of texts that failed with styles, perhaps because of them
         self.back = threading.Event()  # it is there again; whoever acts on it clears it
 
     def start(self) -> None:
@@ -186,21 +192,37 @@ class SignalChannel:
 
     def send(self, msg: Outbound) -> None:
         """To one person. BridgeError if the bridge does not say that it was sent; never an OSError. It is a `NotSent`
-        too if it certainly was not."""
+        too if it certainly was not.
+
+        Styles must never cost a message. If the bridge names them as the reason, it has sent nothing, so the text goes
+        once more at once, without them. After any other error, or if it hangs up without a word, it may have arrived:
+        only the next try has none. Without a network they are not the reason, so the next try has them again."""
         if msg.recipient.channel != CHANNEL or not is_identifier(msg.recipient.id):
             raise Unsent(NOT_ONE_PERSON)
+        params = {"recipient": [msg.recipient.id], "message": msg.text}
+        styles = [] if hash(msg.text) in self._plain else text_styles(msg.text)
+        code: int | None = None
         try:
-            reply = self._ask("send", {"recipient": [msg.recipient.id], "message": msg.text}, SEND_SECONDS)
+            reply = self._ask("send", params | ({"textStyle": styles} if styles else {}), SEND_SECONDS)
+            if styles and _is_about_styles(reply):
+                log.warning("styles refused, sent without")
+                reply = self._ask("send", params, SEND_SECONDS)
             if "result" not in reply:
-                log.warning("send failed: code %s", _code(reply))
-                raise Unsent(NOT_SENT) if _code(reply) in SURELY_NOT else BridgeError(NOT_SENT)
-        except BridgeError:
+                code = _code(reply)
+                log.warning("send failed: code %s", code)
+                raise Unsent(NOT_SENT) if code in SURELY_NOT else BridgeError(NOT_SENT)
+        except BridgeError as exc:
+            is_unconnected = code is None and isinstance(exc, Unsent)
+            if styles and code != NO_NETWORK and not is_unconnected:
+                self._plain.append(hash(msg.text))
             self._unsure = True
             now = self._clock()
             first, last = self._refused.get(msg.recipient.id, (now, now))
             self._refused[msg.recipient.id] = (first if now - last <= RETRY_SECONDS else now, now)
             raise
         self._refused.clear()
+        with suppress(ValueError):
+            self._plain.remove(hash(msg.text))
 
     def is_connected(self) -> bool:
         """As far as moss knows: the last `receive` came back lately and without trouble, and messages get out. For the
@@ -305,6 +327,22 @@ class SignalChannel:
             raise BridgeError(BAD_ANSWER) from None
         finally:
             connection.close()
+
+
+def text_styles(text: str) -> list[str]:
+    """The styles of a text as the bridge takes them: "start:length:STYLE", counted in UTF-16 code units."""
+
+    def units(piece: str) -> int:
+        return len(piece.encode("utf-16-le", "surrogatepass")) // 2
+
+    spans = text.spans if isinstance(text, Text) else ()
+    return [f"{units(text[: one.start])}:{units(text[one.start : one.end])}:{one.style}" for one in spans]
+
+
+def _is_about_styles(reply: dict[str, Any]) -> bool:
+    """The bridge checks them before it sends (0.14.11, `SendCommand`). The code of that error, -1, has many others."""
+    error = reply.get("error")
+    return isinstance(error, dict) and "style" in str(error.get("message")).casefold()
 
 
 def _code(reply: dict[str, Any]) -> int | None:

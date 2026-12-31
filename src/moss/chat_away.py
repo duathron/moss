@@ -41,6 +41,7 @@ from moss.cli_text import ENTRY_FAILED_TEXT, quote
 from moss.keep import Absence, Done
 from moss.memory import Gathered, Give, Journey, PutOff
 from moss.scheduler import TZ
+from moss.structure import below
 
 MOST_DAYS: Final = 60
 MAX_NOTE: Final = 500
@@ -231,7 +232,7 @@ def _ask_for(
     lines.append("Passt das so?")
     if is_week:
         lines.append(f"Genauer: {_exact(conn, member_id, who, subject, first, last, now)}")
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def _exact(
@@ -270,7 +271,7 @@ def _inside(
     for day, name, end in sorted(found):
         until = "" if end == day else f" bis {chat_plans.day_words(end, today)}"
         days.setdefault(name, []).append(f"{chat_plans.day_words(day, today)}{until}")
-    return [f"{name} ({', '.join(when)})" for name, when in days.items()]
+    return [f"{name}, {', '.join(when)}" for name, when in days.items()]
 
 
 # ---- the days ----------------------------------------------------------------------------------------------------
@@ -460,7 +461,7 @@ def _ask(conn: sqlite3.Connection, member_id: int, first: date, last: date, now:
     if not confirm.gather(conn, member_id, Gathered("away", journey), now):
         raise RuntimeError("nothing to ask about")
     lines.append("Soll ich es so machen?")
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: date, last: date, now: int) -> _Sorted:
@@ -470,7 +471,7 @@ def _sort(conn: sqlite3.Connection, member_id: int, other: int | None, first: da
     reads = None if other is None else _reads_on(first, last, now)
     for item, plan, put_off in open_steps(conn, member_id, today, last):
         due, name = item.on or put_off.due_on, briefing._step(conn, member_id, item)
-        dated = _dated(name, item, today)
+        dated = _dated(conn, member_id, item, today)
         is_private = _is_private(conn, member_id, item.number)  # then nobody else can do it, also if nobody has it
         is_own = other is None or item.owner == "member" or is_private
         if due < first:
@@ -504,7 +505,7 @@ def _offered_to(
     """What the other parent has offered to this one for days on which now both are away."""
     offers = keep.offers(conn, member_id, today)
     found = [
-        (offers[item.number].by, _dated(briefing._step(conn, member_id, item), item, today))
+        (offers[item.number].by, _dated(conn, member_id, item, today))
         for _, item in agenda._steps(conn, member_id, today, None)
         if item.number in offers and offers[item.number].to == member_id
         if item.on is not None and first <= item.on <= last
@@ -514,8 +515,8 @@ def _offered_to(
     return [(f"Dir angeboten, {called(conn, member_id, found[0][0])} ist auch weg", [text for _, text in found])]
 
 
-def _dated(name: str, item: Item, today: date) -> str:
-    return f"{name}, {chat_plans.day_words(item.on or today, today)}"
+def _dated(conn: sqlite3.Connection, member_id: int, item: Item, today: date) -> str:
+    return briefing._step(conn, member_id, item, f", {chat_plans.day_words(item.on or today, today)}")
 
 
 def _is_private(conn: sqlite3.Connection, member_id: int, step: int) -> bool:
@@ -572,7 +573,7 @@ def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> 
     journey = _journey(conn, member_id, number)
     care = None if journey is None else chat_care.how_to_fill(conn, member_id, journey, _today(now))
     said = _noted(conn, member_id, done, number, journey, now)
-    return said if care is None else f"{said}\n{care}"
+    return below(said, care)
 
 
 def _entered(conn: sqlite3.Connection, member_id: int, entered: Sequence[Absence], today: date) -> str:
@@ -674,7 +675,7 @@ def _offered(conn: sqlite3.Connection, member_id: int, journey: Absence, today: 
     if not steps:
         return []
     steps.sort(key=agenda._by_day)
-    said = "; ".join(_dated(briefing._step(conn, member_id, item), item, today) for item in steps)
+    said = "; ".join(_dated(conn, member_id, item, today) for item in steps)
     is_mine = journey.member_id == member_id
     take = [] if is_mine else [f"Übernehmen: ich {numbers((item.number for item in steps), ' ')}."]
     return [f"Angeboten: {_end_of(said)}", *take]

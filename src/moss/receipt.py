@@ -276,6 +276,7 @@ class LastText:
     was stored, if there is one, or with `setting` in `about` the one that changes a setting again; `enter` in `about`:
     an appointment that goes to Google; `number` is the own reminder that was saved).
     `is_kept`: it asks for a missing piece of a message that is private, and so is what comes of the answer.
+    `asks_who`: the line "Wer übernimmt …?" in it, see `chat_plans.who_question`. No title stands there.
     """
 
     kind: Unasked | Reply
@@ -284,6 +285,7 @@ class LastText:
     about: str = field(default="", repr=False)
     thing: str | None = field(default=None, repr=False)
     is_kept: bool = False
+    asks_who: str = field(default="", repr=False)
 
     @property
     def is_unasked(self) -> bool:
@@ -326,6 +328,11 @@ def last_reply(member_id: int) -> LastText | None:
 def has_written_about(member_id: int, about: str) -> bool:
     """Is one of the texts noted here about this? Without it `last_text` need not look into the store."""
     return any(one.about == about for one in _texts.get(member_id, []))
+
+
+def has_asked_who(member_id: int) -> bool:
+    """Does one of the texts noted here ask that? Without it `last_text` need not look into the store."""
+    return any(one.asks_who for one in _texts.get(member_id, []))
 
 
 def has_asked_about_private(member_id: int) -> bool:

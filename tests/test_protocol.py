@@ -10,7 +10,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +18,8 @@ import pytest
 from confirm_world import M1, M2, World, put_row
 from llm_world import ScriptedClaude
 from local_world import Small
-from memory_world import person, plan, step
-from test_agenda import add, at, d
+from memory_world import person, plan, rhythm, step, stock
+from test_agenda import add, at, d, propose
 from test_settling import Claude, Home
 from test_sundays import ask as ask_only
 from test_sundays import begin
@@ -414,10 +414,10 @@ def test_only_the_commands_are_taken(on: Desk) -> None:
         assert "Protokoll ist" not in said and "Nummer" not in said, text
     on.say("Die Post ist da")
     for text in ("Protokoll", "zeig mir mein Protokoll", "Protokoll zeigen", "Protokoll an?"):
-        assert on.say(text).startswith("Dein Protokoll. Namen sind ersetzt."), text
+        assert on.say(text).startswith("Dein Protokoll\n\nNamen sind ersetzt."), text
     for text in ("melden", "Melde das bitte", "melden Nr. 4"):
         assert "Soll ich Nummer 4 melden?" in on.say(text), text
-    assert on.say("Hilfe").endswith(cli_text.HELP_TEXT) and "Protokoll an" in cli_text.HELP_TEXT
+    assert on.say("Hilfe").endswith(cli_text.HELP_TEXT) and "Protokoll an" in cli_text.HELP_ALL_TEXT
     assert on.say("Protokoll löschen") == protocol.OFF_TEXT
 
 
@@ -771,7 +771,7 @@ def test_the_report_and_a_question_of_the_first_weeks(on: Desk) -> None:
     assert passed.startswith(f"{protocol.PASSED_TEXT}\nGut. Ab dem nächsten Wochenbriefing") and "gemeldet" not in yes
     assert shown("missing", "passt")[0].startswith(f"{protocol.PASSED_TEXT}\n{sundays.NOTHING_MISSING_TEXT}")
     overview, right = shown("lead", "Einspielen", "passt")
-    assert overview.startswith(f"{protocol.PASSED_TEXT}\nSo habe ich euch verstanden")
+    assert overview.startswith(f"{protocol.PASSED_TEXT}\n\nSo habe ich euch verstanden")
     assert right.startswith("Gut, neue Schritte") and on.states()["lead"][1:] == ["answered", "right"]
     # a yes to the report is none to the counting, also a second one and one that comes too late
     on.now += 3600
@@ -830,6 +830,16 @@ def test_a_short_answer_of_the_sunday_may_stand_in_it(on: Desk) -> None:
         assert (by, message) == ("code", text) and "UNBEKANNT" not in reply, reply
 
 
+def test_the_help_is_named_and_a_list_stands_in_it_without_names(on: Desk) -> None:
+    for text in ("Hilfe", "Hilfe alles"):
+        for claude in (None, ScriptedClaude()):  # with Claude a notice stands below it
+            assert on.noted(text, claude=claude)[3] == "(die Hilfe)"
+    _, _, _, reply = on.noted("Was weißt du?")
+    assert "„KIND_1“\n\nMit Nummern: Was weißt du über Familie?" in reply
+    shown = on.say("Protokoll")
+    assert "• Antwort: „(die Hilfe)“\n" in shown and "Mika" not in shown
+
+
 def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:
     """Every text of these files that has no gap, but not a bare word and what is only for one of them."""
     # heads of a list, and parts of a line
@@ -837,7 +847,7 @@ def test_the_fixed_answers_to_something_unknown_tell_nothing() -> None:
     for module, private in (
         (chat_match, {"OK_TEXT"}),
         (chat_over, {"GREETING_TEXT"}),
-        (chat_plans, {"STAYS_TEXT"}),
+        (chat_plans, {"STAYS_TEXT", "KNOWN_TEXT"}),
         (chat_kind, set[str]()),
         (chat_ask, parts | {"UNKNOWN_DAY_TEXT"}),
     ):
@@ -872,6 +882,46 @@ def test_a_misunderstood_sentence_that_becomes_a_thought_still_counts(on: Desk, 
     assert number is not None
     said = on.say(f"melden {number[1]}")
     assert said == protocol.NO_TEXT_LEFT_TEXT.format(n=number[1])
+
+
+def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
+    """In lists and short answers titles have no quotation marks: a word like "Familie" in one is not moss speaking."""
+    title = "bei Familie Koch, Alte Straße 5, Code 4711"
+    in_clear = re.compile("Koch|Alte Straße|4711")
+    today = d("02-02")
+    on.conn.execute("INSERT INTO calendar (id, source_id, member_id, read_at) VALUES (1, 'all', NULL, ?)", (on.now,))
+    for days, clock, word in ((0, "12:00", "Essen"), (0, None, "Umzug"), (1, "10:00", "Kaffee"), (1, None, "Besuch")):
+        row = (str(today + timedelta(days)), clock, f"{word} {title}")
+        on.conn.execute("INSERT INTO appointment (calendar_id, day, at, title) VALUES (1, ?, ?, ?)", row)
+    steps = [
+        step(f"{word} {title}", due_on=today + timedelta(days), due_fixed=True, owner=owner)
+        for word, days, owner in (
+            ("Zelt", -1, "both"),
+            ("Blumen", 0, "both"),
+            ("Karte", 0, "open"),
+            ("Obst", 2, "open"),
+        )
+    ]
+    feast = plan(f"Feier {title}", target_on=today + timedelta(9), steps=tuple(steps))
+    number = add(on.w, feast)
+    offered = propose(on.w, plan(f"Fest {title}", target_on=today + timedelta(20)), by=None)
+    add(on.w, stock(f"Futter {title}", counted_on=today))
+    add(on.w, rhythm(f"Tonne {title}", first_on=today))
+    first = memory.entry(on.conn, M1, number).content.steps[0].id  # type: ignore[union-attr]
+    lists = "Was ist heute?|Was ist morgen?|Was steht diese Woche an?|Was ist offen?|Was ist überfällig?"
+    lists += "|Was ist am wichtigsten?|Was kann ich dir abnehmen?|Was weißt du?|Was weißt du über Vorhaben?"
+    lists += f"|Was weißt du über Vorräte?|zeig|zeig {number}|zeig {offered}|Land unter|Wer macht mehr?"
+    lists += f"|Was habe ich verpasst?|Was ist mit den Blumen?|Wann ist das Essen?|ich {first + 2}|erledigt {first}"
+    lists += f"|Kita zu: {today:%d.%m.}"
+    for text in lists.split("|"):
+        before = len(on.notes())
+        assert in_clear.search(on.say(text)), text  # null control: moss itself says it
+        assert len(on.notes()) == before + 1 and on.notes()[-1][3], text
+        on.say("melden")
+        on.say("ja")
+    assert "Familie UNBEKANNT" in on.bytes and not in_clear.search(on.bytes)
+    shared = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC), is_to_share=True)
+    assert "Blumen" in shared and not in_clear.search(shared)
 
 
 def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:

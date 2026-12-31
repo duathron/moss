@@ -5,11 +5,13 @@ An answer to a plan that is only noted belongs to `chat_plans`: whichever is you
 
 import re
 import sqlite3
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Final
 
-from moss import chat_facts, chat_plans, confirm, keep, memory, pilot, receipt, state, store
+from moss import chat_facts, chat_plans, confirm, keep, memory, pilot, receipt, state, store, structure
 from moss.cli_text import (
+    BACK_HINT,
     CHANGE_TEXT,
     CROSSED_TEXT,
     NOT_BACK_TEXT,
@@ -19,6 +21,7 @@ from moss.cli_text import (
     quote,
 )
 from moss.scheduler import TZ
+from moss.structure import below, numbered
 
 if TYPE_CHECKING:
     from moss.late import Knew
@@ -88,8 +91,22 @@ def _still_off(conn: sqlite3.Connection, member_id: int, done: tuple[keep.TakenB
 
 def thing(number: int | None, text: str | None) -> str:
     """A step with its number, anything else without: only a step can be named by it."""
-    said = quote(text or "")
-    return said if number is None else f"{number} {said}"
+    return numbered(quote(text or ""), number)
+
+
+_TICKED: Final = re.compile(r"Danke, (?P<name>„[^“]*“(?: \(\d+\))?) ist erledigt\.(?P<more> .+)?")
+
+
+def receipts(lines: Sequence[str]) -> str:
+    """The answer after something was done, one line for each thing. Several receipts become a list, the way back is the
+    hint below it."""
+    ticked = [(line, _TICKED.fullmatch(line)) for line in lines]
+    if sum(found is not None for _, found in ticked) < 2:
+        return below(*lines)
+    names = [f"{found['name']}{'.' + found['more'] if found['more'] else ''}" for _, found in ticked if found]
+    others = [line for line, found in ticked if found is None and line != BACK_HINT]
+    hint = BACK_HINT if BACK_HINT in lines else ""
+    return structure.message("Danke, das ist erledigt", [structure.Part("", names), *others], hint)
 
 
 def _said(conn: sqlite3.Connection, member_id: int, one: keep.TakenBack, today: date) -> str:

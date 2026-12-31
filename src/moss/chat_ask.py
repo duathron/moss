@@ -33,6 +33,7 @@ from moss import (
     memory,
     parse,
     store,
+    structure,
 )
 from moss.brain import Engine
 from moss.chat_plans import day_words
@@ -40,10 +41,12 @@ from moss.cli_text import quote
 from moss.keep import Thought
 from moss.memory import Entry, Fact, Plan, Step, Stock
 from moss.scheduler import TZ
+from moss.structure import below, numbered
 from moss.visible import is_visible
 
 MOST_CHARS: Final = 120
 MOST_LINES: Final = 15  # then "und 3 weitere"
+MOST_ON_DAYS: Final = 30  # of the days somebody asks for: one line for each thing
 MOST_HITS: Final = 5  # for "Wann ...?" and "Wer ...?"
 
 NOTHING_ON_TEXT: Final = "Am {day} steht bei mir nichts."
@@ -256,6 +259,13 @@ class _Thing:
     is_private: bool = False
     is_waiting: bool = False
     until: date | None = None  # of a step: the last day of its plan
+    of: str = ""  # of a step: its plan, or the child of a check-up
+    in_list: tuple[str, str] = ("", "")  # `label` and `of` of a step as they stand under a heading
+
+    def named(self, after: str = "") -> str:
+        """`after`: what is told about it. The number of a step stands behind all of it."""
+        of = "" if briefing._same(self.label, self.of) else f", {self.of}"
+        return numbered(f"{self.label}{of}{after}", self.number if self.is_step else None)
 
     def place(self, first: date, last: date) -> date | None:
         """The day of these under which it stands."""
@@ -367,7 +377,7 @@ class _Reader:
             plan = head.content
             if not isinstance(plan, Plan):
                 continue
-            label, last, also, extra = f"Plan {head.id} {quote(plan.title)}", memory.last_day(plan), None, []
+            label, last, also, extra = f"Plan {quote(plan.title)}", memory.last_day(plan), None, []
             if plan.kind == "checkup":  # possible for months: told on its first and on its last day
                 label += f" für {self._child(plan)}".replace("für ohne", "ohne")
                 extra.append(f"möglich bis {last:%d.%m.%Y}")
@@ -380,7 +390,7 @@ class _Reader:
                 extra.append("alles erledigt")
             beside = self._names_of(plan.about)
             yield _Thing(
-                label,
+                numbered(label, head.id),
                 plan.target_on,
                 last,
                 plan.title,
@@ -406,11 +416,14 @@ class _Reader:
                     histories[head.id] = {one.step_id: one.day for one in events if one.kind == "done"}
                 done_on = histories[head.id].get(step.id)
             is_open = step.status == "open"
-            of = self._child(plan) if plan.kind == "checkup" else chat_plans.in_a_list(plan.title, plan)
+            (label, of), in_list = (
+                (named(step.text, plan), self._child(plan) if plan.kind == "checkup" else named(plan.title, plan))
+                for named in (chat_plans.in_a_sentence, chat_plans.in_a_list)
+            )
             offer, wait = offers.get(step.id), waits.get(step.id)
             whom = wait.reason or "" if wait is not None and wait.until >= self.today else ""
             yield _Thing(
-                f"{step.id} {chat_plans.in_a_list(step.text, plan)} ({of})",
+                label,
                 step.due_on,
                 step.due_on,
                 step.text,
@@ -427,6 +440,8 @@ class _Reader:
                 is_private=head.private,
                 is_waiting=wait is not None and wait.until >= self.today,
                 until=memory.last_day(plan),
+                of=of,
+                in_list=in_list,
             )
 
     def _whose(self, step: Step) -> str:
@@ -599,15 +614,31 @@ def _cut(lines: Sequence[str], most: int = MOST_LINES) -> list[str]:
 
 
 def _by_time(thing: _Thing) -> tuple[time, str]:
-    return thing.at or time.max, thing.label
+    return thing.at or time.max, "" if thing.is_step else thing.label  # the steps as their plan has them
 
 
 def _by_day(thing: _Thing) -> tuple[date, tuple[time, str]]:
     return thing.first, _by_time(thing)
 
 
+def _in_a_list(thing: _Thing) -> _Thing:
+    """Under a heading a title needs no quotation marks, and a step that names nobody has nobody."""
+    if thing.is_step:
+        label, of = thing.in_list
+        thing = replace(thing, label=label, of=of)
+    if thing.owner == "open":
+        said = f", {thing.extra}".replace(f", {NOBODY_TEXT}", "", 1).removeprefix(", ")
+        return replace(thing, extra=said)
+    title = quote(thing.about)
+    if thing.is_step or thing.is_reminder or not thing.label.endswith(title):
+        return thing
+    return replace(thing, label=thing.label.removesuffix(title) + chat_plans.unmarked(thing.about))
+
+
 def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
     """As it stands behind this day."""
+    if thing.is_step:
+        return thing.named(f", {thing.extra}" if thing.extra else "")
     text = f"{thing.at:%H:%M} {thing.label}" if thing.at is not None and thing.first == day else thing.label
     if thing.first < day <= thing.last:
         text += f", seit {reader.day(thing.first)}"
@@ -619,8 +650,8 @@ def _on_day(reader: _Reader, thing: _Thing, day: date) -> str:
 def _days_text(
     reader: _Reader, days: Days, query: _Query | None, *, is_whole: bool = False, has_old: bool = True
 ) -> str:
-    """Appointments and the like in the line of their day, every step in a line of its own. `is_whole`: uncut.
-    `has_old`: also the open steps from before these days."""
+    """Every day with its appointments and the like, then its steps. `is_whole`: uncut. `has_old`: also the open steps
+    from before these days."""
     first, last = days
     placed: dict[date, list[_Thing]] = {}
     for thing in reader.on_days(first, last):
@@ -629,19 +660,13 @@ def _days_text(
             continue
         if day is not None and (query is None or _is_about(query, thing.about, thing.beside)):
             placed.setdefault(day, []).append(thing)
-    lines: list[tuple[int, str]] = []  # how many things, and the line
+    found: list[tuple[date, _Thing]] = []
     for day in sorted(placed):
         titles = {one.about for one in placed[day] if not one.is_step and not one.is_plan}
         placed[day] = [one for one in placed[day] if not (one.is_plan and one.about in titles)]  # not twice in a line
-        beside = [_on_day(reader, one, day) for one in sorted(placed[day], key=_by_time) if not one.is_step]
-        steps = [_on_day(reader, one, one.first) for one in placed[day] if one.is_step]
-        rows = (
-            [(len(beside), " · ".join(beside)), *((1, step) for step in steps)]
-            if beside
-            else [(1, step) for step in steps]
-        )
-        lines += [(rows[0][0], f"{reader.day(day)}: {rows[0][1]}"), *rows[1:]]
-    if not lines:
+        placed[day].sort(key=lambda one: (one.is_step, *_by_time(one)))
+        found += [(day, one) for one in placed[day]]
+    if not found:
         text = (
             NOTHING_ON_TEXT.format(day=reader.day(first))
             if first == last
@@ -651,21 +676,32 @@ def _days_text(
             text = text.replace("bei mir", f"bei mir zu {query.shown}")
             near = [one for one in _similar(query, reader.on_days(first, last)) if one.place(first, last) is not None]
             text = _similar_text(reader, text, near) or text
-        said = [text]
-    else:
-        head = [] if first == last else [f"{reader.day(first)} bis {reader.day(last)}:"]
-        most = len(lines) if is_whole else MOST_LINES - len(head)
-        more = sum(n for n, _ in lines[most:])
-        said = [*head, *(text for _, text in lines[:most]), MORE_TEXT.format(n=more) if more else NO_MORE_TEXT]
-    return "\n".join([*said, *reader.calendar(days)])
+        return below(text, *reader.calendar(days))
+    if len(found) == 1:
+        head = "" if first == last else f"{reader.day(first)} bis {reader.day(last)}:"
+        [(day, one)] = found
+        return below(head, f"{reader.day(day)}: {_on_day(reader, one, day)}", NO_MORE_TEXT, *reader.calendar(days))
+    shown = found if is_whole else found[:MOST_ON_DAYS]
+    parts = [
+        structure.Part(
+            "" if first == last else briefing._long_day(day, reader.today),
+            [_on_day(reader, _in_a_list(one), day) for on, one in shown if on == day],
+        )
+        for day in dict.fromkeys(day for day, _ in shown)
+    ]
+    head = briefing._long_day(first, reader.today) if first == last else briefing._span(first, last, reader.today)
+    more = len(found) - len(shown)
+    below_it = [MORE_TEXT.format(n=more) if more else NO_MORE_TEXT, *reader.calendar(days)]
+    return structure.message(head, [*parts, "\n".join(below_it)])
 
 
-def _dated(reader: _Reader, thing: _Thing, *, note: bool = False) -> str:
-    """With its day, for an answer that is not about one day."""
+def _dated(reader: _Reader, thing: _Thing, *, note: bool = False, asks_who: bool = False) -> str:
+    """With its day, for an answer that is not about one day. That nobody does it only stands there if asked."""
     today = reader.today
     if thing.is_step:
+        thing = thing if asks_who else _in_a_list(thing)
         until = f"bis {reader.day(thing.first)}, " if thing.is_current and thing.first >= today else ""
-        return f"{thing.label}, {until}{thing.extra}"
+        return thing.named(f", {until}{thing.extra}".removesuffix(", "))
     near = {0: "heute, ", 1: "morgen, "}.get((thing.first - today).days, "")
     text = f"{'zuletzt ' if thing.is_over(reader.here) else ''}{near}{reader.day(thing.first)}"
     if thing.last != thing.first:
@@ -684,9 +720,9 @@ def _one_each(things: Iterable[_Thing], here: datetime, *, is_past: bool = False
 
     All of that next day, and of appointments also the day after: two children can have a "Zahnarzt" each.
     `is_past`: the other way round, somebody asked when it was."""
-    groups: dict[tuple[str, bool], list[_Thing]] = {}
+    groups: dict[tuple[str, int | None], list[_Thing]] = {}
     for thing in sorted(things, key=_by_day):
-        groups.setdefault((thing.label, thing.is_step), []).append(thing)
+        groups.setdefault((thing.label, thing.number if thing.is_step else None), []).append(thing)
     ahead, over = [], []
     for group in groups.values():
         coming = [one for one in group if not one.is_over(here)]
@@ -711,7 +747,7 @@ def _similar_text(reader: _Reader, nothing: str, things: Sequence[_Thing], *, is
         return None
     ahead, over = _one_each(things, reader.here, is_past=is_past)
     lines = [_dated(reader, one) for one in ((*over, *ahead) if is_past else (*ahead, *over))]
-    return "\n".join([f"{nothing} {SIMILAR_TEXT}", *_cut(lines, MOST_HITS)])
+    return structure.laid_out([[f"{nothing} {SIMILAR_TEXT}"], structure.Part("", _cut(lines, MOST_HITS))])
 
 
 def _is_several(typed: str) -> bool:
@@ -742,7 +778,8 @@ def _when_text(reader: _Reader, typed: str, query: _Query, *, is_past: bool, is_
     if is_end and any(one.first == one.last for one in hits):
         return None  # when something begins is no answer to when it is over
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
-    return "\n".join([*_cut([_dated(reader, one) for one in hits], MOST_HITS), *([unread] if unread else [])])
+    lines = _cut([_dated(reader, one) for one in hits], MOST_HITS)
+    return structure.laid_out([structure.Part("", lines), [unread] if unread else []])
 
 
 def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) -> str | None:
@@ -753,7 +790,8 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
     still = sorted((one for one in found if one.is_current), key=lambda one: one.first)
     done = sorted((one for one in found if not one.is_current), key=lambda one: one.first, reverse=True)
     if still or done:
-        return "\n".join(_cut([_dated(reader, one) for one in still or done], MOST_HITS))
+        lines = _cut([_dated(reader, one, asks_who=True) for one in still or done], MOST_HITS)
+        return structure.laid_out([structure.Part("", lines)])
     if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = NO_OPEN_STEP_TEXT.format(name=query.shown)
@@ -764,12 +802,19 @@ def _open_text(reader: _Reader, *, overdue: bool) -> str:
     """All of them: a briefing that has left some out says so. Only a deadline is overdue, as in the briefings."""
     steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
     if not overdue:
-        return "\n".join([_dated(reader, one) for one in steps] or [NOTHING_OPEN_TEXT])
+        return _listed(reader, "Alles Offene", steps) or NOTHING_OPEN_TEXT
     old = [one for one in steps if one.first < reader.today]
-    lines = [_dated(reader, one) for one in old if one.is_fixed]
-    if still := len(old) - len(lines):
-        return "\n".join([*(lines or [NOTHING_OVERDUE_TEXT]), STILL_OPEN_TEXTS[still > 1].format(n=still)])
-    return "\n".join(lines or [NOTHING_OVERDUE_TEXT])
+    fixed = [one for one in old if one.is_fixed]
+    still = len(old) - len(fixed)
+    more = STILL_OPEN_TEXTS[still > 1].format(n=still) if still else ""
+    return below(_listed(reader, "Überfällig", fixed) or NOTHING_OVERDUE_TEXT, more)
+
+
+def _listed(reader: _Reader, heading: str, things: Sequence[_Thing]) -> str:
+    """A single one is no list and needs no heading."""
+    if len(things) < 2:
+        return "".join(_dated(reader, one) for one in things)
+    return structure.message(heading, [structure.Part("", [_dated(reader, _in_a_list(one)) for one in things])])
 
 
 def _stock_lines(reader: _Reader, query: _Query, *, counted: bool) -> list[str]:
@@ -798,7 +843,7 @@ def _left_text(reader: _Reader, query: _Query) -> str | None:
         if isinstance(entry.content, Stock) and _is_about(query, entry.content.label)
     }
     lines = _left_lines(reader, named)
-    return "\n".join(_cut(lines)) if lines else None
+    return structure.laid_out([structure.Part("", _cut(lines))]) if lines else None
 
 
 def stock_left(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> list[str]:
@@ -840,7 +885,7 @@ def _missing_text(reader: _Reader, query: _Query) -> str | None:
     steps = [one for one in reader.steps() if _is_about(query, one.about, one.beside)]
     still = sorted((one for one in steps if one.is_current), key=_by_day)
     if still:
-        return "\n".join(_cut([_dated(reader, one) for one in still]))
+        return structure.laid_out([structure.Part("", _cut([_dated(reader, one) for one in still]))])
     is_there = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
     return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_there else None
 
@@ -849,7 +894,7 @@ def _stock_text(reader: _Reader, typed: str, query: _Query, *, counted: bool) ->
     lines = _stock_lines(reader, query, counted=counted)
     if not lines and (counted or _is_several(typed)):  # "Wie viele Kinder haben wir?" is about no stock
         return None
-    return "\n".join(_cut(lines) or [NOTHING_ABOUT_TEXT.format(name=query.shown)])
+    return structure.laid_out([structure.Part("", _cut(lines) or [NOTHING_ABOUT_TEXT.format(name=query.shown)])])
 
 
 def _shoe_text(reader: _Reader, query: _Query) -> str:
@@ -911,7 +956,7 @@ def _answered(reader: _Reader, query: _Query) -> list[str]:
         said = [one for one in answers if _is_about(query, f"{one.question or ''} {one.text}", title, itself=True)]
         for one in said:
             who = "hast du" if entry.private or one.is_own else "habt ihr"
-            lines.append(f"Zu {number} {quote(title)} {who} gesagt: {chat_plans.answer_text(one)}")
+            lines.append(f"Zu {numbered(quote(title), number)} {who} gesagt: {chat_plans.answer_text(one)}")
     return lines
 
 
@@ -928,7 +973,7 @@ def _about_text(reader: _Reader, typed: str, query: _Query, *, ahead_only: bool)
         text = NOTHING_AHEAD_TEXT if ahead_only else NOTHING_ABOUT_TEXT
         return _nothing(reader, typed, query, things, text)
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
-    return "\n".join([*_cut(lines), *([unread] if unread else [])])
+    return structure.laid_out([structure.Part("", _cut(lines)), [unread] if unread else []])
 
 
 # ---- is it prepared? ----------------------------------------------------------------------------------------------
@@ -1017,7 +1062,7 @@ def _ready_text(
     not_then = [_nothing_then(reader, span) for span in empty]
     if empty:
         unread = [*dict.fromkeys(line for span in empty for line in reader.calendar(span))]
-    return "\n".join([*not_then, *_cut(lines), *missing, *unread])
+    return structure.laid_out([not_then, structure.Part("", _cut(lines)), [*missing, *unread]])
 
 
 def _nothing_then(reader: _Reader, days: Days) -> str:
@@ -1045,21 +1090,21 @@ NOTHING_OF_IT_TEXT: Final = "Zu {name} steht dabei bei mir nichts."
 LOOK_TEXT: Final = "Ansehen: {numbers}"
 NOTHING_THEN_TEXT: Final = "Am {day} steht dazu nichts."
 NOTHING_BETWEEN_TEXT: Final = "Von {first} bis {last} steht dazu nichts."
-FIRST_TEXT: Final = "Das ist jetzt am dringendsten:"
+FIRST_TEXT: Final = "Das ist jetzt am dringendsten"
 NOTHING_FIRST_TEXT: Final = "Gerade ist bei mir nichts dringend."
 MORE_TODAY_TEXTS: Final = (
     "Heute ist noch 1 Sache mehr dran oder überfällig, alles zeigt: Was ist heute?",
     "Heute sind noch {n} Sachen mehr dran oder überfällig, alles zeigt: Was ist heute?",
 )
-MISSED_TEXT: Final = "Seit gestern noch offen:"
+MISSED_TEXT: Final = "Seit gestern noch offen"
 NOTHING_MISSED_TEXT: Final = "Von gestern ist bei dir nichts liegen geblieben."
 NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist bei euch beiden nichts liegen geblieben."
-FREE_TEXT: Final = "Das macht noch niemand:"
+FREE_TEXT: Final = "Das macht noch niemand"
 NOTHING_FREE_TEXT: Final = "Gerade ist bei mir nichts frei."
 TAKE_TEXT: Final = "Übernehmen: ich {number}"
 NO_COUNT_TEXT: Final = "Wer was gemacht hat, zähle ich nicht."
 NOTHING_TO_SHARE_TEXT: Final = "Zu verteilen ist gerade nichts."
-SHARED_OUT_TEXT: Final = "Ab jetzt ist es so verteilt:"
+SHARED_OUT_TEXT: Final = "Ab jetzt ist es so verteilt"
 SHARE_ANEW_TEXT: Final = "Anders verteilen: ich {number} oder beide {number}"
 
 # In the form of `chat_plans.key`. Only words that say nothing about a thing may stand in front.
@@ -1133,9 +1178,8 @@ def _first_text(reader: _Reader, _: re.Match[str]) -> str:
         return "\n".join([NOTHING_FIRST_TEXT, *reader.calendar((today, last))])
     more = len(due) - MOST_FIRST
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
-    lines = [FIRST_TEXT, *(_dated(reader, one) for one in found)]
-    lines += [MORE_TODAY_TEXTS[more > 1].format(n=more)] if more > 0 else []
-    return "\n".join([*lines, *([unread] if unread else [])])
+    first = structure.Part(FIRST_TEXT, [_dated(reader, _in_a_list(one)) for one in found])
+    return structure.message("", [first, MORE_TODAY_TEXTS[more > 1].format(n=more) if more > 0 else "", unread or ""])
 
 
 def _missed_text(reader: _Reader, asked: re.Match[str]) -> str:
@@ -1157,10 +1201,10 @@ def _missed_text(reader: _Reader, asked: re.Match[str]) -> str:
         if day == before:
             open_since.append(f"{quote(rhythm.text)}: {reader.day(day)}")
     nothing = NOTHING_MISSED_BOTH_TEXT if is_both else NOTHING_MISSED_TEXT
-    lines = [MISSED_TEXT, *_cut(open_since)] if open_since else [nothing]
+    lines = [structure.message("", [structure.Part(MISSED_TEXT, _cut(open_since))])] if open_since else [nothing]
     if older := sum(one.first < before for one in steps):
         lines.append(STILL_OPEN_TEXTS[older > 1].format(n=older))
-    return "\n".join([*lines, _days_text(reader, (reader.today, reader.today), None, has_old=False)])
+    return below(*lines, _days_text(reader, (reader.today, reader.today), None, has_old=False))
 
 
 def _relieve_text(reader: _Reader, asked: re.Match[str]) -> str | None:
@@ -1172,8 +1216,8 @@ def _relieve_text(reader: _Reader, asked: re.Match[str]) -> str | None:
     free = [one for one in _still_of_use(reader) if one.owner == "open" and not (one.is_private or one.is_waiting)]
     if not free:
         return NOTHING_FREE_TEXT
-    lines = [_dated(reader, one).replace(f", {NOBODY_TEXT}", "") for one in free]
-    return "\n".join([FREE_TEXT, *_cut(lines, MOST_FIRST), TAKE_TEXT.format(number=free[0].number)])
+    lines = _cut([_dated(reader, one) for one in free], MOST_FIRST)
+    return structure.message("", [structure.Part(FREE_TEXT, lines)], TAKE_TEXT.format(number=free[0].number))
 
 
 def _shared_out_text(reader: _Reader, _: re.Match[str]) -> str:
@@ -1187,13 +1231,14 @@ def _shared_out_text(reader: _Reader, _: re.Match[str]) -> str:
     heads = {"me": "Du", "both": "Ihr beide", "open": "Noch niemand"}
     lines = []
     for owner in sorted(taken, key=lambda one: (one == "open", one == "both", one != "me")):
-        steps = [one.label.partition(" (")[0] for one in taken[owner][:MOST_SHARED]]
+        steps = [numbered(one.in_list[0], one.number) for one in taken[owner][:MOST_SHARED]]
         left = len(taken[owner]) - MOST_SHARED
         more = f" {MORE_TEXT.format(n=left)}" if left > 0 else ""
         head = heads.get(owner, owner.strip("„“"))
         lines.append(f"{head[0].upper()}{head[1:]}: {', '.join(steps)}{more}")
     other = [one for owner, steps in taken.items() if owner != "me" for one in steps] or taken["me"]
-    return "\n".join([f"{NO_COUNT_TEXT} {SHARED_OUT_TEXT}", *lines, SHARE_ANEW_TEXT.format(number=other[0].number)])
+    shared = structure.Part(SHARED_OUT_TEXT, lines)
+    return structure.message("", [NO_COUNT_TEXT, shared], SHARE_ANEW_TEXT.format(number=other[0].number))
 
 
 _AT_ONCE: Final[tuple[tuple[re.Pattern[str], Callable[[_Reader, re.Match[str]], str | None]], ...]] = (
@@ -1386,7 +1431,7 @@ def _answer(reader: _Reader, text: str) -> str | None:
             return None
         # a briefing that has left something out says that the question about these weeks shows everything
         is_whole = query is None and _WEEKS.search(m["x"]) is not None
-        return "\n".join(_days_text(reader, one, query, is_whole=is_whole) for one in days)
+        return below(*(_days_text(reader, one, query, is_whole=is_whole) for one in days))
     if form is _READY:
         if rest.lower().endswith(" zu"):  # "Ist die Kita für Mika zu?"
             return None
@@ -1405,7 +1450,7 @@ def _answer(reader: _Reader, text: str) -> str | None:
         if days:
             if _IS_END.search(rest) or _is_odd(reader, query, strict=False):
                 return None
-            return "\n".join(_days_text(reader, one, query) for one in days)
+            return below(*(_days_text(reader, one, query) for one in days))
         return _when_text(reader, rest, query, is_past=is_past, is_end=_IS_END.search(rest) is not None)
     if form is _WHO:
         return _who_text(reader, rest, query, days)

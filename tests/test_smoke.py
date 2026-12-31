@@ -107,10 +107,11 @@ def enrolled(tmp_path: Path) -> str:
 HELP = HELP_TEXT.encode() + b"\n"
 UNKNOWN = UNKNOWN_TEXT.encode() + b"\n"
 FIRST_CONTACT = (
-    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n"
-    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden. "
-    "Stimmt etwas nicht, schreib: zurück. Willst du zwei Stunden Ruhe, schreib: Pause\n"
-    "Was dich an mir stört, schreib so: Feedback: …\n"
+    "Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n\n"
+    "Ich denke für euch voraus und erinnere euch. Ich bestelle nichts und schreibe nur euch beiden.\n\n"
+    "• Stimmt etwas nicht, schreib: zurück\n"
+    "• Willst du zwei Stunden Ruhe, schreib: Pause\n"
+    "• Was dich an mir stört, schreib so: Feedback: …\n\n"
     "Neues gilt erst nach deinem Ja. Was alles geht, zeigt: Hilfe. Damit ich euch kennenlerne, schreib: Fragen\n"
 )
 
@@ -456,9 +457,9 @@ def test_u4_an_old_store_saves_a_reminder_and_then_plans_by_number(
     ]
     second = run_moss(start, b"ja\nja 1\nja\nja 1\nnein 4\nja 1\n", at=today)
     assert (second.returncode, second.stderr) == (0, b"")
-    before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\nVorschlag 1, für euch beide: „Laternenfest“")
+    before, _, rest = second.stdout.decode().partition(f"\n{UNSEEN_TEXT}\n\nVorschlag für euch beide: „Laternenfest“, ")
     assert before == UNKNOWN_TEXT  # nobody has read a proposal yet
-    _, _, after = rest.partition(f"Einplanen: ja 1. Weglassen: nein 1.\n{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n")
+    _, _, after = rest.partition(f"{ANSWER_FREELY} {BOTH_READ_ANSWERS}\n\nEinplanen: ja 1. Weglassen: nein 1\n")
     assert after == (
         "Schreib bitte die Nummer dazu: ja 1.\nGut, „Laternenfest“ ist eingeplant.\nGut, „Papiertonne“ lasse ich weg.\n"
         + "Unter der Nummer ist kein Vorschlag offen.\n"
@@ -503,7 +504,7 @@ def test_g9_g10_a_family_tells_asks_and_forgets_through_the_real_entry(tmp_path:
     open_sentence = "Du schreibst:   Lass Filou bitte nicht aufs Sofa\nClaude bekäme:  {}\nGesendet wurde nichts.\n"
     assert claude_gets() == open_sentence.format("Lass Filou bitte nicht aufs Sofa")
     hello = says("Hallo", "Anna Muster", "ja", "Jonas Muster", "ja", "Mia 05.01.2022", "ja", "Kita Sonnenschein", "ja")
-    assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\nIch denke für euch voraus")
+    assert hello.startswith("Hallo! Ich bin moss, ein Computerprogramm, kein Mensch.\n\nIch denke für euch voraus")
     assert "Feedback: …\nEin paar Fragen, dann kenne ich euch. Neues gilt erst nach deinem Ja." in hello
     assert hello.endswith("Sonst schreib: keine.\n")
     rest = says("Filou", "ja", "Lange Reihe, Musterstadt", "ja", "ja", "mittwochs", "ja")

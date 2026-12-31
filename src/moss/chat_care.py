@@ -16,9 +16,10 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 from typing import Final
 
-from moss import briefing, chat_dates, chat_facts, chat_plans, confirm, keep, memory, parse
+from moss import briefing, chat_dates, chat_facts, chat_plans, confirm, keep, memory, parse, structure
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import UNDONE_TEXTS, quote
@@ -69,7 +70,7 @@ SAME_TEXT: Final = "Das steht schon so bei mir."
 ASK_TEXT: Final = "Soll ich das so festhalten?"
 ALL_CLEAR_TEXT: Final = "Für alle Tage steht jemand da."
 KEPT_TEXT: Final = "Notiert."
-DATES_TEXT: Final = "In deinen und den gemeinsamen Kalendern steht dann:"
+DATES_TEXT: Final = "In deinen und den gemeinsamen Kalendern steht dann"
 NUMBERS_TEXT: Final = "Alle Nummern: Was weißt du über Betreuung?"
 
 _NAMES: Final = {
@@ -581,31 +582,46 @@ def _command(span: Span, who: str, today: date) -> str:
     return f"Betreuung {_typed_as(first, today)}{until}: {who}"
 
 
-def _closed_lines(table: Table, today: date) -> list[str]:
-    """When what is closed, and who is there."""
-    lines = []
-    if len(table) > 1 or sum(len(_spans(days)) for days in table.values()) > IN_ONE_LINE:
-        for name, days in table.items():
-            lines.append(f"{name} zu, {_count(len(days))}:")
-            for span, who in _by_who(days):
-                lines.append(f"{_span(span, today)}: {'offen' if who is None else quote(who)}")
-        return lines
-    for name, days in table.items():
-        lines.append(f"{name} zu, {_count(len(days))}: {', '.join(_span(span, today) for span in _spans(days))}")
+type Groups = list[structure.Part | list[str]]  # see `structure.laid_out`
+
+
+def _closed(table: Table, today: date, *, is_long: bool = False) -> Groups:
+    """When what is closed, and who is there. `is_long`: the message has parts, so this one has its heading too."""
+    if is_long or len(table) > 1 or sum(len(_spans(days)) for days in table.values()) > IN_ONE_LINE:
+        return [
+            structure.Part(
+                f"{name} zu, {_count(len(days))}",
+                [f"{_span(span, today)}: {'offen' if who is None else quote(who)}" for span, who in _by_who(days)],
+            )
+            for name, days in table.items()
+        ]
+    lines = [
+        f"{name} zu, {_count(len(days))}: {', '.join(_span(span, today) for span in _spans(days))}"
+        for name, days in table.items()
+    ]
     there = dict.fromkeys(text for days in table.values() for text in _there(days, today))
-    return [*lines, *([f"Da ist: {', '.join(there)}"] if there else [])]
+    return [[*lines, *([f"Da ist: {', '.join(there)}"] if there else [])]]
 
 
-def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date) -> list[str]:
+def _laid_out(conn: sqlite3.Connection, member_id: int, table: Table, today: date, rest: Groups, hint: str = "") -> str:
+    """The map with `rest` below it."""
+    short, long = (
+        structure.laid_out([*_map(conn, member_id, table, today, is_long=is_long), *rest], hint)
+        for is_long in (False, True)
+    )
+    return long if "\n\n" in short else short
+
+
+def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date, *, is_long: bool) -> Groups:
     there, absent = _without_absent(conn, member_id, table)
-    open_days = _open_days(there)
-    lines = [*_closed_lines(table, today), *_absent_lines(absent, open_days, today)]
+    open_days, closed = _open_days(there), _closed(table, today, is_long=is_long)
+    lines = _absent_lines(absent, open_days, today)
     if not open_days:
-        return [*lines, ALL_CLEAR_TEXT]
+        return [*closed, [*lines, ALL_CLEAR_TEXT]]
     clear = len({day for days in table.values() for day in days}) - len(open_days)
     gaps = _spans(open_days)
     if len(table) == len(gaps) == 1 and not any(who for days in table.values() for who in days.values()):
-        return [*lines, "Da ist noch niemand eingetragen.", *_dates(conn, member_id, open_days, today)]
+        return [*closed, [*lines, "Da ist noch niemand eingetragen."], _dates(conn, member_id, open_days, today)]
     lines.append(f"Geklärt {'ist' if clear == 1 else 'sind'} {clear or 'noch keine'}, offen {len(open_days)}.")
     first = f"{chat_plans.day_words(open_days[0], today)}{_where(there, open_days[:1])}"
     lines.append(_ended(f"Der erste offene Tag ist {first}"))
@@ -614,22 +630,26 @@ def _map(conn: sqlite3.Connection, member_id: int, table: Table, today: date) ->
         lines.append(f"Die längste Lücke: {_span(longest, today)}, {_count(longest[2])}.")
     elif len(gaps) > 1:
         lines.append("Keine Lücke ist länger als 1 Tag.")
-    return [*lines, *_dates(conn, member_id, open_days, today)]
+    return [*closed, lines, _dates(conn, member_id, open_days, today)]
 
 
-def _dates(conn: sqlite3.Connection, member_id: int, days: Sequence[date], today: date) -> list[str]:
+def _dates(conn: sqlite3.Connection, member_id: int, days: Sequence[date], today: date) -> structure.Part | list[str]:
     """What this parent has on the open days. Of the other one's own calendar nothing, and no word that there is one."""
-    found = [
-        f"{chat_plans.day_words(one.day, today)} "
-        f"{briefing._clock(one, today, lambda found: chat_dates.beside(conn, member_id, found))}"
+    dates = [
+        one
         for one in briefing.appointments(conn, member_id, days[0], days[-1])
         if any(one.day <= day <= one.end for day in days)
     ]
+    named = quote if len(dates) == 1 else briefing._plain
+    beside = partial(chat_dates.beside, conn, member_id)
+    found = [
+        f"{chat_plans.day_words(one.day, today)} {briefing._clock(one, today, beside, title=named)}" for one in dates
+    ]
     if len(found) < 2:
-        return [f"{DATES_TEXT} {found[0]}"] if found else []
+        return [f"{DATES_TEXT}: {found[0]}"] if found else []
     if len(found) > MOST_DATES:
         found = [*found[: MOST_DATES - 1], f"und {len(found) - MOST_DATES + 1} weitere"]
-    return [DATES_TEXT, *found]
+    return structure.Part(DATES_TEXT, found)
 
 
 # ---- the messages ------------------------------------------------------------------------------------------------
@@ -697,8 +717,8 @@ def _show(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     first = open_days[0] if open_days else min(day for days in table.values() for day in days)
     how = f"{'Eintragen' if open_days else 'Ändern'}: {_command((first, first, 1), 'Oma', today)}."
     how += f" Löschen: Vergiss {closures[0].number}."
-    lines = [*_map(conn, member_id, table, today), how]
-    return "\n".join([*lines, NUMBERS_TEXT] if len(closures) > 1 else lines)
+    numbers = [NUMBERS_TEXT] if len(closures) > 1 else []
+    return _laid_out(conn, member_id, table, today, [numbers], how)
 
 
 def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: int, year: int | None) -> str:
@@ -735,8 +755,8 @@ def _close(conn: sqlite3.Connection, member_id: int, name: str, text: str, now: 
         return MANY_TEXT
     sections = tuple(Section(one.first_on, one.last_on, one.who) for one in typed)
     _gather(conn, member_id, Care((Closing(name, sections),), tuple(changes)), now)
-    lines = [*_map(conn, member_id, {name: days}, today), *_before(before, today), *_unknown(typed, today)]
-    return "\n".join([*lines, *_stored(stored, wanted, today), *left_out, ASK_TEXT])
+    notes = [*_before(before, today), *_unknown(typed, today), *_stored(stored, wanted, today), *left_out]
+    return _laid_out(conn, member_id, {name: days}, today, [notes, [ASK_TEXT]])
 
 
 def _unknown(typed: Iterable[_Stretch], today: date) -> list[str]:

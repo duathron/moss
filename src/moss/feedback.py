@@ -41,6 +41,7 @@ from moss import (
     store,
 )
 from moss.scheduler import TZ
+from moss.structure import BULLET, Part, message
 from moss.visible import one_form
 
 if TYPE_CHECKING:
@@ -301,7 +302,7 @@ def _templates() -> tuple[tuple[re.Pattern[str], str], ...]:
     """Every line that moss can say, with "…" for each gap. The longest come first."""
     texts = protocol._texts_in((*cli_text.constants(), *protocol._SPOKEN))
     found = []
-    for line in {line.strip() for text in texts for line in text.split("\n")}:
+    for line in {line.strip().removeprefix(BULLET) for text in texts for line in text.split("\n")}:
         fixed = re.split(r"\{[^{}]*\}", line)
         if len(re.findall(r"[^\W\d_]", "".join(fixed))) >= 8:
             found.append((len("".join(fixed)), ".+?".join(map(re.escape, fixed)), "…".join(fixed)))
@@ -310,10 +311,10 @@ def _templates() -> tuple[tuple[re.Pattern[str], str], ...]:
 
 def fixed_answer(reply: str) -> str:
     """Which fixed sentences this answer is made of. Everything else in it is only "…"."""
-    if cli_text.HELP_TEXT in reply:
+    if any(text in reply for text in (cli_text.HELP_TEXT, cli_text.HELP_ALL_TEXT)):
         return "(die Hilfe)"
     said: list[str] = []
-    for line in filter(None, map(str.strip, reply.split("\n"))):
+    for line in filter(None, (line.strip().removeprefix(BULLET) for line in reply.split("\n"))):
         whole = next((shown for pattern, shown in _templates() if pattern.fullmatch(line)), None)
         parts = [whole] if whole is not None else [t if is_fixed else "…" for t, is_fixed in protocol._parted(line)]
         said += [one for n, one in enumerate(parts) if one != "…" or (parts[n - 1 : n] or said[-1:]) != ["…"]]
@@ -538,7 +539,7 @@ def _listed(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     head = "Dein Feedback" if len(found) <= LISTED else f"Dein Feedback, die letzten {LISTED}"
     why = [WHY_NOT_TEXT] if any(one.is_confidential for one in found[:LISTED]) else []
     end = f"Löschen: Feedback löschen {found[0].number}"
-    return "\n".join([f"{head}. Namen sind ersetzt.", *_lines(found[:LISTED]), *why, end])
+    return message(head, ["Namen sind ersetzt.", Part("", [*_lines(found[:LISTED])]), *why], end)
 
 
 def _lines(found: list[protocol_file.Feedback]) -> Iterator[str]:

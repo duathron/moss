@@ -1,8 +1,10 @@
 """Shared world of the 1c-2 tests: a real file store, two members, a second connection for reads."""
 
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from moss import chat_enter, chat_family, chat_plans
 from moss.parse import Proposal
@@ -83,3 +85,18 @@ def put_row(
         "INSERT INTO reminder (id, member_id, text, due_at, done_at, outcome) VALUES (?, ?, ?, ?, ?, ?)",
         (rid, member, text, done_at or 0, done_at, None if done_at is None else outcome),
     )
+
+
+def under(text: str, heading: str) -> list[str]:
+    """The lines of the part with this heading, without their bullets. Nothing if there is no such part."""
+    found = [part.split("\n") for part in text.split("\n\n")]
+    return [line.removeprefix("• ") for lines in found if lines[0] == heading for line in lines[1:]]
+
+
+def lines_of(blocks: Iterable[Any]) -> list[str]:
+    """What the extra blocks of a briefing add to it, line by line, with their headings."""
+    found: list[str] = []
+    for one in blocks:
+        lines = [one] if isinstance(one, str) else [one.heading, *one.lines, getattr(one, "closing", None)]
+        found += [getattr(line, "text", line) for line in lines if line]
+    return found

@@ -254,10 +254,10 @@ def test_f17_the_notice_stands_in_the_help_and_the_first_hello_with_every_access
     unclear = Reading("unklar", None, None)
     given = {"access": access, "released": released}
     goes_out = access  # thinking may send without the release for understanding
-    hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n{NOTICE}" if goes_out else ""
+    hello, tail = cli_text.FIRST_CONTACT_TEXT, f"\n\n{NOTICE}" if goes_out else ""
     try:
         first = say(world, "Das geht so", unclear, **given)
-        assert first == hello + (f"{NOTICE}\n" if goes_out else "") + UNKNOWN
+        assert first == f"{hello}{tail}\n{UNKNOWN}"
         assert say(world, "Hilfe", **given, delay=1) == cli_text.HELP_TEXT + tail
         assert say(world, "Das geht so", unclear, **given, delay=2) == UNKNOWN
     finally:
@@ -267,7 +267,7 @@ def test_f17_the_notice_stands_in_the_help_and_the_first_hello_with_every_access
 def test_f17_the_help_as_the_first_message_has_the_notice_once(tmp_path: Path) -> None:
     world = World(tmp_path, greeted=False)
     try:
-        assert say(world, "Hilfe") == f"{cli_text.HELP_TEXT}\n{NOTICE}"
+        assert say(world, "Hilfe") == f"{cli_text.HELP_TEXT}\n\n{NOTICE}"
     finally:
         world.close()
 

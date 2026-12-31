@@ -19,17 +19,32 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final, get_args
 
-from moss import agenda, briefing, chat_facts, chat_known, chat_over, chat_plans, confirm, keep, memory, parse, thinking
+from moss import (
+    agenda,
+    briefing,
+    chat_facts,
+    chat_known,
+    chat_over,
+    chat_plans,
+    confirm,
+    keep,
+    memory,
+    parse,
+    structure,
+    thinking,
+)
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.cli_text import quote
 from moss.keep import Done, Thought
 from moss.memory import Entry, Fact, Gathered, Plan, Rhythm, Status
 from moss.scheduler import TZ
+from moss.structure import below, numbered
 from moss.visible import is_visible
 
 MOST_POINTS: Final = 20
 MOST_CHARS: Final = 200  # of one point
+MOST_IN_A_SENTENCE: Final = 3  # new points, more of them are a list
 MOST_KNOWN: Final = 10  # lines about what is there already
 MOST_HITS: Final = 2  # for one point
 TIMES_TOLD: Final = 2  # weekly briefings, then it is let go
@@ -107,7 +122,8 @@ def _numbers(numbers: Sequence[int]) -> str:
 
 @dataclass(frozen=True, repr=False)
 class _Known:
-    """Something this person may see. `text` is what it says itself; `name` stands for it among the things that are due.
+    """Something this person may see. `text` is what it says itself, `line` what is told of it in the list, and `beside`
+    the same in a sentence, where a title has its marks. `name` stands for it among the things that are due.
     `is_sure`: moss really has it, a proposal can still be refused. `sleeps`: moss will not speak of it by itself."""
 
     text: str
@@ -116,6 +132,7 @@ class _Known:
     day: date | None = None
     is_sure: bool = True
     sleeps: bool = False
+    beside: str = ""  # "": as `line`
 
 
 def _names_a_time(point: str, cut: chat_plans._Cut) -> bool:
@@ -158,22 +175,31 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
         return chat_plans.day_words(on, today)
 
     for _, item in agenda._steps(conn, member_id, today, None):
-        on, who = item.on or today, briefing._who(conn, member_id, item, today)
-        line = f"{briefing._step(conn, member_id, item)}, bis {day(on)}, {who}"
-        found.append(_Known(item.text, line, str(item.number), on))
+        on = item.on or today
+        after = f", bis {day(on)}{briefing._doer(conn, member_id, item, today)}"
+        line, beside = (
+            briefing._step(conn, member_id, item, after, named=named)
+            for named in (chat_plans.in_a_list, chat_plans.in_a_sentence)
+        )
+        found.append(_Known(item.text, line, str(item.number), on, beside=beside))
     for _, item in agenda._stocks(conn, member_id, today, None):
         line = briefing._stock(item, today).rpartition(", ")[0]  # without the day to order
         found.append(_Known(item.text, line, quote(item.text), item.on))
     for entry in chat_known._current(conn, member_id, now):
         content, label = entry.content, memory.label(entry.content)
         is_open = entry.status == "proposed"
-        name, note = f"{entry.id} {quote(label)}", ", noch nicht bestätigt" if is_open else ""
+        note = ", noch nicht bestätigt" if is_open else ""
         if isinstance(content, Plan):
-            line = f"{entry.id} {chat_plans.in_a_list(label, content)}, {day(content.target_on)}{note}"
+            line, beside = (
+                numbered(f"{named(label, content)}, {day(content.target_on)}{note}", entry.id)
+                for named in (chat_plans.in_a_list, chat_plans.in_a_sentence)
+            )
             texts = [label, *(step.text for step in content.steps if is_open and step.status == "open")]
-            found += [_Known(text, line, str(entry.id), content.target_on, not is_open) for text in texts]
+            found += [
+                _Known(text, line, str(entry.id), content.target_on, not is_open, beside=beside) for text in texts
+            ]
         elif is_open and not isinstance(content, memory.Word | Fact):
-            found.append(_Known(label, f"{name}{note}", quote(label), is_sure=False))
+            found.append(_Known(label, numbered(f"{quote(label)}{note}", entry.id), quote(label), is_sure=False))
         elif isinstance(content, Rhythm):
             start = today.toordinal()
             terms = agenda._terms(content, start, max(start, content.first_on.toordinal()) + content.every * 31)
@@ -184,8 +210,10 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
             found.append(_Known(label, f"Notiert: {quote(label)}{note}", quote(label), is_sure=not is_open))
     for one in briefing.appointments(conn, member_id, today, today + thinking.AHEAD):
         at = "" if one.at is None else f" {one.at:%H:%M}"
-        line = f"Termin {quote(one.title)}, {day(one.day)}{at}"
-        found.append(_Known(one.title, line, quote(one.title), one.day))
+        line, beside = (
+            f"Termin {title}, {day(one.day)}{at}" for title in (briefing._plain(one.title), quote(one.title))
+        )
+        found.append(_Known(one.title, line, quote(one.title), one.day, beside=beside))
     for reminder in chat_known._reminders(conn, member_id, done=False):
         due = datetime.fromtimestamp(reminder.due_at, TZ)
         line = f"Erinnerung {quote(reminder.text)}, {day(due.date())} um {due:%H:%M} Uhr"
@@ -202,7 +230,8 @@ def _everything(conn: sqlite3.Connection, member_id: int, now: int) -> list[_Kno
         written = int(datetime.combine(thought.day, time(12), TZ).timestamp())  # "morgen" is the day after that one
         named = chat_plans._cut_day(thought.text, written).day
         on = named.day if isinstance(named, chat_plans.Day) else None
-        found.append(_Known(thought.text, f"{n} {briefing._plain(thought.text)}{state}", str(n), on, sleeps=sleeps))
+        line = numbered(f"{briefing._plain(thought.text)}{state}", n)
+        found.append(_Known(thought.text, line, str(n), on, sleeps=sleeps))
     return found
 
 
@@ -276,10 +305,20 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
             like = _nearest(point, everything)
             if like is not None:
                 near[point] = like
-    lines = _known_lines(len(points) - len(new), len(points), hits, _today(now))
+    known, lines = _known_part(len(points) - len(new), len(points), hits), list[str]()
+    news = structure.Part("", [])
     if new:
-        named = (quote(one) + (f" (ähnlich: {near[one].line})" if one in near else "") for one in new)
-        lines.append(f"{'Neu' if hits else 'Das ist alles neu'} für mich: {', '.join(named)}.")
+        head = f"{'Neu' if hits else 'Das ist alles neu'} für mich"
+        is_list = len(new) > MOST_IN_A_SENTENCE
+        named = [
+            (chat_plans.unmarked if is_list else quote)(one)
+            + (f" (ähnlich: {near[one].beside or near[one].line})" if one in near else "")
+            for one in new
+        ]
+        if is_list:
+            news = structure.Part(head, named)
+        else:
+            lines.append(f"{head}: {', '.join(named)}.")
     has_time = any(_names_a_time(point, cuts[point]) for point in new)
     due = _due_line([*hits.values(), *near.values()], _today(now) + timedelta(days=1))
     if due is not None:
@@ -293,20 +332,18 @@ def _empty_head(conn: sqlite3.Connection, member_id: int, text: str, now: int) -
         if not confirm.gather(conn, member_id, Gathered("thoughts", tuple(new)), now):
             raise RuntimeError("nothing to ask about")
         lines.append(KEEP_THEM_TEXT)
-    return "\n".join(lines)
+    return structure.message("", [known, news, "\n".join(lines)])
 
 
-def _known_lines(known: int, points: int, hits: dict[str, _Known], today: date) -> list[str]:
-    if not hits:
-        return []
+def _known_part(known: int, points: int, hits: dict[str, _Known]) -> structure.Part:
     if known == points:
-        head = "Das habe ich schon:"
+        head = "Das habe ich schon"
     else:
-        head = f"{_HOW_MANY[known] if known < len(_HOW_MANY) else known} davon habe ich schon:"
+        head = f"{_HOW_MANY[known] if known < len(_HOW_MANY) else known} davon habe ich schon"
     ordered = sorted(hits, key=lambda line: not hits[line].sleeps)
     most = max(MOST_KNOWN, sum(known.sleeps for known in hits.values()))
     more = len(hits) - most
-    return [head, *ordered[:most], *([f"und {more} weitere"] if more > 0 else [])]
+    return structure.Part(head, [*ordered[:most], *([f"und {more} weitere"] if more > 0 else [])])
 
 
 def _due_line(hits: Sequence[_Known], tomorrow: date) -> str | None:
@@ -327,19 +364,19 @@ def _show(thought: Thought, today: date, line: str) -> str:
     keeps = [] if thought.word is not None and not _sleeps(thought) else [f"Aufheben: behalte {n}."]
     share = [] if thought.is_shared else [f"Teilen: gemeinsam {n}."]
     lines.append(" ".join([*keeps, *share, f"Planen: plane {n} am … Weg damit: Vergiss {n}."]))
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def _share(conn: sqlite3.Connection, member_id: int, thoughts: Sequence[Thought]) -> str:
     lines = []
     for one in thoughts:
-        name = f"{one.number} {quote(one.text)}"
+        name = numbered(quote(one.text), one.number)
         if keep.share_thought(conn, member_id, one.number):
             word = f", {at_word(one)}" if one.word is not None else ""  # the other parent reads it too from now on
             lines.append(f"Geteilt: {name}{word}. Das lest ihr jetzt beide.")
         else:
             lines.append(f"{name} könnt ihr schon beide lesen.")
-    return "\n".join(lines)
+    return below(*lines)
 
 
 def _let_go(
@@ -392,7 +429,7 @@ def _keep(conn: sqlite3.Connection, member_id: int, thoughts: Sequence[Thought],
         if not is_ours:
             return None
     if (report := next((one for one in thoughts if one.is_report), None)) is not None:
-        return KEPT_ALREADY_TEXT.format(names=f"{report.number} {quote(report.text)}")
+        return KEPT_ALREADY_TEXT.format(names=numbered(quote(report.text), report.number))
     waiting = next((one for one in thoughts if one.word is not None), None)
     if words and waiting is not None and waiting.word is not None:
         return NO_MONTH_TEXT.format(n=waiting.number, word=quote(waiting.word), nothing=chat_plans.NOTHING_CHANGED)
@@ -441,7 +478,7 @@ def _plan(
         memory.set_marker(conn, f"thought-{entry.id}", str(n))
     # only a private one for a shared thought: else it would be gone for the other parent without a word
     text = BECOMES_TEXT if linked else STAYS_TEXT if whole else NOT_ALL_TEXT
-    return f"{said}\n{text.format(n=n)}"
+    return below(said, text.format(n=n))
 
 
 def _wants_a_day(words: Sequence[str], tail: str, now: int) -> bool:
@@ -566,10 +603,10 @@ def claim(
         named = (
             chat_known._short(conn, member_id, one, now)
             if one.is_report
-            else ", ".join(filter(None, (_line(one), at_word(one)))) + _state(one)
+            else _line(one, after=(f", {at_word(one)}" if at_word(one) else "") + _state(one))
             for one in thoughts
         )
-        return "\n".join(named) or NO_THOUGHTS_TEXT
+        return chat_known.listed("Gedanken", [*named]) or NO_THOUGHTS_TEXT
     emptied = _EMPTY_HEAD.fullmatch(text)
     if emptied is not None:
         return _empty_head(conn, member_id, emptied[1], now)
@@ -604,17 +641,17 @@ def weekly(conn: sqlite3.Connection, member_id: int, today: date, now: int) -> P
     return Part(None, (Line(text),), sent=lambda shown: keep.told(conn, member_id, (o.number for o in awake), today))
 
 
-def _line(thought: Thought, most: int = _LONG_TITLE) -> str:
+def _line(thought: Thought, most: int = _LONG_TITLE, after: str = "") -> str:
     whose = ", nur für dich" if not thought.is_shared else ""
     if thought.is_shared and not thought.is_own and thought.origin == "parent":
         whose = ", vom anderen Elternteil"
-    return f"{thought.number} {_short(thought.text, most)}{whose}"
+    return numbered(f"{_short(thought.text, most)}{whose}{after}", thought.number)
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:
     """The reply after the yes to a question of `confirm.gather`. `more` adds what was left alone."""
     first = done.numbers[0]
-    names = ", ".join(f"{n} {quote(text)}" for n, text in zip(done.numbers, done.texts, strict=True))
+    names = ", ".join(numbered(quote(text), n) for n, text in zip(done.numbers, done.texts, strict=True))
     if any(one.is_report for one in keep.thoughts(conn, member_id) if one.number == first):
         is_open = any(map(chat_over.is_still_to_do, done.texts))
         plan = f". Planen: plane {first} am Freitag" if is_open else ""

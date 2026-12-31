@@ -145,10 +145,13 @@ class Family:
 
 def in_full(f: Family, number: int) -> str:
     """The proposal as the chat shows it."""
-    entry, text = memory.entry(f.conn, f.me, number), chat_plans.plan_text(f.conn, f.me, number, NOW)
-    assert entry is not None and isinstance(entry.content, Plan) and text is not None
+    entry = memory.entry(f.conn, f.me, number)
+    assert entry is not None and isinstance(entry.content, Plan)
     read = "" if entry.private else f" {chat_plans.BOTH_READ_ANSWERS}"
-    return f"{text}\n{chat_plans.ANSWER_FREELY}{read}" if entry.content.questions else text
+    how = f"{chat_plans.ANSWER_FREELY}{read}" if entry.content.questions else ""
+    text = chat_plans.plan_text(f.conn, f.me, number, NOW, how)
+    assert text is not None and how in text
+    return text
 
 
 def parts(command: str) -> tuple[str, list[int], str]:
@@ -224,7 +227,7 @@ def check(f: Family, command: str) -> None:
     if command.startswith("ja ") and was is not None and isinstance(was.content, Plan):
         if was.id not in memory.marks(f.conn, f.me, "shown"):  # it is shown first, and the same command counts then
             reply = f.say(command, delay=1)
-            assert reply == f"{UNSEEN_TEXT}\n{in_full(f, was.id)}", (command, reply)
+            assert reply == f"{UNSEEN_TEXT}\n\n{in_full(f, was.id)}", (command, reply)
             assert f.kept() == before and command in printed(reply), (command, reply)
     reply = f.say(command, delay=2)
     after, why = f.kept(), (command, reply)
@@ -264,7 +267,7 @@ def check(f: Family, command: str) -> None:
             assert reply.startswith(f"Notiert zu „{found.content.title}“: "), why
             assert reply.endswith(" Das lest ihr beide.") is not found.private, why
         else:
-            assert f" {n}, " in reply.partition(":")[0] and after == before, why
+            assert f" ({n})\n" in f"{reply}\n".partition("\n\n")[0] + "\n" and after == before, why
         return
     changed = {at[n] for n in named}  # a KeyError: a step that is not there
     for one, (status, owner, member, due) in before.items():
@@ -286,7 +289,7 @@ def check(f: Family, command: str) -> None:
 
 def check_undo(f: Family, reply: str, before: Kept) -> None:
     """All of it in the printed order brings back what was there before."""
-    undo = reply.partition("Zurücknehmen")[2]
+    undo = reply.partition("Zurücknehmen")[2].partition("\n\n")[0]  # below it stands how to answer the new proposal
     if not undo:
         return
     for command in printed(undo):
@@ -309,22 +312,24 @@ def check_text(f: Family, text: str, reply: str) -> None:
     assert SECRET[f.me] not in reply
     assert "Beispiel" not in reply, reply  # an example would be something nobody has said
     bare = PRINTED.sub("", re.sub("„[^„“]*“", "", reply))
-    for number, (_, stored) in f.steps().items():  # behind its number a step of the list stands plain
-        bare = re.sub(rf"^{number} {re.escape(stored)}(?=, )", "", bare, flags=re.M)
+    titles = [(n, title) for n, title in f.conn.execute("SELECT entry_id, title FROM plan")]
+    for number, stored in (*((n, text) for n, (_, text) in f.steps().items()), *titles):
+        # with its number behind it a step or a plan of the list stands plain, the plan of a check-up with its child
+        bare = re.sub(rf"^• {re.escape(stored)}(?: für \w+)?(?=(?:, .*)? \({number}\)$)", "", bare, flags=re.M)
     bare = re.sub(
-        r", für (?:Jonas|Anna)$|^Gut, (?:Jonas|Anna)(?= übernimmt)|(?<= übernimmt )(?:Jonas|Anna)(?=\.)",
+        r", für (?:Jonas|Anna)(?= \(\d+\)$)|^Gut, (?:Jonas|Anna)(?= übernimmt)|(?<= übernimmt )(?:Jonas|Anna)(?=\.)",
         "",
         bare,
         flags=re.M,
     )
     bare = re.sub(r"(?:geht an \w+\. )?\w+ liest es im nächsten Briefing\.", "", bare)  # a parent, by name
-    bare = re.sub(r"du oder \w+\?", "", bare)
+    bare = re.sub(r"du oder \w+\?|(?<=Wann ist der Termin für die )U\d", "", bare)
     assert [t for t in stored_texts(f) if t in bare] == [], reply
     said = re.search(r"\d+\.\d+\.|Freitag", text)
     assert said is not None or re.search(r"verschiebe \d+ auf \d", reply) is None, reply  # moss makes up no day
-    m = re.search(r"Meinst du (?:\d+ )?((?:„[^“]*“(?:, )?)+).*? Dann schreib[^:]*: (.+)", reply)
+    m = re.search(r"Meinst du ((?:„[^“]*“(?:, )?)+).*? Dann schreib[^:]*: (.+)", reply)
     beside = [(m[2], m[1])] if m is not None else []
-    beside += re.findall(r"^(\S+ [\d ]+(?:auf \S+)?): („.*“)$", reply, re.M)
+    beside += re.findall(r"^(?:• )?(\S+ [\d ]+(?:auf \S+)?): („.*“)$", reply, re.M)
     beside += [
         (command, title) for title, command in re.findall(r"zu („[^“]*“): ((?:notiz|folgetermin) \d+: …)", reply)
     ]
@@ -336,7 +341,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     beside += [
         (command, f"„zur {name} gehen“")
         for name, command in re.findall(
-            r"„Termin für die (\w+) machen“.* Wann ist er\? .*(verschiebe \d+ auf …)", reply
+            r"Termin für die (\w+)(?: machen“.* Wann ist er)?\? .*(verschiebe \d+ auf …)", reply
         )
     ]
     beside += [(command, title) for title, command in re.findall(r"zu („[^“]*“) .*(notiz \d+: …)", reply)]
@@ -350,7 +355,7 @@ def check_text(f: Family, text: str, reply: str) -> None:
     ]
     beside += [  # below the proposal itself
         (command, title)
-        for title, command in re.findall(r"Vorschlag \d+, [\w ]+: („[^“]*“)[^„]*?(?:\n.*)*?(antwort \d+: …)", reply)
+        for title, command in re.findall(r"Vorschlag [\w ]+: („[^“]*“)[^„]*?(?:\n.*)*?(antwort \d+: …)", reply)
     ]
     with_gap = {command for command in printed(reply) if re.search(r"^(?!plane).*\d.*…", command)}
     assert with_gap <= {one for command, _ in beside for one in printed(command)}, reply  # none without its name
@@ -590,8 +595,8 @@ def test_the_old_number_of_a_changed_proposal(w: World, me: int) -> None:
 def test_earlier_owners_in_a_proposal(w: World) -> None:
     f = Family(w, M1)
     _, b, c, d = (n for n, at in f.steps().items() if at[0] == "Fasching")
-    lines = f.say(f"ich {b} {c} {d}").split("\n")
-    assert lines[-3:] == [
+    *_, undo, how = f.say(f"ich {b} {c} {d}").split("\n\n")
+    assert how.startswith("Einplanen: ja ") and undo.split("\n") == [
         f"Zurücknehmen: offen {max(f.steps()) - 2}",
         "Danach noch: beide und die neue Nummer von „Schminke kaufen“.",
         "Danach noch: der andere und die neue Nummer von „Musik suchen“.",

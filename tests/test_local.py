@@ -228,7 +228,7 @@ def test_on_sunday_the_model_sees_the_appointments_on_the_spot(
     home.start(small)
     local.here()._spent = local.LONGEST  # what the message before it took does not count
     said = sunday(home)
-    assert home.out.has("Waldtag") and not home.out.has("Treff,") and "„Schreibaby Treff“" in said
+    assert home.out.has("Waldtag") and not home.out.has("Treff,") and "• Di 26.01. Schreibaby Treff\n" in said
     home.start(small)
     calendar = thinking.shared_calendar(home.conn, home.now.date())
     [block] = thinking.outlook(home.conn, calendar, home.ts).blocks
@@ -527,7 +527,7 @@ def test_the_model_reads_what_claude_does_not(home: Home, small: Small) -> None:
     said = say("Ich soll morgn an die Laterne denken um 9 Uhr")
     assert "Wann" in said and "15.01." not in said
     say("nein")
-    assert "Meinst du 10 „Decke suchen“?" in say("Die Decke liegt schon im Auto")
+    assert "Meinst du „Decke suchen“ (10)?" in say("Die Decke liegt schon im Auto")
     say("nein")
     assert "Pause" in say("Ruhe jetzt bitte mal für eine Weile")
     assert say("Demnächst steht wieder ein Fest an") == without

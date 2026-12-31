@@ -25,6 +25,7 @@ from moss.chat_plans import NOTHING_CHANGED, day_words
 from moss.cli_text import NOT_BACK_TEXT, quote
 from moss.memory import Entry, Plan, Step
 from moss.scheduler import TZ
+from moss.structure import numbered
 
 MOST_PLANS: Final = 3  # in a weekly briefing
 MOST_CHARS: Final = 199  # `more.MOST_CHARS`: a longer line would lose its end, and that is the command
@@ -73,10 +74,10 @@ def _deadlines(group: Sequence[_Taken]) -> list[Step]:
 def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, today: date) -> list[str]:
     """Each of them is short enough for a weekly briefing, with its command. `text`: from `chat_plans.moved_texts`."""
     group = _group(conn, member_id, number)
-    room = MOST_CHARS - len(f"{number} „“: {text}")
-    lines = [f"{number} {_short(group[0].plan.title, min(_TITLE, room))}: {text}"]
+    room = MOST_CHARS - len(f"„“ ({number}): {text}")
+    lines = [f"{numbered(_short(group[0].plan.title, min(_TITLE, room)), number)}: {text}"]
     if text.endswith(" mit") and (fixed := _deadlines(group)):  # the new day is known
-        named = [f"{step.id} {_short(step.text, _STEP)} ({day_words(step.due_on, today)})" for step in fixed]
+        named = [numbered(f"{_short(step.text, _STEP)}, {day_words(step.due_on, today)}", step.id) for step in fixed]
         more = f" und {len(named) - _DEADLINES} weitere" if len(named) > _DEADLINES else ""
         lines.append(f"Fristen bleiben stehen: {', '.join(named[:_DEADLINES])}{more}")
     return lines
@@ -175,7 +176,7 @@ def _take(conn: sqlite3.Connection, member_id: int, number: int, day: date, now:
         named = (f"{step.id} ({day_words(step.due_on, today)})" for step in sorted(taken, key=lambda s: s.due_on))
         said.append(f"Mitgenommen: {', '.join(named)}.")
     if fixed := _deadlines(group):
-        named = (f"{step.id} {quote(step.text)} ({day_words(step.due_on, today)})" for step in fixed)
+        named = (numbered(f"{quote(step.text)}, {day_words(step.due_on, today)}", step.id) for step in fixed)
         said.append(f"Fristen stehen noch: {', '.join(named)}. Ändern: verschiebe {fixed[0].id} auf …")
     return " ".join(said)
 

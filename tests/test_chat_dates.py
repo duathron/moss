@@ -237,7 +237,7 @@ def test_half_past_is_near_the_old_time_or_moss_asks(w: World) -> None:
 
 def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
     _, ids = fasching(w)
-    both = "Danke, {} „Kostüm nähen“ ist erledigt.\n„Turnen Mika“ am Do 21.01. fällt aus. " + SELF
+    both = "Danke, „Kostüm nähen“ ({}) ist erledigt.\n„Turnen Mika“ am Do 21.01. fällt aus. " + SELF
 
     def is_done() -> bool:
         return stored_plan(w, plan_of(w)).steps[0].status == "done"
@@ -246,7 +246,7 @@ def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
         assert say(w, text) == both.format(ids[0])
         assert is_done() and len(keep.said_dates(w.conn, M1)) == 1
         said = say(w, "zurück")
-        assert "„Kostüm nähen“ ist wieder offen" in said and "„Turnen Mika“ gilt wieder" in said
+        assert f"„Kostüm nähen“ ({ids[0]}) ist wieder offen" in said and "„Turnen Mika“ gilt wieder" in said
         assert not is_done() and keep.said_dates(w.conn, M1) == ()
 
     assert "bleibt offen" in say(w, "Turnen am 21.1. fällt aus, Kostüm ist noch nicht genäht")
@@ -259,7 +259,7 @@ def test_an_appointment_and_a_report_in_one_message(w: World) -> None:
 
     for text, is_told in (("Turnen", True), ("Kuchen", False)):  # only a real appointment can get lost
         asked = say(w, f"Jonas sagt, {text} fällt am 21.1. aus und Kostüm ist genäht")
-        assert "„Kostüm nähen“ erledigt?" in asked
+        assert f"„Kostüm nähen“ ({ids[0]}) erledigt?" in asked
         assert ("noch einmal allein: " in asked) == is_told
         assert not is_done() and keep.said_dates(w.conn, M1) == ()
 
@@ -345,7 +345,7 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
     [
         (
             "wir sind vom 24.3. bis 6.4. im urlaub",
-            ["Ihr seid weg von Mi 24.03. bis Di 06.04.", "In die Zeit fällt: „Papiertonne“ (Mi 24.03., Mi 31.03.)."],
+            ["Ihr seid weg von Mi 24.03. bis Di 06.04.", "In die Zeit fällt: „Papiertonne“, Mi 24.03., Mi 31.03."],
             [(M1, None), (M2, M1)],
             [
                 "sind wir vom 24.3. bis 6.4. im urlaub?",
@@ -356,7 +356,7 @@ def test_a_plan_moves_by_the_command_the_answer_names(w: World) -> None:
         ),
         (
             "wir sind vom 24. bis 26. märz an der Ostsee",
-            ["Ihr seid weg von Mi 24.03. bis Fr 26.03.", "In die Zeit fällt: „Papiertonne“ (Mi 24.03.)."],
+            ["Ihr seid weg von Mi 24.03. bis Fr 26.03.", "In die Zeit fällt: „Papiertonne“, Mi 24.03."],
             [(M1, None), (M2, M1)],
             [
                 "wir waren an der Ostsee",
@@ -429,4 +429,4 @@ def test_two_questions(w: World) -> None:
         for text in ("haben wir noch katzenfutter?", "ist Katzenfutter bestellt?"):  # one stock, one answer
             assert say(w, text).endswith(f"„Katzenfutter“ {answer}"), text
     for text in ("was fehlt noch für fasching?", "was ist noch zu tun für fasching?"):
-        assert [int(line.split()[0]) for line in say(w, text).split("\n")] == [ids[2], ids[0], ids[1]]
+        assert [int(line.rpartition("(")[2][:-1]) for line in say(w, text).split("\n")] == [ids[2], ids[0], ids[1]]

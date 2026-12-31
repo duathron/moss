@@ -16,19 +16,33 @@
 
 import re
 import sqlite3
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
 from typing import Final, Literal, NamedTuple, get_args
 
-from moss import briefing, chat_facts, chat_family, chat_plans, cli_text, confirm, keep, leakcheck, memory, store
+from moss import (
+    briefing,
+    chat_facts,
+    chat_family,
+    chat_plans,
+    cli_text,
+    confirm,
+    keep,
+    leakcheck,
+    memory,
+    store,
+    structure,
+)
 from moss.cli_text import quote
 from moss.keep import Absence, Closure, Done, SaidDate, Thought
 from moss.memory import Entry, Fact, Gathered, Goes, Gone, Kind, OwnReminder, Plan, Status, Stock, Word
 from moss.scheduler import TZ
+from moss.structure import Part, below, message, numbered
 
 MOST_NAMES: Final = 5  # in one line of the overview
 MOST_LINES: Final = 15
+_NOT_YET: Final = "Noch nicht bestätigt"
 
 type Kept = Thought | Absence | Closure
 type Hit = Entry | OwnReminder | Kept
@@ -398,21 +412,29 @@ def _to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.Forget
 # ---- showing -----------------------------------------------------------------------------------------------------
 
 
+def listed(heading: str, lines: Sequence[str], how: str = "") -> str:
+    """The lines under their heading, `how` below them. A single one is no list."""
+    if len(lines) < 2:
+        return below(*lines, how)
+    bare = [line.removesuffix(".") if line.endswith(").") else line for line in lines]
+    return structure.message(heading, [structure.Part("", bare), *filter(None, (how,))])
+
+
 def _short(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
-    """Number and name, and what tells it from another one of the same name."""
+    """Name, what tells it from another one of the same name, and the number."""
     if isinstance(hit, OwnReminder):
-        return f"Erinnerung {hit.id} {quote(hit.text)}"
+        return numbered(f"Erinnerung {quote(hit.text)}", hit.id)
     if not isinstance(hit, Entry):
-        kind = " (Gedanke)" if isinstance(hit, Thought) and not hit.is_report else ""
-        return f"{hit.number} {_name(conn, member_id, hit)}{kind}"
-    text = f"{hit.id} {quote(memory.label(hit.content))}{_whose(conn, member_id, hit)}"
+        kind = ", Gedanke" if isinstance(hit, Thought) and not hit.is_report else ""
+        return numbered(f"{_name(conn, member_id, hit)}{kind}", hit.number)
+    text = f"{quote(memory.label(hit.content))}{_whose(conn, member_id, hit)}"
     if isinstance(hit.content, Word):
-        text += " (Wort)"
+        text += ", Wort"
     elif hit.status == "proposed":
-        text += " (abgelaufen)" if not memory.is_open(hit, now) else " (Änderung)" if hit.replaces else " (Vorschlag)"
+        text += ", abgelaufen" if not memory.is_open(hit, now) else ", Änderung" if hit.replaces else ", Vorschlag"
     elif hit.status != "active":
-        text += " (erledigt)" if hit.status == "done" else " (abgelehnt)"
-    return text
+        text += ", erledigt" if hit.status == "done" else ", abgelehnt"
+    return numbered(text, hit.id)
 
 
 def _said_by(conn: sqlite3.Connection, member_id: int, one: Thought) -> str:
@@ -425,7 +447,7 @@ def _said_by(conn: sqlite3.Connection, member_id: int, one: Thought) -> str:
 def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     """As it stands in a list and in the question."""
     if isinstance(kept, Thought) and kept.is_report:
-        return f"{quote(kept.text)} ({_said_by(conn, member_id, kept)})"
+        return f"{quote(kept.text)}, {_said_by(conn, member_id, kept)}"
     if isinstance(kept, Thought):
         return quote(kept.text) + ("" if kept.is_own or kept.origin == "far" else " vom anderen Elternteil")
     days = f"am {kept.first_on:%d.%m.%Y}"
@@ -439,11 +461,14 @@ def _name(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     return f"die Abwesenheit von {who} {days}"
 
 
-def _whose(conn: sqlite3.Connection, member_id: int, entry: Entry) -> str:
+type Named = Callable[[str], str]  # `chat_plans.unmarked` for a title under a heading
+
+
+def _whose(conn: sqlite3.Connection, member_id: int, entry: Entry, named: Named = quote) -> str:
     """For whom a plan is, and that the other parent has told it: nobody deletes that without having read it."""
     number = entry.content.about if isinstance(entry.content, Plan) else None
     about = None if number is None else memory.entry(conn, member_id, number)
-    text = "" if about is None else f" für {quote(memory.label(about.content))}"
+    text = "" if about is None else f" für {named(memory.label(about.content))}"
     return text + (" vom anderen Elternteil" if chat_family._is_theirs(conn, entry, member_id) else "")
 
 
@@ -460,13 +485,24 @@ def _to_confirm(entry: Entry) -> str:
 
 def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """What is not confirmed yet, each with its number and what a yes means. None: nothing."""
-    texts = [
-        f"{e.id} {'Änderung an ' if e.replaces else ''}{quote(memory.label(e.content))}{_whose(conn, member_id, e)}"
+    texts = _unconfirmed(conn, member_id, now)
+    return f"{_NOT_YET}: {_some(texts)}" if texts else None
+
+
+def _unconfirmed(conn: sqlite3.Connection, member_id: int, now: int) -> list[str]:
+    return [
+        f"{'Änderung an ' if e.replaces else ''}{quote(memory.label(e.content))}{_whose(conn, member_id, e)}"
         f" ({_to_confirm(e)})"
         for e in _current(conn, member_id, now)
         if e.status == "proposed"
     ]
-    return f"Noch nicht bestätigt: {_some(texts)}" if texts else None
+
+
+def _needs(texts: Sequence[str]) -> Part:
+    """The part of a longer message for what still waits for a yes."""
+    more = len(texts) - MOST_NAMES
+    lines = [f"{_NOT_YET}: {text}" for text in texts[:MOST_NAMES]]
+    return Part(briefing.NEEDS, [*lines, *([f"und {more} weitere"] if more > 0 else [])])
 
 
 def _names_in(
@@ -492,12 +528,10 @@ def family(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         for group in ("person", "animal", "institution")
         if (names := _names_in(conn, member_id, current, (), group))
     ]
-    waits = [f"{e.id} {quote(memory.label(e.content))} ({_to_confirm(e)})" for e in current if e.status == "proposed"]
-    if waits:
-        lines.append(f"Noch nicht bestätigt: {_some(waits)}")
-    if not lines:
+    waits = [f"{quote(memory.label(e.content))} ({_to_confirm(e)})" for e in current if e.status == "proposed"]
+    if not (lines or waits):
         return cli_text.NO_FAMILY_TEXT
-    return "\n".join([cli_text.FAMILY_TEXT, *lines, cli_text.FAMILY_HOW_TEXT])
+    return message("", [Part(cli_text.FAMILY_TEXT, lines), _needs(waits)], cli_text.FAMILY_HOW_TEXT)
 
 
 def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
@@ -509,9 +543,8 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
         if names := _names_in(conn, member_id, current, rules, group):
             lines.append(f"{title}: {_some(names)}")
             first = first or asked
-    open_ones = waiting(conn, member_id, now)
-    if open_ones is not None:
-        lines.append(open_ones)
+    open_ones = _unconfirmed(conn, member_id, now)
+    if open_ones:
         first = first or next(_LINES[_group(e, rules)][1] for e in current)
     reminders = _reminders(conn, member_id, done=False)
     if reminders:
@@ -525,12 +558,11 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     if (order := keep.waiting_order(conn, member_id)) is not None:
         called = chat_plans.order_name(conn, member_id, order)
         lines.append(f"Noch zu planen, sobald ich eure Namen kenne: {called}. Doch nicht? Vergiss … (ein Wort daraus)")
-    if not lines:
+    if not (lines or open_ones):
         return cli_text.NOTHING_YET_TEXT
-    lines += _beside_lines(conn, member_id, now)
-    if keep.has_history(conn, member_id):
-        lines.append(HISTORY_TEXT)
-    return "\n".join([*lines, cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen")])
+    parts = [Part(cli_text.OVERVIEW_TEXT, [*lines, *_beside_lines(conn, member_id, now)]), _needs(open_ones)]
+    history = HISTORY_TEXT if keep.has_history(conn, member_id) else ""
+    return message("", [*parts, history], cli_text.MORE_ABOUT_TEXT.format(about=first or "Erinnerungen"))
 
 
 def _are_own(answers: Sequence[keep.Answer]) -> bool:
@@ -555,18 +587,18 @@ def _beside_lines(conn: sqlite3.Connection, member_id: int, now: int) -> list[st
     return lines
 
 
-def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
+def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int, named: Named = quote) -> str:
     if isinstance(hit, OwnReminder):
         due = datetime.fromtimestamp(hit.due_at, TZ)
-        return f"Erinnerung {hit.id} {quote(hit.text)}, am {due:%d.%m.%Y um %H:%M} Uhr."
+        return numbered(f"Erinnerung {quote(hit.text)}, am {due:%d.%m.%Y um %H:%M} Uhr", hit.id) + "."
     if not isinstance(hit, Entry):
         return _kept_line(conn, member_id, hit)
     content = hit.content
     if isinstance(content, Plan):
         last = content.end_on or content.target_on
-        text = f"{hit.id} {quote(content.title)}{_whose(conn, member_id, hit)}, bis {last:%d.%m.%Y}."
+        text = f"{named(content.title)}{_whose(conn, member_id, hit, named)}, bis {last:%d.%m.%Y}."
     elif isinstance(content, Word):
-        text = f"{hit.id} {quote(content.word)}" + (", ein normales Wort." if hit.status == "active" else ".")
+        text = quote(content.word) + (", ein normales Wort." if hit.status == "active" else ".")
     else:
         own = store.member_of(conn, hit.id) == member_id
         today = datetime.fromtimestamp(now, TZ).date()
@@ -577,23 +609,24 @@ def _line(conn: sqlite3.Connection, member_id: int, hit: Hit, now: int) -> str:
             )
         if chat_family._is_theirs(conn, hit, member_id):
             text = cli_text.FROM_OTHER_TEXT.format(text=text)
-        text = f"{hit.id} {text}"
+    text = numbered(text.removesuffix("."), hit.id) + "."
     if hit.status == "done":
         return f"{text} {cli_text.DONE_PLAN_TEXT.format(number=hit.id)}"
     return text if hit.status == "active" else f"{text} Noch nicht bestätigt: {_to_confirm(hit)}"
 
 
 def _kept_line(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
-    text = _short(conn, member_id, kept, 0)
+    text = _name(conn, member_id, kept) + (", Gedanke" if isinstance(kept, Thought) and not kept.is_report else "")
     if isinstance(kept, Thought) and kept.word is not None:
         when = f"{'jedes Mal bei' if kept.is_always else 'beim nächsten'} {quote(kept.word)}"
         told = ", schon genannt" if kept.told and not kept.is_always else ""
-        text = f"{kept.number} {_name(conn, member_id, kept)}, {when}{told}"
+        text = f"{_name(conn, member_id, kept)}, {when}{told}"
     if isinstance(kept, Thought):
-        return f"{text}{'.' if kept.is_shared else ', nur für dich.'}"
+        return numbered(f"{text}{'' if kept.is_shared else ', nur für dich'}", kept.number) + "."
     if isinstance(kept, Absence):
         by = "" if kept.from_member in (None, member_id) else ", vom anderen Elternteil eingetragen"
-        return f"{text}{by}.{'' if kept.note is None else f' Notiz: {quote(kept.note)}'}"
+        note = "" if kept.note is None else f" Notiz: {quote(kept.note)}"
+        return f"{numbered(text[0].upper() + text[1:] + by, kept.number)}.{note}"
     spans: list[tuple[date, date, str]] = []
     for one in kept.covers:
         if spans and spans[-1][2] == one.who and _is_next(spans[-1][1], one.day):
@@ -603,7 +636,7 @@ def _kept_line(conn: sqlite3.Connection, member_id: int, kept: Kept) -> str:
     covers = ", ".join(
         f"{begins:%d.%m.}{'' if ends == begins else f' bis {ends:%d.%m.}'} {quote(who)}" for begins, ends, who in spans
     )
-    return f"{text}.{f' Da ist: {covers}.' if covers else ''}"
+    return f"{numbered(text[0].upper() + text[1:], kept.number)}.{f' Da ist: {covers}.' if covers else ''}"
 
 
 def _is_next(day: date, other: date) -> bool:
@@ -647,16 +680,19 @@ def show(conn: sqlite3.Connection, member_id: int, about: str | None, now: int) 
         found = [hit for hit in done if str(_number(hit)) == asked] or matching(about, done)
     if not found and not said:
         return cli_text.NOTHING_KNOWN_TEXT
-    lines = [*said[:MOST_LINES], *(_line(conn, member_id, hit, now) for hit in found[:MOST_LINES])]
+    named = chat_plans.unmarked if len(said) + len(found) > 1 else quote  # a single one has no heading
+    lines = [*said[:MOST_LINES], *(_line(conn, member_id, hit, now, named) for hit in found[:MOST_LINES])]
     more = len(found) - MOST_LINES
     if more > 0:
         lines.append(f"und {more} weitere")
+    how = ""
     if _GROUP_OF.get(asked) == "rule":
         known = memory.rules(conn, member_id)
         first = next((_number(hit) for hit in found if isinstance(hit, Entry) and hit.id in known), None)
         if first is not None:
-            lines.append(CHANGE_RULE_TEXT.format(number=first))
-    return "\n".join(lines)
+            how = CHANGE_RULE_TEXT.format(number=first)
+    heading = "Erinnerungen" if asked in _REMINDERS else _LINES[_GROUP_OF[asked]][0] if asked in _GROUP_OF else ""
+    return listed(heading, lines, how)
 
 
 def _about(named: list[Entry], hits: list[Hit], beside: Mapping[int, Sequence[str]]) -> list[Hit]:
@@ -841,7 +877,7 @@ def ask_to_forget(conn: sqlite3.Connection, member_id: int, wish: chat_facts.For
     if not is_open:
         raise RuntimeError("nothing to ask about")
     if not text.endswith("?"):  # more stands behind the question
-        text = f"{text}\n{cli_text.YES_NO_TEXT}"
+        text = below(text, cli_text.YES_NO_TEXT)
     if not is_opening:
         return _plain(text)
     is_name = isinstance(hit, Entry) and isinstance(hit.content, Fact)

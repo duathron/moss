@@ -30,6 +30,7 @@ NO_CALENDAR = "Einen Kalender lese ich noch nicht."
 STATE = "Den Kalender kenne ich nur von Do 16.07.2026 bis So 16.07.2028."
 MORE = "Mehr weiß ich dazu nicht."
 ZOO = date(2027, 1, 16)  # the Saturday
+NL = "\n"
 
 type Row = tuple[str, str | None, str | None, str]
 ROWS: list[Row] = [
@@ -91,11 +92,11 @@ def family(empty: Family) -> Family:
 
 
 SATURDAY = (
-    "Sa 16.01.: 10:00 „Turnen“ · 15:00 „Geburtstag bei Ben“{more}\n"
-    "6 Geschenk besorgen (Geburtstag bei Ben), macht noch niemand\n"
-    "7 Kuchen backen (Geburtstag bei Ben), offen, für Jonas"
+    "Samstag, 16.01.{gap}\n• 10:00 Turnen\n• 15:00 Geburtstag bei Ben{more}\n"
+    "• Geschenk besorgen, Geburtstag bei Ben (6)\n"
+    "• Kuchen backen, Geburtstag bei Ben, offen, für Jonas (7)\n"
 )
-VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
+VISIT = "\n• Besuch aus Lindenhof, seit Do 14.01., bis Mi 20.01."
 
 
 # ---- 3-1, 3-11: the forms, and nothing for Claude --------------------------------------------------------------------
@@ -104,19 +105,19 @@ VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
 @pytest.mark.parametrize(
     ("question", "answer"),
     [
-        ("Was ist am Samstag?", f"{SATURDAY.format(more=VISIT)}\n{MORE}"),
+        ("Was ist am Samstag?", f"{SATURDAY.format(gap=NL, more=VISIT)}\n{MORE}"),
         (
             "Was ist nächste Woche",
-            "Mo 18.01. bis So 24.01.:\n"
-            "Mo 18.01.: „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01.\n"
-            f"Mi 20.01.: „Papiertonne“\n{MORE}",
+            "18. bis 24. Januar\n\n"
+            "Montag, 18.01.\n• Besuch aus Lindenhof, seit Do 14.01., bis Mi 20.01.\n\n"
+            f"Mittwoch, 20.01.\n• Papiertonne\n\n{MORE}",
         ),
         ("Wann ist Turnen?", "„Turnen“: morgen, Sa 16.01., 10:00 Uhr"),
         ("Wann war der letzte Zahnarzttermin?", "„Zahnarzt Mika“: zuletzt Di 03.11., 08:30 Uhr"),
         ("Wann hat Miki Geburtstag?", "Geburtstag von „Mika“: Sa 01.05., wird 5"),
         (
             "Wer macht den Kuchen?",
-            "7 Kuchen backen (Geburtstag bei Ben), bis Sa 16.01., offen, für Jonas",
+            "Kuchen backen, Geburtstag bei Ben, bis Sa 16.01., offen, für Jonas (7)",
         ),
         ("Wie lange reicht das Futter?", "Katzenfutter reicht noch etwa 4 Tage, heute bestellen."),
         (
@@ -127,7 +128,7 @@ VISIT = " · „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01."
         (
             "Was ist mit Mika?",
             "Geburtstag von „Mika“: Sa 01.05., wird 5\n"
-            "1 Mika ist euer Kind, auch „Miki“, geboren am 01.05.2022, Schuhgröße 26 (gemessen am 15.01.2027).\n"
+            "Mika ist euer Kind, auch „Miki“, geboren am 01.05.2022, Schuhgröße 26 (gemessen am 15.01.2027) (1).\n"
             "„Zahnarzt Mika“: zuletzt Di 03.11., 08:30 Uhr",
         ),
         ("Was steht bei Mika an?", "Geburtstag von „Mika“: Sa 01.05., wird 5"),
@@ -199,7 +200,7 @@ def test_3_1_the_weekday_of_today_shows_both_days(empty: Family) -> None:
 
 def test_3_1_a_name_and_a_time_together(family: Family) -> None:
     assert family.say("Was steht bei Ben am Samstag an?") == (
-        f"{SATURDAY.format(more='').replace('10:00 „Turnen“ · ', '')}\n{MORE}"
+        f"{SATURDAY.format(gap=NL, more='').replace('• 10:00 Turnen' + NL, '')}\n{MORE}"
     )
 
 
@@ -210,11 +211,13 @@ def test_3_1_what_has_only_some_of_the_words_is_named_as_similar(family: Family)
     assert family.say("Wann hat Mika Schwimmen?") == f"Zu „Mika Schwimmen“ steht bei mir nichts.\n{STATE}"
 
 
-def test_3_1_fifteen_lines_at_most(empty: Family) -> None:
-    empty.calendar([(f"2027-03-{day:02}", None, None, f"Probe {day}") for day in range(1, 20)])
-    lines = empty.say("Was steht im März an?").splitlines()
-    assert len(lines) == 16 and lines[-2:] == ["So 14.03.: „Probe 14“", "und 5 weitere"]
-    assert empty.say("Wann ist Probe?").splitlines()[-1] == "und 14 weitere"
+def test_3_1_thirty_things_at_most(empty: Family) -> None:
+    empty.calendar(
+        [(f"2027-03-{day:02}", None, None, f"Probe {19 * n + day}") for n in range(2) for day in range(1, 20)]
+    )
+    said = empty.say("Was steht im März an?")
+    assert said.count("• ") == 30 and said.endswith("Montag, 15.03.\n• Probe 15\n• Probe 34\n\nund 8 weitere")
+    assert empty.say("Wann ist Probe?").splitlines()[-1] == "• und 33 weitere"
 
 
 def test_3_1_one_full_stop_behind_the_day_to_order(empty: Family) -> None:
@@ -233,9 +236,10 @@ def test_3_1_journeys_and_closing_times(family: Family) -> None:
         "INSERT INTO closure (id, name, first_on, last_on) VALUES (91, 'Kita', '2027-01-21', '2027-01-24')"
     )
     assert family.say("Was ist am 21.1.?") == (
-        f"Do 21.01.: Jonas ist weg, seit Di 19.01. · „Kita“ zu, bis So 24.01., noch niemand eingetragen\n{MORE}"
+        "Donnerstag, 21.01.\n\n• Jonas ist weg, seit Di 19.01.\n"
+        f"• „Kita“ zu, bis So 24.01., noch niemand eingetragen\n\n{MORE}"
     )
-    assert family.say("Was ist am 21.1.?", me=M2).startswith("Do 21.01.: du bist weg, seit Di 19.01. · ")
+    assert family.say("Was ist am 21.1.?", me=M2).startswith("Donnerstag, 21.01.\n\n• du bist weg, seit Di 19.01.\n")
     assert family.say("Wann hat die Kita geschlossen?") == (
         "„Kita“ zu: Do 21.01. bis So 24.01., an 2 Tagen noch niemand eingetragen"
     )
@@ -265,10 +269,10 @@ def test_3_1_who_is_entered_but_away_is_not_there(family: Family) -> None:
 
 # ---- "nichts" only for a question that is understood as a whole ------------------------------------------------------
 
-WHOLE_SATURDAY = f"{SATURDAY.format(more=VISIT)}\n{MORE}"
-BIRTHDAY = f"{SATURDAY.format(more='').replace('10:00 „Turnen“ · ', '')}\n{MORE}"
+WHOLE_SATURDAY = f"{SATURDAY.format(gap=NL, more=VISIT)}\n{MORE}"
+BIRTHDAY = f"{SATURDAY.format(gap=NL, more='').replace('• 10:00 Turnen' + NL, '')}\n{MORE}"
 TURNEN = f"Sa 16.01.: 10:00 „Turnen“\n{MORE}"
-CAKE = "7 Kuchen backen (Geburtstag bei Ben), bis Sa 16.01., offen, für Jonas"
+CAKE = "Kuchen backen, Geburtstag bei Ben, bis Sa 16.01., offen, für Jonas (7)"
 
 
 def test_a_time_anywhere_in_the_question_is_taken_as_a_time(family: Family) -> None:
@@ -296,9 +300,9 @@ def test_a_time_anywhere_in_the_question_is_taken_as_a_time(family: Family) -> N
         "Um wie viel Uhr ist Turnen?": "„Turnen“: morgen, Sa 16.01., 10:00 Uhr",
         "Wann ist der Besuch zu Ende?": "„Besuch aus Lindenhof“: Do 14.01. bis Mi 20.01.",
         "Was steht an?": (
-            "Fr 15.01. bis Sa 16.01.:\n"
-            "Fr 15.01.: „Besuch aus Lindenhof“, seit Do 14.01., bis Mi 20.01. · „Katzenfutter“ bestellen\n"
-            f"{SATURDAY.format(more='')}\n{MORE}"
+            "15. bis 16. Januar\n\n"
+            "Freitag, 15.01.\n• Besuch aus Lindenhof, seit Do 14.01., bis Mi 20.01.\n• „Katzenfutter“ bestellen\n\n"
+            f"{SATURDAY.format(gap='', more='')}\n{MORE}"
         ),
     }
     assert {question: family.say(question) for question in answers} == answers
@@ -346,36 +350,34 @@ def test_plans_and_steps_by_what_became_of_them(empty: Family) -> None:
     tent, oven, candles = empty.steps(number)
     memory.change_step(empty.conn, M1, oven, "drop", NOW)
     memory.change_step(empty.conn, M1, candles, "done", NOW)
-    late = f"{tent} Zelt leihen (Sommerfest), offen seit Mi 13.01., macht noch niemand"
-    today = f"Fr 15.01.: {late}\n{candles} Kerzen holen (Sommerfest), erledigt am Fr 15.01."
-    assert empty.say("Was ist heute?") == f"{today}\n{MORE}\n{NO_CALENDAR}"
+    late = f"Zelt leihen, Sommerfest, offen seit Mi 13.01. ({tent})"
+    today = f"Freitag, 15.01.\n\n• {late}\n• Kerzen holen, Sommerfest, erledigt am Fr 15.01. ({candles})"
+    assert empty.say("Was ist heute?") == f"{today}\n\n{MORE}\n{NO_CALENDAR}"
     assert empty.say("Was ist noch offen?") == late
     none = "Bei mir ist nichts überfällig."  # moss has guessed that day
     still = "1 Schritt ist noch von früher da, alle zeigt: Was ist offen?"
     assert empty.say("Was ist überfällig?") == f"{none}\n{still}"
     fixed = (step("Zelt abholen", due_on=before, due_fixed=True),)
     [pick_up] = empty.steps(active(empty.conn, plan("Zeltlager", target_on=ZOO + timedelta(days=9), steps=fixed)))
-    assert empty.say("Was ist überfällig?") == (
-        f"{pick_up} Zelt abholen (Zeltlager), offen seit Mi 13.01., macht noch niemand\n{still}"
-    )
+    assert empty.say("Was ist überfällig?") == (f"Zelt abholen, Zeltlager, offen seit Mi 13.01. ({pick_up})\n{still}")
     memory.change_step(empty.conn, M1, pick_up, "drop", NOW)
     memory.change_step(empty.conn, M1, tent, "done", NOW)
     assert empty.say("Was muss ich noch machen?") == "Bei mir ist gerade nichts offen."
     assert empty.say("Was ist überfällig?") == "Bei mir ist nichts überfällig."
-    done = f"Sa 16.01.: Plan {number} „Sommerfest“, alles erledigt"
+    done = f"Sa 16.01.: Plan „Sommerfest“ ({number}), alles erledigt"
     assert empty.say("Was ist morgen?") == f"{done}\n{MORE}\n{NO_CALENDAR}"
 
 
 def test_a_proposal_is_on_its_day_and_says_that_it_is_one(empty: Family) -> None:
     number = add(empty.conn, plan("Laternenfest", target_on=ZOO), by=M2)
-    line = f"Plan {number} „Laternenfest“"
+    line = f"Plan „Laternenfest“ ({number})"
     assert empty.say("Was ist morgen?") == (f"Sa 16.01.: {line}, noch nicht bestätigt\n{MORE}\n{NO_CALENDAR}")
 
 
 def test_an_open_step_is_found_by_who_does_it_and_a_finished_one_is_not(family: Family) -> None:
     [_, cake] = family.steps(5)
-    line = f"{cake} Kuchen backen (Geburtstag bei Ben)"
-    assert family.say("Hat Jonas morgen was?") == f"Sa 16.01.: {line}, offen, für Jonas\n{MORE}"
+    line = "Kuchen backen, Geburtstag bei Ben"
+    assert family.say("Hat Jonas morgen was?") == f"Sa 16.01.: {line}, offen, für Jonas ({cake})\n{MORE}"
     assert family.say("Was ist überfällig?") == "Bei mir ist nichts überfällig."
     memory.change_step(family.conn, M2, cake, "done", NOW)
     assert family.say("Hat Jonas morgen was?") == "Am Sa 16.01. steht bei mir zu „Jonas“ nichts."
@@ -439,7 +441,7 @@ def test_3_3_what_is_private_to_the_other_changes_no_letter(family: Family, ques
     assert family.say(question) == before and "Theater b" not in before
     assert family.say("Was ist noch offen?") == open_before
     theirs = family.say(question, me=M2)
-    assert any(one in theirs for one in (" Theater buchen für Mika (", " Theater absagen (", "„Theater mit Mika“"))
+    assert any(one in theirs for one in ("Theater buchen für Mika, ", "Theater absagen, ", "„Theater mit Mika“"))
 
 
 @pytest.mark.parametrize("question", ["Was ist am Samstag?", "Wann ist Konzert?"])
@@ -450,7 +452,7 @@ def test_3_4_neither_does_a_calendar_of_the_other(family: Family, question: str)
     family.at += timedelta(days=9)
     assert family.say(question) == before
     theirs = family.say(question, me=M2)
-    assert "„Konzert“" in theirs and "Den Kalender konnte ich seit Mi 06.01. nicht lesen" in theirs
+    assert "Konzert" in theirs and "20:00" in theirs and "Den Kalender konnte ich seit Mi 06.01. nicht lesen" in theirs
 
 
 def test_3_4b_who_sees_no_calendar_reads_that_there_is_none(empty: Family) -> None:
@@ -494,21 +496,21 @@ def test_3_7_the_night_in_which_the_clocks_change(empty: Family) -> None:
     empty.calendar([("2027-03-28", None, None, "Ostern"), ("2027-03-29", None, None, "Zoo")])
     due = datetime(2027, 3, 28, 23, 30, tzinfo=TZ)
     empty.conn.execute("INSERT INTO reminder (member_id, text, due_at) VALUES (?, 'Uhr', ?)", (M1, due.timestamp()))
-    assert empty.say("Was ist morgen?") == f"So 28.03.: 23:30 Erinnerung „Uhr“ · „Ostern“\n{MORE}"
+    assert empty.say("Was ist morgen?") == f"Sonntag, 28.03.\n\n• 23:30 Erinnerung „Uhr“\n• Ostern\n\n{MORE}"
 
 
 def test_3_8_never_who_has_done_it(family: Family) -> None:
     gift, cake = family.steps(5)
     for number, who in ((gift, M1), (cake, M2)):
         memory.change_step(family.conn, who, number, "done", NOW - 2 * 86400)
-    done = "{} {} (Geburtstag bei Ben), erledigt am Mi 13.01."
-    lines = [done.format(gift, "Geschenk besorgen"), done.format(cake, "Kuchen backen")]
+    done = "{}, Geburtstag bei Ben, erledigt am Mi 13.01. ({})"
+    lines = [done.format("Geschenk besorgen", gift), done.format("Kuchen backen", cake)]
     for me in (M1, M2):
         assert family.say("Wer macht das Geschenk?", me=me) == lines[0]
         assert family.say("Wer macht den Kuchen?", me=me) == lines[1]
-        assert family.say("Was war am Mittwoch?", me=me) == "Mi 13.01.: " + "\n".join([*lines, MORE])
+        assert family.say("Was war am Mittwoch?", me=me) == f"Mittwoch, 13.01.\n\n• {lines[0]}\n• {lines[1]}\n\n{MORE}"
     family.conn.execute("DELETE FROM step_event")
-    assert family.say("Wer macht das Geschenk?").endswith(", erledigt, den Tag weiß ich nicht")
+    assert family.say("Wer macht das Geschenk?").endswith(f", erledigt, den Tag weiß ich nicht ({gift})")
 
 
 # ---- 3-9, 3-10: something else is going on --------------------------------------------------------------------------

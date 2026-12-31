@@ -116,16 +116,19 @@ def with_family(pi) -> None:
             conn.execute("INSERT INTO member (channel, address, role) VALUES ('signal', ?, 'parent')", (who,))
 
 
+def laid_down(pi, service: str, *names: str) -> None:
+    for name in names:
+        path = pi.data / service / ".config/moss" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+
+
 def all_done(pi) -> None:
     with_family(pi)
     (pi.folder / "etc/moss/sicherung.asc").write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\nMuster\n")
-    texts = {"chat": ("claude.env", "claude-release.json"), "drive": ("google-drive-token.json",)}
-    texts["kalender"] = ("google-client.json", "google-token.json", "google-events-token.json")
-    for service, names in texts.items():
-        for name in names:
-            path = pi.data / service / ".config/moss" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}")
+    laid_down(pi, "chat", "claude.env", "claude-release.json")
+    laid_down(pi, "drive", "google-drive-token.json")
+    laid_down(pi, "kalender", "google-client.json", "google-token.json", "google-events-token.json")
     calendar(pi, "INSERT INTO calendar (id, source_id, read_at) VALUES (1, 'familie-muster', 1)")
     calendar(pi, "INSERT INTO calendar_target (one, calendar_id) VALUES (1, 1)")
     (pi.outbox / time.strftime("moss-%Y%m%dT%H%M%SZ.db.gpg", time.gmtime())).touch()
@@ -166,29 +169,39 @@ def test_an_empty_pi_goes_through_all_in_order(pi):
         assert secret not in said + (pi.folder / "calls.jsonl").read_text()
 
 
-def test_and_a_step_that_fails_does_not_end_it(pi, key):  # noqa: F811
+def test_what_comes_from_the_mac_and_the_key_for_claude_are_laid_down(pi, key):  # noqa: F811
     with_family(pi)
     folder = from_the_mac(pi, key[0].read_bytes())
+    said = guide(pi, "ja", "ja", "sk-ant-kunstwort-kunstwort", "ja", "ja", "nein", *["ja"] * 4, folder=folder)
+    left = {"Abholen durch den Mac": "nicht zu sehen", "Sprachmodell": "freiwillig"}  # it has not fetched yet
+    left |= {name: STEPS[name] for name in ("Anmeldung beim Kalender", "Kalender", "Termine eintragen")}
+    assert states(said)[1] == DONE | left
+    assert "Nicht alles war zu sehen: Abholen durch den Mac." in said
+    assert headings(said) == [one for one in STEPS if one not in FAMILY]
+    assert "sk-ant-kunstwort" not in said + (pi.folder / "calls.jsonl").read_text()
+
+
+def test_and_a_step_that_fails_does_not_end_it(pi):
+    all_done(pi)
+    kept = pi.data / "kalender/.config/moss"
+    for path in (kept / "google-token.json", kept / "google-events-token.json", pi.data / "leben/moss"):
+        path.rename(pi.folder / f"was-{path.name}")
+    (pi.folder / "runs").rename(pi.folder / "ran")
+    calendar(pi, "DELETE FROM calendar_target")
+    calendar(pi, "DELETE FROM calendar")
     (pi.folder / "login-fails").touch()
     answers = (
-        *("ja",),  # backup key
-        *("ja", "sk-ant-kunstwort-kunstwort"),
-        *("ja",),  # release
-        *("ja",),  # file of Google
         *("ja", "ja"),  # the login fails once
         *("ja", "ja", "1", "ja", "ja", "3", "nein", "1", "ja", ""),  # one for both, one for the first parent
-        *("nein",),  # to enter appointments
-        *["ja"] * 4,  # start, backup, Drive, the Mac that fetches
+        *("nein", "ja"),  # to enter appointments, start
     )
-    said = guide(pi, *answers, folder=folder)
-    left = {"Abholen durch den Mac": "nicht zu sehen", "Sprachmodell": "freiwillig"}  # it has not fetched yet
-    left["Termine eintragen"] = "freiwillig"
-    assert states(said)[1] == DONE | left
-    assert headings(said) == [one for one in STEPS if one not in FAMILY]
+    said = guide(pi, *answers, folder=from_the_mac(pi, b"x"))
+    steps = ["Anmeldung beim Kalender", "Kalender", "Termine eintragen", "moss"]
+    assert [[one[step] for step in steps[:2] + steps[3:]] for one in states(said)] == [["offen"] * 3, ["fertig"] * 3]
+    assert states(said)[1] == DONE | {"Termine eintragen": "freiwillig"}
+    assert headings(said) == steps
     assert "Google hat nicht geantwortet" in part(said, "Anmeldung beim Kalender")
     assert "8765:127.0.0.1:8765" not in said  # the tunnel is open
-    assert "Nicht alles war zu sehen: Abholen durch den Mac." in said
-    assert "sk-ant-kunstwort" not in said + (pi.folder / "calls.jsonl").read_text()
 
 
 def test_entering_appointments_needs_a_login_and_a_calendar_of_moss(pi):

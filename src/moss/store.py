@@ -688,7 +688,7 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
 ) STRICT""",
         # `event_id`: made here, so that a second try cannot make a second entry. `minutes`: without them it is a whole
         # day. `health`: its words never go to Claude, also once Google has it. `there_at`: when moss knew that Google
-        # has it. `told_on`: when the one who asked for it has read that this takes longer
+        # has it. `told_on`: when the one who asked for it has read that this takes longer. `tries`: that did not work
         f"""CREATE TABLE entered (
   id INTEGER PRIMARY KEY,
   calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
@@ -702,6 +702,7 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
   asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
   there_at INTEGER CHECK (there_at BETWEEN 0 AND 253402300799),
   told_on TEXT CHECK (told_on IS NULL OR ({_is_day("told_on")})),
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
   CHECK ((at IS NULL) = (minutes IS NULL))
 ) STRICT""",
         # as before, with one more kind. A check cannot be changed in place
@@ -1438,7 +1439,8 @@ def enter_appointment(
 
 def waiting_entries(conn: sqlite3.Connection) -> tuple[Entered, ...]:
     rows = conn.execute(
-        "SELECT id, calendar_id, event_id, title, day, at, minutes FROM entered WHERE there_at IS NULL ORDER BY id"
+        "SELECT id, calendar_id, event_id, title, day, at, minutes FROM entered WHERE there_at IS NULL "
+        "ORDER BY tries, id"  # one that Google never takes does not keep the others back
     )
     return tuple(Entered(*row) for row in rows)
 
@@ -1447,10 +1449,16 @@ def set_there(conn: sqlite3.Connection, number: int, now: int) -> None:
     conn.execute("UPDATE entered SET there_at = ? WHERE id = ?", (now, number))
 
 
+def note_try(conn: sqlite3.Connection, number: int) -> None:
+    conn.execute("UPDATE entered SET tries = tries + 1 WHERE id = ?", (number,))
+
+
 def _not_there_yet(conn: sqlite3.Connection, calendar_id: int, read_from: int) -> list[AppointmentRow]:
+    """Also those on a day so far away that no reading fetches it yet: only here moss knows of them."""
+    last = (datetime.fromtimestamp(read_from, TZ).date() + CALENDAR_AHEAD).isoformat()
     rows = conn.execute(
-        "SELECT day, NULL, at, title FROM entered WHERE calendar_id = ? AND ifnull(there_at, ?) >= ?",
-        (calendar_id, read_from, read_from),
+        "SELECT day, NULL, at, title FROM entered WHERE calendar_id = ? AND (ifnull(there_at, ?) >= ? OR day > ?)",
+        (calendar_id, read_from, read_from, last),
     )
     return rows.fetchall()
 

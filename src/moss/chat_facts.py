@@ -2385,6 +2385,11 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_me
     return chat_family.hold(conn, member_id, text, now, is_message=is_message)
 
 
+def waits_for_a_name(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
+    """Would `hold` keep this text back because moss has just asked for a name?"""
+    return chat_family.waits_for_a_name(conn, member_id, text, now)
+
+
 def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
     """What waits for a yes or no of this parent, with the commands. None: nothing."""
     return chat_family.waiting(conn, member_id, now)

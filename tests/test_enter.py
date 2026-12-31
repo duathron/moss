@@ -37,6 +37,8 @@ class Shared(Google):
     role = "owner"
     loses = 0  # so many answers to a new event get lost, but the event is there
     refuses = 0  # the status of a new event
+    never = "-"  # an event with this in its title is never taken
+    on_write: Any = None  # called with each new event
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
@@ -67,6 +69,10 @@ class Shared(Google):
         if self.refuses:
             return Reply(self.refuses)
         event = json.loads(body or b"")
+        if self.never in event["summary"]:
+            return Reply(400)
+        if self.on_write is not None:
+            self.on_write()
         assert event["id"] not in [one["id"] for one in self.new]
         self.new.append(event)
         self.events[FAMILY].append(event | {"status": "confirmed", "organizer": {"self": True}})
@@ -221,9 +227,59 @@ def test_a_calendar_that_is_not_ours_is_refused_also_later(google_: Shared) -> N
     world.role = "writer"
     assert f"1 warten. {calendar.NOT_ALLOWED_TEXT}" in world.serve()
     assert (world.wrote(), store.target_problem(world.conn)) == ([], "refused")
+    world.home("Trag Friseur am 11.2. um 10 Uhr ein")
+    said = world.home("ja")
+    assert chat_enter.WAITS_TEXT in said and "zwei Minuten" not in said
     world.role = "owner"
     world.serve()
-    assert (world.wrote(), store.target_problem(world.conn)) == (["Zahnarzt"], None)
+    assert (world.wrote(), store.target_problem(world.conn)) == (["Zahnarzt", "Friseur"], None)
+
+
+def test_one_that_google_never_takes_does_not_keep_the_others_back(world: Shared) -> None:
+    for n in range(4):
+        world.home(f"Trag {'Zoo' if n == 3 else f'Kunstwort {n}'} am 1{n}.2. um 10 Uhr ein")
+        world.home("ja")
+    world.never = "Kunstwort"
+    world.serve()
+    assert world.wrote() == []
+    world.serve()
+    assert world.wrote() == ["Zoo"]
+
+
+def test_a_yes_while_the_service_runs_leaves_with_the_same_run(world: Shared) -> None:
+    """Also one that comes while the first ones are entered for the second time."""
+    left = ["Friseur", "Kino"]
+
+    def yes() -> None:
+        if left:
+            world.home(f"Trag {left.pop(0)} am 11.2. um 1{len(left)} Uhr ein")
+            world.home("ja")
+
+    world.home("Trag Zahnarzt am 10.2. um 10 Uhr ein")
+    world.home("ja")
+    world.on_write = yes
+    world.serve()
+    assert world.wrote() == ["Zahnarzt", "Friseur", "Kino"] and store.waiting_entries(world.conn) == ()
+
+
+def test_an_appointment_beyond_the_reading_stays_and_is_entered_once(world: Shared) -> None:
+    order = "Trag Hochzeit am 2.6.2029 um 14 Uhr ein"
+    world.home(order)
+    world.home("ja")
+    world.serve()
+    world.home.now += timedelta(days=1)
+    world.events[FAMILY] = []  # Google sends only what lies in the time that is asked for
+    world.serve()
+    assert world.titles() == ["Hochzeit"] == world.wrote()
+    assert "steht schon im Kalender" in world.home(order)
+
+
+def test_two_yeses_to_the_same_enter_it_once(world: Shared) -> None:
+    for text in ("Trag Friseur am 10.2. um 10 Uhr ein", "ja"):
+        said = [world.home(text, me=who) for who in (M1, M2)]
+    assert "steht inzwischen schon da" in said[1]
+    world.serve()
+    assert world.wrote() == ["Friseur"] == world.titles()
 
 
 def test_reading_goes_on_without_the_login_for_writing(world: Shared) -> None:
@@ -250,19 +306,34 @@ def test_only_two_calls_are_made_with_the_login_for_writing(world: Shared) -> No
 
 
 def test_what_is_only_for_one_parent_stays_out_and_becomes_a_reminder(world: Shared) -> None:
+    for text in ("Mein Mann heißt Jonas", "ja"):
+        world.home(text)
     for text in (
         "Trag den Friseur am 10.2. um 10 Uhr ein, nur für mich",
         "privat: Trag den Friseur am 10.2. um 10 Uhr ein",
+        "Trag den Friseur am 10.2. um 10 Uhr in meinen privaten Kalender ein",
         "Trag Geschenk für Jonas abholen am 10.2. um 10 Uhr ein",
+        "Trag Laufschuhe für Jonas zum Geburtstag am 10.2. um 10 Uhr ein",
+        "Trag Termin Massage für Jonas zum Geburtstag am 10.2. um 10 Uhr ein",
         "Trag die Überraschungsparty für Jonas am 10.2. um 10 Uhr ein",
     ):
         said = world.home(text)
         assert chat_enter.ONLY_SHARED_TEXT in said and "am Di, 09.02.2027 um 18:00 Uhr" in said, text
         assert "erinner" in world.home("ja"), text
+    # said with the order it holds after a question, and it can be said below the question for the yes
+    for texts in (
+        ("Trag den Friseur ein, nur für mich", "am 11.2."),
+        ("Trag den Friseur nur bei mir ein", "am 13.2."),
+        ("Trag Friseur am 14.2. ein", "um 10, nur für mich"),
+        ("Trag Friseur am 12.2. um 9 ein", "nur für mich"),
+    ):
+        assert chat_enter.ONLY_SHARED_TEXT in [world.home(text) for text in texts][-1], texts
+        world.home("ja")
     world.serve()
-    assert (world.wrote(), world.titles(), len(world.w.reminders())) == ([], [], 4)
+    assert (world.wrote(), world.titles(), len(world.w.reminders())) == ([], [], 11)
     assert {row[0] for row in world.w.reminders()} == {M1}
-    world.home("Trag den Friseur am 10.2. um 10 Uhr ein")  # null control
+    assert chat_enter.ASK_TEXT in world.home("Trag Zahnarzt für Jonas am 9.2. um 10 Uhr ein")
+    world.home("Trag den Friseur am 10.2. um 10 Uhr ein", after=11)  # null control
     world.home("ja")
     world.serve()
     assert world.wrote() == ["Friseur"]
@@ -290,12 +361,26 @@ ORDERS = {
     "Trag Handwerker um 10 vor 8 am 9.2. ein": "Di, 09.02., 07:50: Handwerker.",
     "Trag den Friseur am Freitag um 16 Uhr ein": "Welcher Tag: Fr 15.01. oder Fr 22.01.?",
     "Trag für den 14. Februar 2026 den Zahnarzt um 10 Uhr ein": chat_enter.OVER_TEXT,
+    "Trag Mittagessen am 3.2. um halb eins ein": "Mi, 03.02., 12:30: Mittagessen.",
+    "Trag Friseur am 3.2. um viertel vor eins ein": "Mi, 03.02., 12:45: Friseur.",
+    "Trag Taxi am 3.2. um halb eins nachts ein": "Mi, 03.02., 00:30: Taxi.",
+    "Trag Friseur am 3.2. um 14.30 ein": "Mi, 03.02., 14:30: Friseur.",
+    "Trag den Zahnarzt ein, am 3.2. um 15 Uhr": "Mi, 03.02., 15:00: Zahnarzt.",
+    "Trag ein Elterngespräch am 3.2. um 15 Uhr ein": "Mi, 03.02., 15:00: Elterngespräch.",
+    "Trag in den Kalender Zahnarzt am 3.2. um 15 Uhr ein": "Mi, 03.02., 15:00: Zahnarzt.",
+    "Zahnarzt Mika 3.2. 15 Uhr bitte in den Kalender": "Mi, 03.02., 15:00: Zahnarzt Mika.",
+    "Leg bitte einen Termin am 3.2. um 15 Uhr an: Zahnarzt": "Mi, 03.02., 15:00: Zahnarzt.",
+    "Trag Zahnarzt am 3.2. um 15 Uhr in Google ein": "Mi, 03.02., 15:00: Zahnarzt.",
+    "Trag Turnen am 3.2. um 15 Uhr für 2 Stunden ein": "Mi, 03.02., 15:00 bis 17:00: Turnen.",
+    "Schreib bitte in den Kalender: Turnen am 3.2. um 15 Uhr": "Mi, 03.02., 15:00: Turnen.",
+    "Eintragen bitte: Turnen 3.2. 15 Uhr, dauert 1,5 Stunden": "Mi, 03.02., 15:00 bis 16:30: Turnen.",
     "Trag am 14.2. um 10 Uhr Zahnarzt und am 15.2. um 11 Uhr Friseur ein": chat_enter.ONE_BY_ONE_TEXT,
 }
 NEWS = {
     "Mika hat am 14.2. um 10 Uhr einen Termin beim Kinderarzt": "So, 14.02., 10:00: Mika: Termin beim Kinderarzt.",
     "Kinderarzt Freitag 9 Uhr": "Fr, 22.01., 09:00: Kinderarzt.",
     "Am 14. Februar um 10 Uhr ist der Folgetermin bei Doktor Müller": "10:00: Folgetermin bei Doktor Müller.",
+    "Termin bei Dr. Weiß am Mittwoch um 15 Uhr": "Mi, 20.01., 15:00: Termin bei Dr. Weiß.",
     "Karla muss am 17.2. um 9 zum Augenarzt": "Mi, 17.02., 09:00: Karla: Augenarzt.",
 }
 
@@ -314,6 +399,12 @@ def test_orders_and_news_become_a_proposal_and_nothing_leaves(world: Shared) -> 
 AS_BEFORE = {
     "Erinnere mich am 14. Februar um 10 Uhr an den Zahnarzt": "„den Zahnarzt“ erinnern?",
     "Papiermüll jeden Mittwoch": "jeden Mittwoch, zuerst am 20.01.2027",
+    "Lösch den Zahnarzttermin am 14.2. um 10 Uhr": "klingt nach Gesundheit",
+    "Vereinbare einen Zahnarzttermin am 14.2. um 10 Uhr": "klingt nach Gesundheit",
+    "Mach am Freitag um 18 Uhr die Heizung an": "Da komme ich nicht mit.",
+    "Neuer Termin nötig": "Da komme ich nicht mit.",
+    "Such den Zahnarzttermin in den Kalender": "klingt nach Gesundheit",
+    "Trag die Hausarztpraxis Muster ein": "Eure Praxis heißt „Muster“.",
     "Trag Ben als Kind ein": "Ben ist euer Kind.",
     "Kopf leeren: Turnbeutel, Zahnarzt am 14.2. eintragen": "Das ist alles neu für mich",
     "Merk dir: Zahnarzt am 14.2. um 10 Uhr eintragen": "daran denke ich beim Planen",
@@ -351,6 +442,27 @@ def test_an_order_is_one_also_while_moss_asks_what_is_on_their_mind(world: Share
     assert not world.home.out.sent
 
 
+def test_an_appointment_is_one_also_while_moss_asks_for_a_name(world: Shared) -> None:
+    home = world.home
+    assert "Wie heißt du?" in home("Fragen")
+    for text, says in {
+        "Kinderarzt Mittwoch 9 Uhr": "Mi, 20.01., 09:00: Kinderarzt.",
+        "Karla hat am 26.1. um 8 einen Termin beim Augenarzt": "Di, 26.01., 08:00: Karla: Termin beim Augenarzt.",
+        "Folgetermin beim Kinderarzt am 14. Februar um 10": "So, 14.02., 10:00: Folgetermin beim Kinderarzt.",
+    }.items():
+        assert says in home(text) and chat_enter.DONE_TEXT in home("ja"), text
+    assert "nicht sicher, was davon der Name ist" in home("Kinderarzt Mittwoch")  # no time: as before
+    assert "Du heißt Anna Muster." in home("Ich heiße Anna Muster")  # the question is still open
+    assert not home.out.sent
+
+
+def test_a_name_stands_there_as_the_family_writes_it(world: Shared) -> None:
+    for text in ("Unser Kind heißt Mika", "ja"):
+        world.home(text)
+    assert "Zahnarzt für Mika." in world.home("trag zahnarzt für mika am 3.2. um 15 uhr ein")
+    assert "Zahnarzt für lena." in world.home("trag zahnarzt für lena am 3.2. um 16 uhr ein")  # nobody it knows
+
+
 def test_moss_asks_for_what_is_missing(world: Shared) -> None:
     home = world.home
     assert "An welchem Tag" in home("Trag den Zahnarzttermin ein")
@@ -362,6 +474,12 @@ def test_moss_asks_for_what_is_missing(world: Shared) -> None:
     assert "Di, 09.02., ganztägig: Kita-Ausflug." in home("ganztägig")
     home("nein")
     assert "An welchem Tag" in home("Trag den Elternabend ein")
+    for answer, clock in (("viertel nach 9", "09:15"), ("14.30", "14:30"), ("keine Uhrzeit", "ganztägig")):
+        home("Trag Yoga am 9.2. ein", after=11)
+        assert f"Di, 09.02., {clock}: Yoga." in home(answer), answer
+    home("Trag Yoga am 9.2. ein", after=11)
+    assert home("vormittags").startswith("Eingetragen ist nichts.\n")
+    assert "Eingetragen" not in home("vormittags")  # it is told once
     assert world.rows() == [("2027-02-09", None, "11:00", "Zahnarzttermin")]
 
 

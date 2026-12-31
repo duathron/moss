@@ -404,6 +404,7 @@ def enter(conn: sqlite3.Connection, source: Source, target: Target, now: datetim
             if not target.is_there(chosen.source_id, one.event_id):
                 target.enter(chosen.source_id, _event(one))
         except CalendarError as exc:
+            store.note_try(conn, one.id)
             fails.append(exc)
             if len(fails) == MOST_FAILS or exc.problem == "login":
                 break
@@ -529,9 +530,12 @@ def main() -> int:
         if args.read:
             store.drop_old_entries(conn, int(wall_clock().timestamp()))
             target = None if args.file else to_google()
+            tried = {one.id for one in store.waiting_entries(conn)}
             has_entered = target is None or enter(conn, source, target, wall_clock())
             is_read = read(conn, source, wall_clock())
-            if target is not None and has_entered:  # what a parent has said yes to meanwhile started no other run
+            # what a parent has said yes to meanwhile has started no other run
+            while target is not None and (new := {one.id for one in store.waiting_entries(conn)} - tried):
+                tried |= new
                 has_entered = enter(conn, source, target, wall_clock())
             return 0 if is_read and has_entered else 4
         if args.show:

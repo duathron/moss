@@ -214,6 +214,7 @@ class _Turn:
     is_kept: bool = False  # "privat: …", or the answer to a question of moss about such a message
     is_only_a_wish: bool = False  # "das ist privat" and nothing else: no list may go to Claude with it
     is_entering: bool = False  # it is about an appointment for the calendar: no word of it is in the protocol
+    has_lost_entry: bool = False  # moss has asked for its day or time, and this message is about something else
 
 
 def when_text(at: datetime) -> str:
@@ -869,6 +870,11 @@ def _new_text(
     with confirm.undone_on_error(conn, member_id):
         kept, here = turn.is_kept, _stays_here(turn)
         enters = chat_enter.claim(conn, member_id, text, now_ts, turn.knew, is_kept=kept, stays_here=here)
+        if enters is not None and enters.is_lost:
+            enters, turn.has_lost_entry = None, True
+        if enters is None and chat_facts.waits_for_a_name(conn, member_id, text, now_ts):
+            # nothing short goes to Claude there, but this one stays on the device anyway
+            enters = chat_enter.offer(conn, member_id, text, now_ts, is_kept=kept, stays_here=here, is_whole=True)
         if enters is not None:
             chat_plans.forget_text(member_id)
             return _entering(conn, member_id, enters, now_ts, turn), None, True
@@ -1353,6 +1359,8 @@ def respond(
                 reply = f"{chat_over.NOT_KEPT_TEXT}\n{reply}" if for_both != now_asked else reply
         elif answered.outcome == "dropped":
             reply = DROPPED_PREFIX + reply
+        elif turn.has_lost_entry and not turn.is_entering:
+            reply = f"{UNDONE_TEXTS['enter']}\n{reply}"
         hello = ""  # who is speaking: a message of its own, so that the reply does not drown in it
         if first and not is_help_text:
             rest = reply.removeprefix("Hallo! ")  # the reply to a hello has its own

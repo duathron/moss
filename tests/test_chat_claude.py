@@ -645,6 +645,57 @@ def test_a_time_that_the_parent_has_said_is_not_replaced(home: Household, has_ki
     assert ("08:00" in told) is has_kino and w.claude.reads == 1
 
 
+@pytest.mark.parametrize(
+    ("before", "asked", "zeit", "told"),
+    [
+        ("denkst du um 18 uhr mit an den kuchen", "An welchem Tag?", None, WHAT_HOUR_TEXT),
+        ("denkst du abends mit an den kuchen", "An welchem Tag?", None, WHAT_HOUR_TEXT),
+        ("denkst du um 18 uhr mit an den kuchen", "An welchem Tag?", "18:00", "um 18:00 Uhr: „Kuchen“. Passt das?"),
+        ("denkst du morgens mit an den kuchen", "An welchem Tag?", None, "um 08:00 Uhr: „Kuchen“. Passt das?"),
+        ("um 18 uhr hab ich den kuchen gegessen", "Lecker.", None, "um 08:00 Uhr: „Kuchen“. Passt das?"),  # it is over
+    ],
+)
+def test_a_time_said_before_moss_asked_back_is_not_replaced(
+    home: Household, before: str, asked: str, zeit: str | None, told: str
+) -> None:
+    fields = {"tag": "05.02.2027", "text": "Kuchen"} | ({} if zeit is None else {"zeit": zeit})
+    w = world(raw(asked), raw("", act("erinnern", **fields)))
+    assert say(home, before, w) == asked
+    assert say(home, "am freitag dann, der kuchen", w, 1).endswith(told) and w.claude.reads == 2
+
+
+@pytest.mark.parametrize(("day", "holds"), [("10.02.2027", False), ("12.02.2027", True)])
+def test_the_last_day_of_a_thing_is_no_day_to_move_it_to(home: Household, day: str, holds: bool) -> None:
+    w = world(raw("", act("verschieben", called(home, "Handwerker im Bad"), tag=day)))
+    assert ("Passt das?" in say(home, "die handwerker kommen erst am freitag", w)) is holds
+
+
+@pytest.mark.parametrize(
+    ("text", "is_refused"),
+    [
+        ("nee, und das mit den tapeten lassen wir auch", True),
+        ("nee, lieber erst die kerzen", False),
+        ("das mit den tapeten eilt", False),
+    ],
+)
+def test_words_refused_in_words_are_not_asked_about_again(home: Household, text: str, is_refused: bool) -> None:
+    w = world(raw("Schön.", left=("tapeten wollte ich noch aussuchen",)), raw("Gut."), raw("", REMIND))
+    say(home, "tapeten wollte ich noch aussuchen", w)
+    say(home, text, w, 1)
+    assert "Passt das?" in say(home, "sag mir freitag um 9 bescheid wegen der bücherei", w, 2)
+    assert ("tapeten" in say(home, "ja", w, 3)) is not is_refused
+
+
+@pytest.mark.parametrize(("minute", "told"), [(6, "Inzwischen hat ein neuer Tag begonnen."), (11, "mehr als 10 Min")])
+def test_after_midnight_moss_says_why_a_yes_came_too_late(home: Household, minute: int, told: str) -> None:
+    w, start = world(raw("", cake(home))), 23 * 60 + 56 - (20 * 60 + 15)
+    w.wall.advance(start * MINUTE)
+    assert say(home, "den kuchen bestellt jonas", w, start).endswith("Passt das?")
+    before = stored(home)
+    w.wall.advance(minute * MINUTE)
+    assert told in say(home, "ja", w, start + minute) and stored(home) == before
+
+
 def test_the_first_sentence_has_to_be_read_before_a_part_takes_the_message(home: Household) -> None:
     w = world(raw("Gut."), raw("Gut."))
     assert say(home, "milch ist alle. die jacke hab ich umgetauscht", w) == "Gut." and w.claude.reads == 1

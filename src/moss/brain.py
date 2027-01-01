@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import partial
@@ -391,6 +391,10 @@ class Here(Protocol):
     """The small model on this device. It never raises; without an answer it has read nothing."""
 
     def stays(self, text: str) -> bool: ...
+
+    def which_stay(self, texts: Iterable[str]) -> frozenset[str]: ...
+
+    def tells(self, text: str) -> bool: ...
 
     def may_go(self, *texts: str) -> bool: ...
 

@@ -126,6 +126,31 @@ class Model:
             return self._verdict(_key(whole)) is None and any(self._is_near(_key(text)) for text in new)
         return any(map(self.stays, new))
 
+    def which_stay(self, texts: Iterable[str]) -> frozenset[str]:
+        """Those of these texts that must stay here, as `stays` says of each. What is new is asked about together, the
+        first text first, and only if that is a yes each one alone: so they share the time that one message has."""
+        texts = tuple(dict.fromkeys(texts))
+        new = [text for text in texts if self._verdict(_key(text)) is None]
+        whole = "\n".join(new)
+        if len(new) > 1 and not self.is_yes(whole):
+            return frozenset(text for text in texts if self._has_to_stay(_key(text)))
+        return frozenset(text for text in texts if self.stays(text))
+
+    def _has_to_stay(self, key: str) -> bool:
+        known = self._verdict(key)
+        return self._is_near(key) if known is None else known
+
+    def tells(self, text: str) -> bool:
+        """Does a text of moss name something that has to stay here, as a list does with the title of an appointment?
+        One word alone counts only in quotation marks: a name must not hold back all that has it in it."""
+        key = _key(text)
+        quoted = [(_key(one), one.endswith("…")) for one in re.findall(r"„([^“]+)“", text)]
+        return any(
+            (len(held.split()) > 1 and held in key)
+            or any(held == one or (is_cut and one.strip() and held.startswith(one.rstrip())) for one, is_cut in quoted)
+            for held in self._yes
+        )
+
     def holds(self, text: str) -> bool:
         """As `stays`, but without a question: what nobody has asked about is not held."""
         key = _key(text)
@@ -151,6 +176,12 @@ class Model:
             self.see_later(new)
             return False
         return not any(self._is_near(_key(text)) for text in new)
+
+    def see_next(self, texts: Iterable[str]) -> None:
+        """As `see_later`, but before all that waits already: the next message may need it."""
+        before, self._waiting = self._waiting, {}
+        self.see_later(texts)
+        self._waiting |= {key: text for key, text in before.items() if key not in self._waiting}
 
     def see_later(self, texts: Iterable[str]) -> None:
         for text in texts:

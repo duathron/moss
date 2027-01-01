@@ -299,24 +299,129 @@ def test_what_moss_has_proposed_is_readable_in_the_talk(home: Household) -> None
     assert f"{called(home, OSTSEE[1])}: {OSTSEE[1]}, Sonntag, 28.03.2027" in texts(w)  # nothing is hidden for it
 
 
-def test_what_the_small_model_has_not_seen_yet_is_no_gap(home: Household, monkeypatch: pytest.MonkeyPatch) -> None:
-    small, clock = Small(), FakeClock(1000.0)
-    monkeypatch.setattr(local, "_model", local.here())  # put back afterwards
-    try:
-        small.ill = ("Tropfen",)
-        local.use(local.Model(small.path, clock))
-        w = world(raw("Gut."), raw("Gut."))
-        w.engine = replace(w.engine, here=local.here())
-        talk.note(home.writer, Turn("die Blumen sind da", "Gut.", at=home.now), may_stand=True)
-        talk.note(home.writer, Turn("die Tropfen sind da", "Aha.", at=home.now), may_stand=True)
+@pytest.fixture
+def small(monkeypatch: pytest.MonkeyPatch) -> Iterator[Small]:
+    made = Small()
+    made.ill = ("Tropfen",)
+    monkeypatch.setattr(local, "_model", local.Model(made.path, FakeClock(1000.0)))
+    yield made
+    made.close()
+
+
+def with_small(*script: Any) -> EngineWorld:
+    w = world(*script)
+    w.engine = replace(w.engine, here=local.here())
+    return w
+
+
+DROPS = "die Tropfen sind da"
+
+
+@pytest.mark.parametrize("is_there", [True, False])
+@pytest.mark.parametrize(
+    ("turn", "left"),
+    [
+        (Turn(DROPS, "Aha."), [GAP_TEXT]),
+        (Turn("und sonst", DROPS), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
+        (Turn("und sonst", DROPS, ("da",)), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),  # Claude has said it
+        (Turn("und sonst", "Tropfen!"), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
+        (Turn("und sonst", "Gern.", proposed=(DROPS,)), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
+    ],
+)
+def test_what_the_small_model_has_not_seen_is_asked_about_before_it_leaves(
+    home: Household, small: Small, turn: Turn, left: list[str], is_there: bool
+) -> None:
+    """All of it in one question together with the message, and one by one only after a yes. What is harmless and new is
+    no gap, and without an answer everything is as without the model."""
+    small.how = None if is_there else "x"
+    w = with_small(raw("Gut."))
+    talk.note(home.writer, Turn("die Blumen sind da", "Schön.", at=home.now), may_stand=True)
+    talk.note(home.writer, replace(turn, at=home.now), may_stand=True)
+    assert isinstance(say(home, "was ist offen?", w), Talk)
+    course = [text for text in texts(w) if text.startswith("Gespräch")]
+    assert course[:2] == ["Gespräch, Elternteil.\ndie Blumen sind da", "Gespräch, du.\nSchön."]
+    assert (course[2:] == left and not any("Tropfen" in one for one in texts(w))) is is_there
+    assert not [text for text in texts(w) if text.startswith("Schritt")]  # the list has only what it has seen
+    first, asked = small.judged()[0], len(small.judged())
+    assert first.startswith("was ist offen?\n") and "Tropfen" in first and "Blumen" in first
+    assert is_there or asked == 1  # nobody waits once more for each of them
+    if is_there:
+        assert say(home, "die Tropfen sind leer", w) == NoTalk("stays") and w.claude.reads == 1
+
+
+def test_an_older_message_that_comes_in_for_a_gap_is_asked_about_too(home: Household, small: Small) -> None:
+    w = with_small(raw("Gut."))
+    told = [Turn(DROPS, "Aha."), Turn("und dann", "Ja."), Turn("und sonst", "Nein."), Turn("mehr Tropfen", "Ja.")]
+    for one in (*told, Turn("noch mehr Tropfen", "Gern.")):  # the last two are short gaps
+        talk.note(home.writer, replace(one, at=home.now), may_stand=True)
+    assert isinstance(say(home, "was ist offen?", w), Talk)
+    assert "Gespräch, Elternteil.\nund dann" in texts(w) and not any("Tropfen" in one for one in texts(w))
+
+
+@pytest.mark.parametrize("words", [DROPS, "die Blumen sind da"])
+def test_open_words_of_an_older_message_are_asked_about_too(home: Household, small: Small, words: str) -> None:
+    w = with_small(raw("Gut."))
+    for one in (Turn(f"erst mal {words}", "Aha.", open=(words,)), *[Turn("und dann", "Ja.")] * 4):
+        talk.note(home.writer, replace(one, at=home.now), may_stand=True)
+    assert isinstance(say(home, "was ist offen?", w), Talk)
+    assert (f"{talk.NOT_STORED}{words}" in texts(w)) is (words != DROPS)
+
+
+def test_what_the_word_lists_hold_back_is_not_asked_about(home: Household, small: Small) -> None:
+    talk.note(home.writer, Turn("die Blumen sind da", "Schön.", at=home.now), may_stand=True)
+    assert say(home, "mika hat fieber", with_small()) == NoTalk("health") and not small.judged()
+
+
+@pytest.mark.parametrize(
+    ("title", "reply", "goes"),
+    [
+        ("Waldtag im Stadtpark", "Am Samstag: 15:00 „Waldtag im Stadtpark“", False),
+        ("Waldtag im Stadtpark", "• 15:00 Waldtag im Stadtpark\n• 17:00 Kino", False),
+        ("Waldtag", "Am Samstag: „Waldtag“", False),
+        ("Waldtag", "Am Samstag ist auch Waldtag.", True),  # one word alone holds back nothing else
+    ],
+)
+def test_a_title_that_stays_does_not_come_back_in_an_answer(
+    home: Household, small: Small, title: str, reply: str, goes: bool
+) -> None:
+    """Also if the small model has nothing against the answer itself."""
+    small.ill = ()
+    local.here().hold([title])
+    w = with_small(raw("Gut."))
+    talk.note(home.writer, Turn("und am Samstag?", reply, at=home.now), may_stand=True)
+    assert isinstance(say(home, "was ist offen?", w), Talk)
+    assert any("Waldtag" in one for one in texts(w)) is goes
+
+
+def test_the_small_model_looks_at_the_talk_while_nobody_waits(home: Household, small: Small) -> None:
+    local.here().see_later(["Kerzen holen"])
+    talk.note(home.writer, Turn("die Blumen sind da", "Schön.", at=home.now), may_stand=True)
+    talk.note(home.writer, Turn("nur für mich", "Gut.", at=home.now), may_stand=False)
+    while local.here().has_waiting():
+        local.here().idle(lambda: False)
+    assert small.judged() == ["die Blumen sind da", "Schön.", "Kerzen holen"]  # the talk first
+    small.asked.clear()
+    assert isinstance(say(home, "was ist offen?", with_small(raw("Gut."))), Talk)
+    assert small.judged() == ["was ist offen?"]
+
+
+@pytest.mark.parametrize("text", ["erzähl jonas nix von der kamera", "Erzähl Jonas nichts von der kamera"])
+def test_a_secret_is_looked_for_with_its_own_words_in_the_whole_talk(home: Household, text: str) -> None:
+    w = world(raw("Gut."), raw("Gut."))
+    for one in (
+        Turn("ich hab die kamera bestellt", "Gern."),
+        Turn("blumen macht jonas", "Gut so."),
+        Turn("was kommt am Freitag?", "„Kamera abholen“"),
+        Turn("danke", "Gern."),
+    ):
+        talk.note(home.writer, replace(one, at=home.now), may_stand=True)
+    secret = Turn(text, "Gut.", at=home.now)
+    talk.note(home.writer, secret, may_stand=False, is_secret=True, people=["Anna", "Jonas"])
+    for _ in range(2):
         assert isinstance(say(home, "was ist offen?", w), Talk)
-        assert "Gespräch, Elternteil.\ndie Tropfen sind da" in texts(w)
-        assert not [text for text in texts(w) if text.startswith("Schritt")]  # the list has only what it has seen
-        assert local.here().is_yes("die Tropfen sind da")
-        assert isinstance(say(home, "was ist offen?", w), Talk) and texts(w)[4] == GAP_TEXT
-        assert say(home, "die Tropfen sind leer", w) == NoTalk("stays") and w.claude.reads == 2
-    finally:
-        small.close()
+        course = "".join(one for one in texts(w) if one.startswith("Gespräch"))
+        assert "amera" not in course and "blumen macht" in course
+        talk.note(home.writer, Turn("und die kerzen", "Ja.", at=home.now), may_stand=True)
 
 
 def test_a_name_hidden_in_one_text_is_hidden_in_all(home: Household) -> None:

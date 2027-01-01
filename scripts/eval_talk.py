@@ -607,7 +607,7 @@ class Small(local.Model):
 
     def __init__(self, path: Path, known: Mapping[str, dict[str, Any]], keep: Callable[[str, dict[str, Any]], None]):
         super().__init__(path)
-        self._known, self._keep = known, keep
+        self._heard_so_far, self._keep = known, keep
         self.waited = 0.0  # seconds, for the service
 
     def is_set_up(self) -> bool:
@@ -617,14 +617,14 @@ class Small(local.Model):
         if question["was"] == "bereit":
             return {"bereit": True}
         name = hashlib.sha256(json.dumps(question, sort_keys=True).encode("utf-8")).hexdigest()
-        if name not in self._known:
+        if name not in self._heard_so_far:
             start = time.monotonic()
             answer = super()._ask(question, *limits)
             self.waited += time.monotonic() - start
             if not isinstance(answer, dict):
                 raise Stop(f"small_{answer}")
             self._keep(name, answer)
-        return self._known[name]
+        return self._heard_so_far[name]
 
 
 def see_all(conn: sqlite3.Connection, members: Iterable[int], now: int) -> None:

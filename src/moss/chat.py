@@ -247,6 +247,11 @@ def settled_text(result: receipt.Settled) -> str:
     return LATER_FAILED_TEXT
 
 
+def _settled_text(conn: sqlite3.Connection, member_id: int, result: receipt.Settled, now: int) -> str:
+    """`settled_text`, but that nothing waits is only said if no proposal does."""
+    return chat_plans.nothing_waits(conn, member_id, now) if result.outcome == "none" else settled_text(result)
+
+
 def entry_text(answered: confirm.Answer) -> str:
     """The reply to a `ja`, `nein` or `ja 14` that met an entry, a step or something to forget (part V3)."""
     outcome, action = answered.outcome, answered.action
@@ -910,7 +915,8 @@ def _new_text(
         # not after a dropped offer; a dropped short question holds nothing back
         if isinstance(later, Unclear):
             return SNOOZE_UNCLEAR_TEXT, None, False
-        return settled_text(receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))), None, False
+        settled = receipt.settle(conn, member_id, "later", now_ts, int(later.timestamp()))
+        return _settled_text(conn, member_id, settled, now_ts), None, False
     is_ok = state.normalize(text) in ("ok", "okay")
     if later is None and command is None:
         back = chat_back.claim(conn, member_id, text, now_ts, turn.knew)
@@ -950,7 +956,8 @@ def _new_text(
     about_a_word = dropped and answered.about == "word" and not is_ok
     if command == "done" and (not dropped or about_a_word):  # "erledigt" is never an answer about a word
         # `ok` after "Passt das so?" means yes: never save it, never settle something else
-        return settled_text(receipt.settle(conn, member_id, "done", now_ts)), None, False
+        settled = receipt.settle(conn, member_id, "done", now_ts)
+        return _settled_text(conn, member_id, settled, now_ts), None, False
     if later is None and command in (None, "done"):  # "done" only after a dropped question, see above
         with confirm.undone_on_error(conn, member_id):
             known = chat_facts.claim(conn, member_id, text, now_ts, engine, send_now)
@@ -1087,7 +1094,9 @@ def _crossed_text(
     until = int(later.timestamp()) if isinstance(later, datetime) else None
 
     def settle(number: int | None) -> str:
-        settled = settled_text(receipt.settle(conn, member_id, kind, now_ts, until, only=number))
+        settled = _settled_text(
+            conn, member_id, receipt.settle(conn, member_id, kind, now_ts, until, only=number), now_ts
+        )
         return below(settled, STILL_ASKED_TEXT) if asked else settled
 
     if (done or until is not None) and quote_of is not None:

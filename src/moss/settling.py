@@ -126,6 +126,7 @@ NEXT_SUNDAY_TEXT: Final = "Gut, ich frage nächsten Sonntag noch einmal."
 NOT_AGAIN_TEXT: Final = "Gut, dann frage ich nicht noch einmal."
 LATER_IS_NO_LEAD_TEXT: Final = " Wolltest du sagen, dass ich mich später melden soll? Dann schreib: Vorlauf: später"
 NOTHING_DUE_TEXT: Final = "Guten Morgen! Heute steht bei mir nichts an."
+NO_DATE_TEXT: Final = "Guten Morgen! Heute steht bei mir kein Termin und kein Schritt an."  # if a proposal waits
 
 _MARKS: Final = ("settling-passed", "settling-later", "settling-head")
 SHORT: Final = 6  # words: so short a message can be an answer that moss has not understood

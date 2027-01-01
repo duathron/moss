@@ -337,6 +337,30 @@ def test_only_who_has_written_gets_questions_and_a_briefing_every_day(tmp_path: 
     home.w.close()
 
 
+@pytest.mark.parametrize("proposal", ["none", "waits", "damaged"])
+def test_an_empty_morning_does_not_say_nothing_while_a_proposal_waits(tmp_path: Path, proposal: str) -> None:
+    home = Home(World(tmp_path, greeted=False))
+    home.thinking = OFF._replace(is_on=False)
+    home.restart()
+    for parent in (M1, M2):
+        home.say("Hilfe", "02-02 12:00", parent)
+    home.through("02-02 12:15", "02-06 23:45")
+    home.sent.clear()
+    feast = plan("Kinderfest", target_on=d("04-28"), steps=(step("Gäste einladen", due_on=d("04-03")),))
+    number = memory.propose(home.w.conn, feast, created_by=M1, private=False, health=False, now=home.now)
+    if proposal != "none":  # else this parent has not seen it
+        memory.set_marker(home.w.conn, f"shown-{M1}-{number}", "2027-02-06")
+    if proposal == "damaged":  # it must not cost the briefing
+        home.w.conn.execute("PRAGMA ignore_check_constraints = ON")
+        home.w.conn.execute("UPDATE plan SET target_on = 'kaputt' WHERE entry_id = ?", (number,))
+    home.through("02-07 06:30", "02-07 12:00")
+    # without its name: else the same list would come every morning
+    expected = settling.NO_DATE_TEXT if proposal == "waits" else settling.NOTHING_DUE_TEXT
+    assert [text for who, _, text in home.sent if who == M1] == [expected]
+    assert [text for who, _, text in home.sent if who == M2] == [settling.NOTHING_DUE_TEXT]  # has not seen it
+    home.w.close()
+
+
 # ---- the questions of the mornings (rows 9 to 13) ----------------------------------------------------------------
 
 

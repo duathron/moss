@@ -912,7 +912,7 @@ def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
     lists += "|Was ist am wichtigsten?|Was kann ich dir abnehmen?|Was weißt du?|Was weißt du über Vorhaben?"
     lists += f"|Was weißt du über Vorräte?|zeig|zeig {number}|zeig {offered}|Land unter|Wer macht mehr?"
     lists += f"|Was habe ich verpasst?|Was ist mit den Blumen?|Wann ist das Essen?|ich {first + 2}|erledigt {first}"
-    lists += f"|Kita zu: {today:%d.%m.}"
+    lists += f"|Kita zu: {today:%d.%m.}|Was ist offen?"  # once more, now with the proposal
     for text in lists.split("|"):
         before = len(on.notes())
         assert in_clear.search(on.say(text)), text  # null control: moss itself says it
@@ -922,6 +922,14 @@ def test_a_title_without_marks_never_stands_there_in_clear(on: Desk) -> None:
     assert "Familie UNBEKANNT" in on.bytes and not in_clear.search(on.bytes)
     shared = protocol_file.reported_text(on.w.path, datetime.fromtimestamp(on.now, UTC), is_to_share=True)
     assert "Blumen" in shared and not in_clear.search(shared)
+
+
+def test_the_hint_below_a_proposal_that_waits_is_kept(on: Desk) -> None:
+    """The filter takes no word of it for a name."""
+    number = propose(on.w, plan("Ostsee über Ostern", target_on=d("04-28")), by=M1)
+    memory.set_marker(on.conn, f"shown-{M1}-{number}", "2027-02-02")
+    on.say("Was ist offen?")
+    assert f"Mehr dazu: zeig {number}. Nicht mehr nötig: nein {number}" in str(on.notes()[-1][3])
 
 
 def test_the_words_of_moss_stay_and_names_go(on: Desk) -> None:

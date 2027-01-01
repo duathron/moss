@@ -22,6 +22,7 @@ from thinking_world import outlook_answer
 from moss import brain, chat, chat_match, chat_plans, cli_text, keep, local, memory, notify, release, store, thinking
 from moss.__main__ import ahead, looks_ahead
 from moss.claude import Answer
+from moss.privacy import Name
 from moss.scheduler import TZ
 
 CRIES = "Mika schreit seit Tagen jede Nacht stundenlang"
@@ -326,14 +327,15 @@ def test_an_answer_nobody_could_judge_stays_with_the_message_held_back(home: Hom
 
 
 def test_the_word_lists_come_first_and_a_no_changes_nothing(home: Home, small: Small) -> None:
+    cries = CRIES.replace("Mika", "Kind")
     home.start(small)
     said = home("Mika hat seit gestern Fieber")
     assert "klingt nach Gesundheit" in said and not small.judged() and not home.out.sent
     local.here()._spent = local.LONGEST  # what an older message took does not count
     home(CRIES)
-    assert small.judged() == [CRIES] and len(home.out.sent) == 1
+    assert small.judged() == [cries] and len(home.out.sent) == 1
     home(CRIES)
-    assert small.judged() == [CRIES]  # not a second time
+    assert small.judged() == [cries]  # not a second time
     home.out.read = {LANTERN: ("erinnerung", "Morgen um 9", "die Laterne")}
     small.asked.clear()
     assert "09:00 Uhr an „die Laterne“ erinnern?" in home(LANTERN)
@@ -454,11 +456,11 @@ def test_nobody_waits_longer_than_half_a_minute_for_one_message(small: Small, mo
     assert not model.stays(letter + "Mika kratzt sich.") and clock.now == 30
     assert not model.any_stays(["Kerzen", "Decke"]) and clock.now == 30
     assert not model.may_go("Kerzen")
-    model.begin()
+    model.begin(tuple)
     assert not model.stays(letter + "Mika kratzt sich.") and clock.now == 36  # it goes on where it has ended
-    model.begin()
+    model.begin(tuple)
     assert model.stays("Mika kratzt sich. " + letter) and clock.now == 40  # a yes in time counts
-    model.begin()
+    model.begin(tuple)
     assert model.any_stays(["Kerzen", "Mika kratzt", "Decke", "Teller"]) and clock.now == 52  # up to the first yes
 
 
@@ -471,7 +473,7 @@ def test_a_model_that_is_silent_or_always_loading_is_left_alone(small: Small, mo
         model._spent = local.LONGEST - 0.05
         model.stays(text)
     assert not model.may_go("Salat")  # they had no time of their own, that says nothing about the model
-    model.begin()
+    model.begin(tuple)
     small.asked.clear()
     for text in ("Kerzen", "Decke", "Teller"):
         assert not model.stays(text)
@@ -588,6 +590,65 @@ def test_the_program_finds_the_model_in_its_home(tmp_path: Path, small: Small) -
     args = ["--channel", "cli", "--db", enrolled(tmp_path)]
     done = run_moss(args, f"{LANTERN}\n".encode(), HOME=small.folder.name)
     assert "09:00 Uhr an „die Laterne“ erinnern?" in done.stdout.decode() and done.returncode == 0
+
+
+# ---- roles instead of names --------------------------------------------------------------------------------------
+
+
+def test_of_the_talk_it_reads_roles_and_claude_reads_what_it_always_has(
+    home: Home, small: Small, caplog: pytest.LogCaptureFixture
+) -> None:
+    said = "Jonas holt morgen Kuchen für Mika"
+    with caplog.at_level(logging.DEBUG):
+        home(said)  # without the model
+        home.start(small)
+        home(said)
+    assert small.judged() == ["Elternteil holt morgen Kuchen für Kind"]
+    assert len(home.out.sent) == 2 and home.out.sent[0] == home.out.sent[1]
+    assert not any(word in "".join((*home.out.sent, *home.out.lines, caplog.text)) for word in ("Elternteil", "Kind "))
+
+
+def test_a_title_it_reads_as_it_stands_and_that_says_nothing_of_a_message(home: Home, small: Small) -> None:
+    title, child = "Mika Training fällt aus", "Kind Training fällt aus"
+    events(home, title, "Laterne")
+    home.start(small)
+    home("Hallo")  # from here on the names are known
+    home.see_all(looks_ahead(home.conn))
+    assert title in small.judged() and child not in small.judged()
+    small.asked.clear()
+    model = local.here()
+    assert not model.is_yes("Laterne") and small.judged() == []  # without a name it is the same question
+    assert not model.is_yes(title) and small.judged() == [child]
+    small.asked.clear()
+    home.start(small)
+    home("Hallo")
+    model = local.here()
+    model.judge([title], 60)
+    assert not model.any_stays([title, "Kerzen"]) and not model.is_yes(f"{title}, oder?")
+    assert small.judged() == [title, "Kerzen", f"{child}, oder?"]
+    assert not model.any_stays(["Mika Fußball", "Mika Schach"]) and small.judged()[-1] == "Mika Fußball\nMika Schach"
+    assert not model.is_yes("Mika malt") and model.may_go("Mika malt")  # said and then stored: not asked about again
+
+
+def test_with_another_list_of_names_only_a_no_to_roles_is_forgotten(small: Small) -> None:
+    def name(role: str, called: str) -> Name:
+        return Name("person", called, (), role, None)
+
+    model, mika, ute = local.Model(small.path, FakeClock(1000.0)), name("kind", "Mika"), name("verwandte", "Ute")
+    small.ill = ("schläft",)
+    texts = ["Mika schläft nicht", "Mika malt mit Ute", "Kerzen für Ute", "Kerzen"]
+    found = {}
+    for names in ([mika], [mika], [mika, ute], [ute, mika]):
+        model.begin(lambda names=names: names)
+        assert [model.is_yes(text) for text in texts] == [True, False, False, False]
+        found[len(found)] = small.judged()
+        small.asked.clear()
+    assert found == {
+        0: ["Kind schläft nicht", "Kind malt mit Ute", "Kerzen für Ute"],  # "Kerzen" is a part of that
+        1: [],
+        2: ["Kind malt mit jemand", "Kerzen für jemand"],
+        3: [],
+    }
 
 
 # ---- what it knows stays here ------------------------------------------------------------------------------------

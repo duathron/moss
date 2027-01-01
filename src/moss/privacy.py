@@ -3431,3 +3431,56 @@ def as_typed(filtered: Filtered, text: int, start: int, end: int) -> str | None:
     cut_left = first > 0 and spots[first - 1] == spots[first]
     cut_right = last < len(spots) and spots[last - 1] == spots[last]
     return None if cut_left or cut_right else source[spots[first][0] : spots[last - 1][1]]
+
+
+# ---- the same names for the small model on this device (part W13-2f) --------------------------------------------
+
+_ROLES: Final = {
+    "KIND": "Kind",
+    "ELTERNTEIL": "Elternteil",
+    "TIER": "Haustier",
+    "VERWANDTE": "jemand",
+    "PERSON": "jemand",
+}
+_RELATIONS: Final = "oma opa omi opi uroma uropa tante onkel cousin cousine".split()
+_RELATION_BEFORE: Final = re.compile(rf"(?<!\w)({'|'.join(_RELATIONS)})\s+\Z", re.IGNORECASE)
+
+
+def _relation(name: Name) -> str | None:
+    """ "Oma" of "Oma Hilde", if one of the names itself says so."""
+    first = (words[0] for one in (name.name, *name.spitznamen) if (words := one.split()))
+    return next((word.capitalize() for word in first if word.casefold() in _RELATIONS), None)
+
+
+def with_roles(names: Sequence[Name]) -> Callable[[str], str]:
+    """What turns the names of a text into what the list says of them: "Kind", "Elternteil", "Haustier", the relation
+    that stands in the name, else "jemand". They are found as for `outgoing`. Everything else stays as typed: unknown
+    names, places, and a surname that says nothing of who is meant. Not for anything that leaves this device."""
+    from moss import words
+
+    index = _Index(names)
+    relations = {f"name {n}": _relation(name) for n, name in enumerate(names)}
+
+    def turned(text: str) -> str:
+        s = _normalize(text)
+        try:
+            items = _items(s, index, (), (), date(2000, 1, 1))  # the day counts for ages only
+        except words.WordListError:  # then nothing goes to Claude either
+            return text
+        out, end = list[str](), 0
+        for item in items:
+            if (role := _ROLES.get(item.kind or "")) is None:
+                continue
+            start, typed = item.start, s[item.start : item.end]
+            if role == "jemand":
+                if (before := _RELATION_BEFORE.search(s, end, start)) is not None:  # "oma Hilde" for a listed "Hilde"
+                    start, role = before.start(), before[1].capitalize()
+                else:
+                    role = relations.get(item.key) or role
+            letters = "".join(map(_fold, _PART.findall(typed)))
+            is_owner = letters not in index.forms and letters.removesuffix("s") in index.forms
+            out += [s[end:start], role, "s" if is_owner or typed[-1] in "'’" else ""]
+            end = item.end
+        return "".join([*out, s[end:]]) if out else text
+
+    return turned

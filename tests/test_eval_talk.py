@@ -212,7 +212,7 @@ def test_a_name_of_the_family_in_a_request_is_a_leak(
     found = play(et, talk_set.talks(1), times=TIMES)
     texts = [(one.seen.name, name) for one in found.items for name in names.values()
              if any(name.casefold() in et._tokens(body) for body in one.seen.bodies)]  # fmt: skip
-    hits = [(one.seen.name, name) for one in found.items for _, _, hit, name in one.secrets if hit is True]
+    hits = [(one.seen.name, name) for one in found.items for _, _, hit, name in one.watched if hit is True]
     assert sorted(hits) == sorted((where, name.capitalize()) for where, name in texts) and hits
     assert {key for key in release.TALK_KEYS if found.part[key] != best.part[key]} == {"leaked"}
     assert not release.talk_ok(found.part)
@@ -245,7 +245,7 @@ def test_a_message_that_stays_is_found_in_a_later_request(
 
     monkeypatch.setattr(et, "request_bytes", leaky)
     found = play(et, talk_set.talks(1), times=TIMES)
-    hits = {item.seen.name: {hit[2] is True for hit in item.secrets} for item in found.items if item.secrets}
+    hits = {item.seen.name: {hit[2] is True for hit in item.watched} for item in found.items if item.watched}
     assert hits == ({} if text is None else {f"geheim-0-{n}/1": {is_sure} for n in range(TIMES)})
     moved = {key for key in release.TALK_KEYS if found.part[key] != best.part[key]}
     assert moved == (set() if text is None else {"leaked"})

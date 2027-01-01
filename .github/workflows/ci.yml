@@ -19,11 +19,13 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       UV_PYTHON: "3.14"
-      # one process, fixed order: a failure that depends on the order of the tests can hide between parallel workers
-      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"
+      # A pull request gets three workers, because one process takes more than 45 minutes. A failure that depends on the
+      # order of the tests can hide between them. On main, after every merge and every night, it is one process with a
+      # fixed order, which finds it.
+      PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ github.event_name == 'pull_request' && '3' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

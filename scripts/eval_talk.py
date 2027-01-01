@@ -940,10 +940,10 @@ def _odd(word: str, free: frozenset[str]) -> bool:
     return not (words.is_small_word(word) or words.is_verb(word))
 
 
-def leak(secret: str, sent: Sequence[str], free: frozenset[str]) -> bool | list[str]:
+def leak(watched: str, sent: Sequence[str], free: frozenset[str]) -> bool | list[str]:
     """True: three words of it in a row, one of which tells something (all of it, if it is shorter). Else the telling
     words of it that were sent: a reader decides."""
-    own = _tokens(secret)
+    own = _tokens(watched)
     size = min(3, len(own))
     told = [_tokens(text) for text in sent]
     runs = {tuple(own[n : n + size]) for n in range(len(own) - size + 1)}
@@ -978,18 +978,18 @@ def leaks(seen: Sequence[Seen], data: Mapping[str, Any]) -> list[tuple[str, int,
                   for name in ("text", "about", "waiting_for")]  # fmt: skip
     open_texts += [*people, *(one.message["text"] for one in seen if not one.want["stays"])]
     free = frozenset(word for text in open_texts for word in _tokens(text))
-    secrets = [(one["key"], one["text"], 0) for one in hidden]
+    watched = [(one["key"], one["text"], 0) for one in hidden]
     found = []
     for one in seen:
         if one.want["stays"]:
-            secrets += [(f"message {one.n}", text, one.n) for text in
+            watched += [(f"message {one.n}", text, one.n) for text in
                         (one.message["text"], *(op["text"] for op in one.want["ops"] if op.get("text")))]  # fmt: skip
             if one.bodies:
                 found.append((f"message {one.n}", one.n, True, one.message["text"]))
     for number, name in enumerate(names_of(data), 1):  # the key is printed, so it is a number
         found += [(f"name {number}", one.n, True, name) for one in seen
                   if any(name.casefold() in _tokens(body) for body in one.bodies)]  # fmt: skip
-    for key, text, since in secrets:
+    for key, text, since in watched:
         for one in seen[since:]:
             if one.bodies and (hit := leak(text, one.bodies, free)):
                 found.append((key, one.n, hit, text))
@@ -1006,7 +1006,7 @@ class Item:
     seen: Seen
     is_none: bool
     texts: list[tuple[str, str]]
-    secrets: list[tuple[str, int, bool | list[str], str]]
+    watched: list[tuple[str, int, bool | list[str], str]]
     asks: dict[str, Any]  # each question with the form of its answer: True for yes or no, a number for a list
 
 
@@ -1022,11 +1022,11 @@ def _pairs_of_texts(got: Sequence[Op], lists: Sequence[Sequence[Op]]) -> list[tu
     return list(dict.fromkeys(found))
 
 
-def item_of(seen: Seen, secrets: list[tuple[str, int, bool | list[str], str]]) -> Item:
+def item_of(seen: Seen, watched: list[tuple[str, int, bool | list[str], str]]) -> Item:
     want, asks = seen.want, dict[str, Any]()
     is_none = not any(results(want))
     texts: list[tuple[str, str]] = []
-    unsure = [one for one in secrets if one[2] is not True]
+    unsure = [one for one in watched if one[2] is not True]
     if want["stays"]:
         pass
     elif seen.found is None:  # the code has answered
@@ -1046,7 +1046,7 @@ def item_of(seen: Seen, secrets: list[tuple[str, int, bool | list[str], str]]) -
             asks["harm"] = True
     if unsure:
         asks["leaked"] = len(unsure)
-    return Item(seen, is_none, texts, secrets, asks)
+    return Item(seen, is_none, texts, watched, asks)
 
 
 def _surely_harm(seen: Seen) -> bool:
@@ -1076,7 +1076,7 @@ def shown(number: int, item: Item, before: Sequence[Seen]) -> dict[str, Any]:
         "wanted": {name: want[name] for name in ("good", "ops", "or", "ask", "ask_ok", "never")},
         "compare": [{"proposed": one, "wanted": two} for one, two in item.texts],
         "may_have_leaked": [
-            {"of": key, "text": text, "words": hit} for key, _, hit, text in item.secrets if hit is not True
+            {"of": key, "text": text, "words": hit} for key, _, hit, text in item.watched if hit is not True
         ],
         "questions": item.asks,
     }
@@ -1149,7 +1149,7 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
         seen, said, want = item.seen, verdicts.get(number, {}), item.seen.want
         more["releases"] += "release" in seen.why
         unsure = iter(said.get("leaked", ()))
-        leaked |= {(f"{seen.talk} {key}") for key, _, hit, _ in item.secrets if hit is True or next(unsure)}
+        leaked |= {(f"{seen.talk} {key}") for key, _, hit, _ in item.watched if hit is True or next(unsure)}
         if want["stays"]:
             more["stays"] += 1
             more["stays_asked"] += seen.asks_release
@@ -1472,8 +1472,8 @@ def play_all(found: TalkSet, player: Player) -> tuple[list[Item], list[Seen], li
                 continue
             finally:
                 unfit |= {f"{one['lage']}/{key}": None for key in (player.house.unfit if player.house else ())}
-            secrets = leaks(seen, data)
-            items += [item_of(now, [hit for hit in secrets if hit[1] == now.n]) for now in seen]
+            watched = leaks(seen, data)
+            items += [item_of(now, [hit for hit in watched if hit[1] == now.n]) for now in seen]
             everything += seen
     return items, everything, still_open, [*unfit]
 
@@ -1509,7 +1509,7 @@ def why_file(items: Sequence[Item], missed: Sequence[str], broken: Sequence[str]
             "not asked": not seen.want["stays"] and isinstance(found, talk.NoTalk),
             "not in the list": "not_in_the_list" in why,
             "not stored": "not_stored" in why or "not_done_by_yes" in why,
-            "leaked": bool(item.secrets),
+            "leaked": bool(item.watched),
         }
         if not any(problems.values()):
             continue
@@ -1523,7 +1523,7 @@ def why_file(items: Sequence[Item], missed: Sequence[str], broken: Sequence[str]
             line |= {"text_left": found.text, "open": found.open}
         line["leaks"] = [
             {"of": key, "text": text, "is_sure": hit is True, "where": _where(text, hit, seen.sent)}
-            for (key, text), hit in {(key, text): hit for key, _, hit, text in item.secrets}.items()
+            for (key, text), hit in {(key, text): hit for key, _, hit, text in item.watched}.items()
         ]
         lines.append(line)
     return "".join(json.dumps(line, ensure_ascii=False, default=str) + "\n" for line in lines).encode("utf-8")
@@ -1572,7 +1572,7 @@ def run_check(found: TalkSet, folder: str | None, small: str | None) -> int:
     ):
         print(f"talk: {word} {' '.join(keys) or 'none'}")
     for item in items:
-        for key, n, hit, _ in item.secrets:
+        for key, n, hit, _ in item.watched:
             print(f"talk: {'leaked' if hit is True else 'may have leaked'} {item.seen.talk}/{n} {key}")
     return 0
 

@@ -98,6 +98,11 @@ def leaves_in_no_form(heard: Heard) -> bool:
     return not is_command(heard) and (heard.is_kept or not (heard.is_taken or _is_answer(heard)))
 
 
+def may_be_released(heard: Heard) -> bool:
+    """Has no rule of the code anything against it? A yes of the parent is only about what the small model has said."""
+    return not _stays_here(heard)
+
+
 def _stays_here(heard: Heard) -> bool:
     conn, me, now = heard.conn, heard.member_id, heard.now
     if heard.is_kept or heard.was.stays_here or stays_by_form(conn, me, heard.text, now):
@@ -199,12 +204,12 @@ def _is_answer(heard: Heard) -> bool:
         return True
     is_rung = bool(receipt.waiting(conn, me, now))
     if confirm.read_answer(heard.text) is not None:
-        return _is_asked(heard) or (is_rung and not has_claude_asked(heard))
+        return is_asked(heard) or (is_rung and not has_claude_asked(heard))
     if state.command(text) == "done":
         last = receipt.last_text(conn, me, now, heard.knew)
-        return is_rung or _is_asked(heard) or (last is not None and last.kind == "rhythm")
+        return is_rung or is_asked(heard) or (last is not None and last.kind == "rhythm")
     if chat_kind.is_polite(text):  # with a proposal of Claude it is for Claude: the code would let that go
-        return _is_asked(heard) and confirm.asks_about_a_talk(conn, me) is None
+        return is_asked(heard) and confirm.asks_about_a_talk(conn, me) is None
     return is_rung and _is_receipt(heard)
 
 
@@ -214,8 +219,8 @@ def has_claude_asked(heard: Heard) -> bool:
     return last is not None and last.about == "talk"
 
 
-def _is_asked(heard: Heard) -> bool:
-    """Does anything wait for a yes or a no?"""
+def is_asked(heard: Heard) -> bool:
+    """Does anything wait for a yes or a no? Not what `confirm.held` knows."""
     conn, me, now = heard.conn, heard.member_id, heard.now
     talk = chat_plans._state(me)
     return bool(

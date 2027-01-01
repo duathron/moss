@@ -3,7 +3,8 @@
 It does two things. Behind the word lists it says whether a text has to stay here, because it is about health or about
 who looks after a child: a yes keeps the text away from Claude, a no changes nothing. It does not say which of the two
 it is, so nobody is told that it is health: only the word lists know that. And it reads a message that Claude does not
-read. It never frees what the lists hold back, never saves anything and never answers a yes or no of moss.
+read. It never frees what the lists hold back, never saves anything and never answers a yes or no of moss. A parent may
+let Claude read a message that only this model has held (`confirm.release`): what it has said stays as it is.
 
 It takes the first name of a parent for that of a child. So of what is said in the talk, by a parent or by moss, it
 reads roles instead of the names of the family's list ("Elternteil", "Kind"). Titles and what else is stored it reads as

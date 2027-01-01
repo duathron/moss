@@ -6,12 +6,13 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from llm_world import EngineWorld
+from llm_world import EngineWorld, FakeClock
+from local_world import Small
 from test_talk import OSTSEE, act, called, raw, texts, world
 
 from moss import (
@@ -21,6 +22,7 @@ from moss import (
     chat_plans,
     confirm,
     keep,
+    local,
     memory,
     more,
     operations,
@@ -40,10 +42,14 @@ from moss.cli_text import (
     BACK_HINT,
     BEFORE_QUESTION_TEXT,
     CLAUDE_NOTICE,
+    DOWN_TEXT,
     ENTRY_FAILED_TEXT,
     HELP_ALL_TEXT,
     NOT_AGREED_TEXT,
     NOT_CHANGED_TEXT,
+    RELEASE_HINT,
+    RELEASE_KEPT_TEXT,
+    RELEASE_TEXT,
     STAYS_STORED_TEXT,
     UNDONE_TEXTS,
     WHAT_HOUR_TEXT,
@@ -51,6 +57,7 @@ from moss.cli_text import (
 )
 from moss.late import Knew, Spoken
 from moss.scheduler import TZ
+from moss.talk import GAP_TEXT
 
 MINUTE = 60
 
@@ -75,7 +82,7 @@ def home(tmp_path: Path) -> Iterator[Household]:
 
 def restart() -> None:
     """All that moss has in memory only."""
-    for memory_only in (talk._turns, receipt._texts, chat_plans._states, protocol._left_out):
+    for memory_only in (talk._turns, receipt._texts, chat_plans._states, protocol._left_out, confirm._held):
         memory_only.clear()
 
 
@@ -117,7 +124,7 @@ EXAMPLES = (
     *("Kopf leeren: Turnbeutel, Geschenk", "Beim nächsten Schwimmen: Badekappe einpacken", "Was ist am Samstag?"),
     *("Wie lange reicht das Futter?", "Was weißt du?", "Vergiss 14", "Fragen", "Land unter", "Pause", "Weiter"),
     *("Ich bin Dienstag bis Donnerstag weg", "Kita zu: 7.5., 2.8. bis 20.8.", "Einspielen", "Protokoll an"),
-    *("Feedback: Termin wird nicht erkannt", "Hilfe alles", "zurück", "Was ist offen?"),
+    *("Feedback: Termin wird nicht erkannt", "Hilfe alles", "zurück", "Was ist offen?", "frag Claude"),
 )
 
 
@@ -126,7 +133,7 @@ def test_every_command_of_the_help_is_for_the_code(home: Household) -> None:
     w = world()
     for line in HELP_ALL_TEXT.splitlines()[1:]:
         if re.search(r"[:?,]", line):
-            assert any(one.partition(":")[0].partition(" 14")[0] in line for one in EXAMPLES), line
+            assert any(one in line or one.partition(":")[0].partition(" 14")[0] in line for one in EXAMPLES), line
     for n, text in enumerate(EXAMPLES):
         if text in ("ja", "nein", "erledigt", "später"):  # only while something waits: below
             continue
@@ -841,3 +848,200 @@ def test_a_receipt_is_for_the_reminder_unless_claude_has_asked(home: Household) 
     assert agreed.FITS_TEXT in say(home, "ja", w, 1) and w.claude.reads == 2
     say(home, "nein", w, 2)
     assert "Schuhe" in say(home, "erledigt", w, 3) and w.claude.reads == 2
+
+
+def test_a_private_thing_that_is_called_like_a_free_answer_makes_no_gap(home: Household) -> None:
+    """ "(freie Antwort)" stands in the protocol for what Claude says: that is no word about the "Freibad"."""
+    say(home, "merke dir privat: freibad", None, 1)
+    say(home, "ja", None, 2)
+    w = world(raw("Gut."), raw("Gut."))
+    say(home, "die laterne macht mir sorgen", w, 3)
+    say(home, "und dann die tapeten", w, 4)
+    assert "Gespräch, Elternteil.\ndie laterne macht mir sorgen" in texts(w)
+
+
+# ---- what only the small model keeps here ------------------------------------------------------------------------
+
+PIG = "das ferkel macht mir sorgen"
+PIG_REMINDER = "erinner mich am freitag um 9 an ferkel, bitte ja und danke auch"  # the code reads it on the device
+
+
+@pytest.fixture
+def small(monkeypatch: pytest.MonkeyPatch) -> Iterator[Small]:
+    made = Small()
+    made.ill = ("ferkel",)
+    monkeypatch.setattr(local, "_model", local.Model(made.path, FakeClock(1000.0)))
+    yield made
+    made.close()
+
+
+def guarded(*script: Any) -> EngineWorld:
+    w = world(*(script or [raw("Gut.") for _ in range(6)]))
+    w.engine = replace(w.engine, here=local.here())
+    return w
+
+
+@pytest.mark.parametrize("release", ["ja", "ok", "👍", "frag Claude", "Ja, frag Claude!"])
+def test_a_parent_releases_what_only_the_small_model_has_held(home: Household, small: Small, release: str) -> None:
+    """Exactly this message goes, with the time at which it was written, and it is no gap in the next request. Nothing
+    of it is in the store or in the protocol."""
+    assert "Protokoll" in say(home, "Protokoll an", None)
+    before, w = stored(home), guarded()
+    assert say(home, PIG, w, 1) == RELEASE_TEXT and w.claude.reads == 0
+    assert say(home, release, w, 8) == "Gut."
+    first = texts(w)
+    assert first[0] == PIG and GAP_TEXT not in first and not any("trotzdem" in one for one in first)
+    assert f"{datetime.fromtimestamp(home.now + MINUTE, TZ):%H:%M} Uhr" in first[1]
+    say(home, "und dann die tapeten", w, 9)
+    assert (
+        f"Gespräch, Elternteil.\n{PIG}" in texts(w) and "Gespräch, du.\nGut." in texts(w) and GAP_TEXT not in texts(w)
+    )
+    say(home, PIG, w, 10)  # the very same text once more needs no second yes
+    assert w.claude.reads == 3 and stored(home) == before
+    with protocol_file.opened(protocol_file.path_beside(home.conn)) as file:
+        entries = protocol_file.entries(file, home.writer)
+    assert len(entries) == 4 and not any("ferkel" in f"{one.text}{one.reply}".lower() for one in entries)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mika hat fieber und ferkel",
+        "das ferkel ist ein geschenk für jonas",
+        "das ist privat: ferkel kaufen",
+        "sag jonas nichts von dem ferkel",
+        "Betreuung 15.2.: Oma Hilde mit ferkel",
+        "kopf leeren: ferkel, steuer",
+        "gefehlt hat: das ferkel",
+        "die ferkel gmbh hat 19h geschrieben",
+    ],
+)
+def test_no_yes_releases_what_a_rule_of_the_code_keeps_here(home: Household, small: Small, text: str) -> None:
+    """Neither is it asked about, nor does a yes help if a rule has come to say so only after the question."""
+    for order in ("ja", "frag Claude"):
+        restart()
+        w = guarded()
+        assert RELEASE_TEXT not in say(home, text, w, 1) and confirm.held(home.writer) is None
+        say(home, order, w, 2)
+        assert not any("ferkel" in one for n in range(w.claude.reads) for one in texts(w, n))
+        restart()
+        w = guarded()
+        confirm.hold(home.writer, confirm.Held(text, home.now + 3 * MINUTE, by_yes=True))
+        said = say(home, order, w, 4)
+        assert w.claude.reads == 0 and ("nicht" in said), said
+        assert not talk.is_released(home.writer, text, home.now + 4 * MINUTE)
+
+
+def test_null_control_a_message_held_without_a_rule_is_released(home: Household, small: Small) -> None:
+    confirm.hold(home.writer, confirm.Held(PIG, home.now + 3 * MINUTE, by_yes=True))
+    assert say(home, "ja", w := guarded(), 4) == "Gut." and texts(w)[0] == PIG
+
+
+def test_a_yes_to_an_offer_of_the_device_releases_nothing(home: Household, small: Small) -> None:
+    w = guarded()
+    said = say(home, PIG_REMINDER, w, 1)
+    assert RELEASE_HINT in said and RELEASE_TEXT not in said and said.endswith("erinnern?")
+    before = stored(home)
+    say(home, "ja", w, 2)
+    assert w.claude.reads == 0 and stored(home) != before and "ferkel" in stored(home)
+    restart()
+    say(home, PIG_REMINDER, w, 3)
+    before = stored(home)
+    assert say(home, "frag Claude", w, 4) == "Gut." and texts(w)[0] == PIG_REMINDER
+    assert confirm.offered(home.conn, home.writer, home.now + 4 * MINUTE) is None
+    say(home, "ja", w, 5)
+    assert stored(home).count("ferkel") == before.count("ferkel") - 1  # the offer is gone, and nothing came of it
+
+
+@pytest.mark.parametrize("case", ["late", "midnight", "other", "message", "no", "unasked", "lost", "unread"])
+def test_a_yes_that_is_not_for_this_question_releases_nothing(home: Household, small: Small, case: str) -> None:
+    for order in ("ja", "frag Claude"):
+        restart()
+        w, at = guarded(), 1
+        if case == "midnight":
+            night = datetime.fromtimestamp(home.now, TZ).replace(hour=23, minute=57)
+            at = (int(night.timestamp()) - home.now) // MINUTE
+        assert say(home, PIG, w, at) == RELEASE_TEXT
+        who, knew = home.writer, None
+        if case == "other":
+            who = home.other
+        elif case == "message":
+            say(home, "und dann die tapeten", w, at + 1)
+        elif case == "no":
+            assert RELEASE_KEPT_TEXT in say(home, "nein", w, at + 1)
+        elif case == "unasked":
+            confirm.drop_question(home.conn, home.writer)
+        elif case == "lost":
+            confirm.drop_since(home.conn, home.writer, home.now + at * MINUTE)
+        elif case == "unread":
+            knew = Knew(home.now, lambda made: made + 1, lambda number: None)
+        say(home, order, w, at + {"late": 11, "midnight": 4}.get(case, 2), who=who, knew=knew)
+        assert not any(PIG in one for n in range(w.claude.reads) for one in texts(w, n))
+
+
+@pytest.mark.parametrize("text", [PIG, "erinner mich mal ans ferkel"])
+def test_an_answer_from_before_the_question_lets_it_wait(home: Household, small: Small, text: str) -> None:
+    """Its writer has not read which message it would release. Beside "Wann ...?" only the command could."""
+    w = guarded()
+    say(home, text, w, 1)
+    knew = Knew(home.now, lambda made: made + 1, lambda number: None)
+    order = "ja" if text == PIG else "frag Claude"
+    assert "vor meiner Frage" in say(home, order, w, 2, knew=knew)
+    assert w.claude.reads == 0 and confirm.held(home.writer) is not None
+    assert say(home, order, w, 3) == "Gut." and texts(w)[0] == text
+
+
+def test_what_is_released_holds_no_later_message_back(home: Household, small: Small) -> None:
+    small.ill = ("sorgen",)
+    w = guarded()
+    say(home, PIG, w, 1)
+    say(home, "ja", w, 2)
+    assert say(home, "das ferkel ist um 5 dran", w, 3) == "Gut." and w.claude.reads == 2
+
+
+def test_each_of_two_held_messages_needs_its_own_yes(home: Household, small: Small) -> None:
+    """Also if the second one is held only because it names what the first one was about."""
+    for second in ("das ferkel ist um 5 dran", "der ferkel um 5"):
+        restart()
+        small.ill = ("sorgen",) if second.startswith("das") else ("ferkel",)
+        w = guarded()
+        say(home, PIG, w, 1)
+        assert say(home, second, w, 2) == RELEASE_TEXT and w.claude.reads == 0
+        assert say(home, "ja", w, 3) == "Gut." and texts(w)[0] == second and GAP_TEXT in texts(w)
+        say(home, "und dann die tapeten", w, 4)
+        assert f"Gespräch, Elternteil.\n{second}" in texts(w) and not any(PIG in one for one in texts(w))
+
+
+@pytest.mark.parametrize("end", ["zurück", "Vergiss 999", "vergiss das", "lösch das", "midnight", "other", "similar"])
+def test_what_ends_a_release_and_what_it_does_not_cover(home: Household, small: Small, end: str) -> None:
+    w = guarded()
+    say(home, PIG, w, 1)
+    say(home, "ja", w, 2)
+    assert w.claude.reads == 1
+    if end == "other":
+        assert say(home, PIG, w, 3, who=home.other) == RELEASE_TEXT and w.claude.reads == 1
+        return
+    if end == "similar":
+        assert say(home, f"{PIG} sehr", w, 3) == RELEASE_TEXT and w.claude.reads == 1
+        return
+    if end == "midnight":
+        w.wall.now += timedelta(days=1)
+    else:
+        say(home, end, w, 3)
+    later = 24 * 60 if end == "midnight" else 16  # moss may have asked what it shall forget: that waits ten minutes
+    say(home, "und dann die tapeten", w, later)
+    assert w.claude.reads > 1 and not any(PIG in one for one in texts(w))
+    assert say(home, PIG, w, later + 1) == RELEASE_TEXT
+
+
+def test_a_release_that_claude_has_not_answered_still_counts(home: Household, small: Small) -> None:
+    w = guarded(Failed("net"), raw("Gut."))
+    say(home, PIG, w, 1)
+    assert say(home, "ja", w, 2) == DOWN_TEXT
+    assert say(home, PIG, w, 3) == "Gut." and texts(w)[0] == PIG
+
+
+def test_what_the_device_has_done_is_not_asked_about(home: Household, small: Small) -> None:
+    small.ill = ("kuchen", "Kuchen")
+    said = say(home, "kuchen ist bestellt", w := guarded(), 1)
+    assert "erledigt" in said and RELEASE_TEXT not in said and RELEASE_HINT not in said and w.claude.reads == 0

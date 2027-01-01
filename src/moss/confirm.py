@@ -20,13 +20,16 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from moss import keep, memory, pilot, receipt, scheduler
 from moss.parse import Proposal
 from moss.scheduler import TZ, ReminderError
 from moss.store import _mark_scrub
 from moss.visible import one_form
+
+if TYPE_CHECKING:
+    from moss.late import Knew
 
 TTL_SECONDS: Final = 600
 MOST_OPTIONS: Final = 5
@@ -622,7 +625,12 @@ def _replace(
 def asked_at(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[int, ...]:
     """When moss has asked what still waits for the yes or no of this member. Changes nothing."""
     offered, question = _open(conn, member_id)
-    times = (None if offered is None else offered[2], None if question is None else question.asked_at)
+    held = _held.get(member_id)
+    times = (
+        None if offered is None else offered[2],
+        None if question is None else question.asked_at,
+        held.at if held is not None and held.by_yes else None,
+    )
     return tuple(at for at in times if at is not None and 0 <= now - at <= TTL_SECONDS)
 
 
@@ -673,8 +681,66 @@ def undone_on_error(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
         raise
 
 
+# ---- "Soll ich trotzdem Claude fragen?" ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, repr=False)
+class Held:
+    """A message that only the small model keeps on this device, so this parent may release it. `at`: when it was
+    written, and when moss has asked. `by_yes`: a yes releases it. If not, something else waits for the yes, and only
+    the command `frag Claude` does."""
+
+    text: str
+    at: int
+    by_yes: bool
+
+
+_held: dict[int, Held] = {}  # only in memory: the text is in no file
+
+
+def hold(member_id: int, held: Held) -> None:
+    _held[member_id] = held
+
+
+def held(member_id: int) -> Held | None:
+    """What this parent can release with their next message. Changes nothing."""
+    return _held.get(member_id)
+
+
+def let_held_go(member_id: int) -> None:
+    """It stays here: another message has come, or moss has said something else since."""
+    _held.pop(member_id, None)
+
+
+def release(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, is_order: bool
+) -> tuple[Literal["yes", "no", "late", "new day", "crossed"], Held] | None:
+    """What this message says to the question whether Claude may read the one before. It is over with this message,
+    whatever it says, but for an order that has crossed the question. None: the message is about something else.
+    `is_order`: it is the command."""
+    if (asked := _held.get(member_id)) is None:
+        return None
+    if is_order and knew is not None and not knew.text(asked.at):
+        return "crossed", asked
+    let_held_go(member_id)
+    said = read_answer(text)
+    if not is_order:
+        if said is None or not asked.by_yes or (knew is not None and not knew.text(asked.at)):
+            return None
+        if not said.yes:
+            return "no", asked
+        if not said.is_plain and receipt.came_between(conn, member_id, asked.at, now):
+            return None
+    if not _is_alive(asked.at, now):
+        return "late", asked
+    is_today = datetime.fromtimestamp(asked.at, TZ).date() == datetime.fromtimestamp(now, TZ).date()
+    return "yes" if is_today else "new day", asked
+
+
 def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
     """What moss has asked from `begun` on stood in an answer that did not get out: no `ja` may reach it."""
+    if (asked := _held.get(member_id)) is not None and asked.at >= begun:
+        let_held_go(member_id)
     offered, question = _open(conn, member_id)
     if offered is not None and offered[2] >= begun:
         _drop_offer(conn, member_id, begun)
@@ -684,4 +750,5 @@ def drop_since(conn: sqlite3.Connection, member_id: int, begun: int) -> None:
 
 def drop_question(conn: sqlite3.Connection, member_id: int) -> None:
     """moss sends this member something unasked: a `ja` from now on must not reach the older question."""
+    let_held_go(member_id)
     memory.take_question(conn, member_id)

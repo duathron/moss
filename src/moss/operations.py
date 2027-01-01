@@ -79,7 +79,8 @@ class Thing:
 class Desk:
     """All that an operation of this parent needs to know. `other`: None if there is not exactly one other parent.
     `has_calendar`: moss can enter an appointment. `is_for_one`: the one question whether a text is a present, only for
-    one parent (`protocol.only_for_one`) or to be kept quiet, for the list, a new text and the talk."""
+    one parent (`protocol.only_for_one`) or to be kept quiet, for the list, a new text and the talk. `is_by_rule`: the
+    same without what only the small model has kept here today: a parent may release that."""
 
     me: int
     other: int | None
@@ -91,6 +92,7 @@ class Desk:
     hidden: tuple[privacy.Hidden, ...]
     has_calendar: bool
     is_for_one: Callable[[str], bool] = field(compare=False)
+    is_by_rule: Callable[[str], bool] = field(compare=False)
 
     @property
     def today(self) -> date:
@@ -113,9 +115,13 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
     other = keep.other_parent(conn, member_id)
     names = {parent.id: parent.name for parent in chat_plans._parents(conn, member_id)}
     today, is_private = datetime.fromtimestamp(now, TZ).date(), protocol.only_for_one(conn, member_id, now)
+    is_private_by_rule = protocol.only_for_one(conn, member_id, now, by_rule=True)
 
     def is_for_one(text: str) -> bool:
         return is_private(text) or chat_plans.is_to_keep(text)
+
+    def is_by_rule(text: str) -> bool:
+        return is_private_by_rule(text) or chat_plans.is_to_keep(text)
 
     things = [*_of_the_list(conn, member_id, now, other, found, listed), *_entries(conn, member_id, now)]
     things += [*_others(conn, member_id, today, names), *_appointments(conn, today, family[0])]
@@ -136,6 +142,7 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
         hidden,
         store.target_calendar(conn) is not None,
         is_for_one,
+        is_by_rule,
     )
 
 

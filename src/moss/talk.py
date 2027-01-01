@@ -50,6 +50,7 @@ from moss.cli_text import WHAT_HOUR_TEXT
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
+from moss.visible import one_form
 
 MOST_TEXTS: Final = 8  # of both sides together; a gap is one
 MAX_TOLD: Final = 600  # characters of one text of the talk so far: a long list of moss says little here
@@ -67,7 +68,8 @@ class Turn:
     """A message and the answer of moss, None if only that has to stay here. Without a message moss has spoken by
     itself: a reminder, a question. `own`: the words in it that Claude wrote itself, None if no text of Claude stands
     in it. Not stored: `open`, words of the message that nobody has dealt with, and `proposed`, the lines of the answer
-    that got no yes. `at`: when it was."""
+    that got no yes. `at`: when it was. `is_released`: the parent has let Claude read it, though the small model keeps
+    it here. That counts for the message and for what Claude has said to it, and for nothing else."""
 
     text: str
     reply: str | None
@@ -75,9 +77,11 @@ class Turn:
     open: tuple[str, ...] = ()
     proposed: tuple[str, ...] = ()
     at: int = 0
+    is_released: bool = False
 
 
 _turns: dict[int, tuple[date, list[Turn | None]]] = {}  # only in memory, the latest last; None is a gap
+_gap_at: dict[int, int] = {}  # when the last message came that alone has made a gap
 MOST_TURNS: Final = 40  # of a day: only the latest go out, of the others what is still open
 NOT_STORED: Final = "Bisher nicht gespeichert: "
 
@@ -100,8 +104,9 @@ def note(member_id: int, turn: Turn, *, may_stand: bool, is_secret: bool = False
         turns.append(replace(turn, reply=_as_read(turn.reply or "")))
     elif not turns or turns[-1] is not None:
         turns.append(None)
+        _gap_at[member_id] = turn.at
     _turns[member_id] = (_day(turn.at), turns[-MOST_TURNS:])
-    if (latest := turns[-1]) is not None and (model := local.here()).is_set_up():
+    if (latest := turns[-1]) is not None and not latest.is_released and (model := local.here()).is_set_up():
         model.see_next([*_of_the_parent(latest), *_of_moss(latest)])
 
 
@@ -109,6 +114,26 @@ def end() -> None:
     """After `Vergiss` and `Protokoll aus`. Of both parents: the other one can have spoken of the same thing."""
     _turns.clear()
     _looked.clear()
+
+
+def let_go(member_id: int, at: int) -> None:
+    """The parent releases the message of this time: it is no gap any more."""
+    day, turns = _turns.get(member_id, (date.min, []))
+    if _gap_at.get(member_id) == at and turns and turns[-1] is None:
+        _turns[member_id] = (day, turns[:-1])
+
+
+def is_released(member_id: int, text: str, now: int) -> bool:
+    """Has this parent released this very text today?"""
+    turns = [one for one in _so_far(member_id, now) if one is not None and one.is_released]
+    return any(one_form(one.text) == one_form(text) for one in turns)
+
+
+def end_releases(member_id: int, now: int) -> tuple[str, ...]:
+    """After `zurück` and `Vergiss …`: what was released is a gap. These texts stay here again."""
+    turns = _so_far(member_id, now)
+    _turns[member_id] = (_day(now), [None if one is not None and one.is_released else one for one in turns])
+    return tuple(one.text for one in turns if one is not None and one.is_released)
 
 
 def unsaid(member_id: int, begun: int) -> None:
@@ -375,10 +400,12 @@ class Talk:
 @dataclass(frozen=True)
 class NoTalk:
     """`reason`: one of `brain.REASONS`. `was_asked`: a request has left, or the door has refused it. Then nobody asks
-    once more for this message."""
+    once more for this message. `may_release`: every rule of the code lets it go, only the small model does not. Then
+    the parent may."""
 
     reason: str
     was_asked: bool = field(default=False, compare=False)
+    may_release: bool = field(default=False, compare=False)
 
 
 _NO_TIME: Final = "erinnern: without zeit"  # the one thing that moss can ask for itself
@@ -729,14 +756,23 @@ def _short_names(text: str, desk: Desk) -> str:
 # ---- the entry ---------------------------------------------------------------------------------------------------
 
 
-def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, engine: brain.Engine | None) -> Talk | NoTalk:
+def answer(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    *,
+    is_released: bool = False,
+) -> Talk | NoTalk:
     """What Claude makes of this message, checked, or why nobody asks Claude. At most one request leaves. It never
-    raises, and the store is only read."""
+    raises, and the store is only read. `is_released`: the parent has said that Claude may read this very text. Then the
+    small model is not asked about it, but every rule of the code is."""
     if engine is None:
         return NoTalk("off")
     asked = list[bool]()
     try:
-        found = _answer(conn, member_id, text, now, engine, asked)
+        found = _answer(conn, member_id, text, now, engine, asked, is_released)
     except Exception:
         found = NoTalk("own")
     if isinstance(found, NoTalk):
@@ -746,7 +782,13 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, engine
 
 
 def _answer(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, engine: brain.Engine, asked: list[bool]
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine,
+    asked: list[bool],
+    is_released: bool,
 ) -> Talk | NoTalk:
     if not engine.talks:
         return NoTalk("off")
@@ -762,7 +804,7 @@ def _answer(
         engine.health.heard(found.reason if isinstance(found, NoTalk) else "asked")
         return found
 
-    return through(conn, member_id, text, now, engine.here, send)
+    return through(conn, member_id, text, now, engine.here, send, is_released=is_released)
 
 
 def through(
@@ -772,6 +814,8 @@ def through(
     now: int,
     here: brain.Here | None,
     send: Callable[[Filtered, date], str | NoTalk],
+    *,
+    is_released: bool = False,
 ) -> Talk | NoTalk:
     """All of `answer` that decides what goes out and what comes back. `send`: the way to Claude, and back comes the
     text. The release is bound to what this does with an invented household, and there `send` only keeps the request
@@ -780,15 +824,18 @@ def through(
         desk = operations.desk(conn, member_id, now)
     except ValueError, TypeError, brain.Damaged:
         return NoTalk("family")
-    if desk.is_for_one(text):
+    if desk.is_by_rule(text):
         return NoTalk("health" if privacy.is_health(text, desk.family[0]) else "private")
     so_far = _so_far(member_id, now)
     if isinstance(alone := _alone(text, desk), NotSent):  # the word lists come first
         return NoTalk(alone.reason)
+    if not is_released and desk.is_for_one(text):  # it names what the small model has kept here today
+        return _only_the_model("private", text, desk)
     model = local.here() if here is None else here
-    turns = _past_the_model(text, _still_harmless(conn, member_id, text, now, desk, so_far), model)
+    harmless = _still_harmless(conn, member_id, text, now, desk, so_far, is_released)
+    turns = _past_the_model(text, harmless, model, is_released)
     if turns is None:
-        return NoTalk("stays")
+        return _only_the_model("stays", text, desk)
     withheld = [one.text for one, left in zip(so_far, turns, strict=True) if one is not None and left is None]
     made = build(text, desk, turns, None if here is None else here.may_go, withheld)
     if isinstance(made, NotSent):
@@ -800,6 +847,15 @@ def through(
     return NoTalk("schema") if found is None or _is_empty(found) else found
 
 
+def _only_the_model(reason: str, text: str, desk: Desk) -> NoTalk:
+    """The small model keeps this message here. If the filter and the last check of the door would not let it go either,
+    no yes of a parent could change that."""
+    made = build(text, desk, ())
+    if isinstance(made, NotSent):
+        return NoTalk(made.reason)
+    return NoTalk(reason, may_release=True) if may_pass(TALK, made.filtered, desk.today) else NoTalk("blocked")
+
+
 # What the code says of who looks after a child, of the family, and of what a step waits for
 _TELLS: Final = re.compile(
     r"Betreuung|Schließzeit|Da ist: |“ ist da\b|\bwartet auf |\bgeboren am\b|\bist (?:euer|dein) Kind\b|\bverwandt\b"
@@ -809,7 +865,13 @@ _TELLS: Final = re.compile(
 
 
 def _still_harmless(
-    conn: sqlite3.Connection, member_id: int, text: str, now: int, desk: Desk, turns: Sequence[Turn | None]
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    desk: Desk,
+    turns: Sequence[Turn | None],
+    is_released: bool = False,
 ) -> list[Turn | None]:
     """The talk so far, and a gap for what was harmless when it was written and is private by now, or the small model
     has looked at it since. Two messages of the parent in a row may be harmless only one by one: "ben bekommt schlecht",
@@ -828,9 +890,9 @@ def _still_harmless(
             one.text
             and (
                 chat_family.hold(conn, member_id, one.text, now, is_message=False) is not None  # it may hold a name
-                or desk.is_for_one(one.text)
+                or (desk.is_by_rule if one.is_released else desk.is_for_one)(one.text)
                 or privacy.is_health(one.text, names)
-                or local.here().holds(one.text)
+                or (not one.is_released and local.here().holds(one.text))
             )
         )
         if one is None or is_gap:
@@ -838,12 +900,13 @@ def _still_harmless(
             continue
         # what Claude wrote it knows: "Fehlt noch ein Geschenk?" tells nothing, and without it the talk has no thread
         is_ours = one.own is None and tells(one.reply or "")
-        left.append(replace(one, reply=None, proposed=()) if is_ours or local.here().holds(one.reply or "") else one)
-    said = [(n, one.text) for n, one in enumerate(left) if one is not None and one.text]
-    said.append((len(left), text))
-    for (n, first), (behind, second) in pairwise(said):
-        joined = f"{first} {second}"
-        if None not in left[n:behind] and (desk.is_for_one(joined) or privacy.is_health(joined, names)):
+        is_held = not one.is_released and local.here().holds(one.reply or "")
+        left.append(replace(one, reply=None, proposed=()) if is_ours or is_held else one)
+    said = [(n, one.text, one.is_released) for n, one in enumerate(left) if one is not None and one.text]
+    said.append((len(left), text, is_released))
+    for (n, first, was_free), (behind, second, is_free) in pairwise(said):
+        joined, is_for_one = f"{first} {second}", desk.is_by_rule if was_free or is_free else desk.is_for_one
+        if None not in left[n:behind] and (is_for_one(joined) or privacy.is_health(joined, names)):
             left[n] = None
             if behind < len(left):
                 left[behind] = None
@@ -861,25 +924,29 @@ def _of_moss(turn: Turn) -> tuple[str, ...]:
     return tuple(text for text in (_cut(turn.reply or ""), *turn.proposed) if text)
 
 
-def _past_the_model(text: str, turns: Sequence[Turn | None], model: brain.Here) -> list[Turn | None] | None:
+def _past_the_model(
+    text: str, turns: Sequence[Turn | None], model: brain.Here, is_released: bool = False
+) -> list[Turn | None] | None:
     """The talk so far with a gap for what the small model keeps here, or None: then it keeps the new message. It is
     asked on the spot about all that it has not seen, together with the message and in the time that the message has.
-    Without it, or if it is too slow, this changes nothing, as for a single message."""
+    Without it, or if it is too slow, this changes nothing, as for a single message. What the parent has released it is
+    not asked about."""
     left, seen, held = list(turns), set[str](), frozenset[str]()
     while True:
         first = _first_told(left)
-        needed = [text]
+        needed = [] if is_released else [text]
         for n, one in enumerate(left):
-            if one is not None and (n >= first or one.open):  # of the older ones only what is open goes along
+            # of the older ones only what is open goes along
+            if one is not None and not one.is_released and (n >= first or one.open):
                 needed += [*_of_the_parent(one), *(_of_moss(one) if n >= first else ())]
         if seen.issuperset(needed):  # a gap is shorter, so an older one may have come in
             return left
         held |= model.which_stay(one for one in needed if one not in seen)
         seen.update(needed)
-        if text in held:
+        if text in held and not is_released:
             return None
         for n, one in enumerate(left):
-            if one is None:
+            if one is None or one.is_released:
                 continue
             if not held.isdisjoint(_of_the_parent(one)):
                 left[n] = None

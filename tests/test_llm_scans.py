@@ -1062,7 +1062,15 @@ def is_door(name: str, files: dict[str, tuple[str, tuple[str, ...]]], seen: froz
 
 # A measuring script that puts its own function in the place of these, so that stored answers are played and a request
 # is counted before it leaves. Each name is exact, and the function itself goes through `ask` of `claude.py`.
-IN_PLACE_OF_ASK = {"scripts/eval_talk.py": {"moss.brain.ask", "moss.talk.ask"}}
+# The name is read once and assigned twice (the function, and the old one back). It is never called.
+IN_PLACE_OF_ASK = {"scripts/eval_talk.py": {"moss.brain.ask": 3, "moss.talk.ask": 3}}
+
+
+def called(text: str, package: tuple[str, ...]) -> set[str]:
+    """The dotted names that a file calls, by any name it has for them."""
+    names = meanings(text, package)[2]
+    parts = [ast.unparse(n.func).split(".") for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Call)]
+    return {".".join([base, *rest]) for first, *rest in parts for base in names.get(first, ())}
 
 
 def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
@@ -1071,7 +1079,7 @@ def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     for rel, (text, package) in files.items():
         imported, used = reached(text, package)
         others = {n for n in imported | set(used) if not n.startswith("moss.claude.")}  # `caller_problems` has those
-        others -= IN_PLACE_OF_ASK.get(rel, set())
+        others -= {n for n, times in IN_PLACE_OF_ASK.get(rel, {}).items() if used[n] == times} - called(text, package)
         if goes_past_ask(rel, text, package) or any(is_door(n, files) for n in others):
             bad.append(rel)
     return bad
@@ -1088,8 +1096,32 @@ def test_t24_every_exact_exception_is_needed_and_covers_nothing_else(
     rel, files = "scripts/eval_talk.py", shipped()
     door = files | {rel: (files[rel][0] + "\nbrain.Door('k', print)\n", ())}
     assert reach_problems(door) == [rel]
-    monkeypatch.setitem(IN_PLACE_OF_ASK, rel, IN_PLACE_OF_ASK[rel] - {name})
+    monkeypatch.setitem(IN_PLACE_OF_ASK, rel, {n: times for n, times in IN_PLACE_OF_ASK[rel].items() if n != name})
     assert reach_problems(files) == [rel]
+
+
+@pytest.mark.parametrize("module", ["brain", "talk"])
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "{0}.ask(None, 'x', None, None)",
+        "import moss.{0}\nmoss.{0}.ask(None)",
+        "from moss.{0} import ask as other\nother(None)",
+        "other = {0}.ask\nother(None)",
+        "(other := {0}).ask(None)",
+        "getattr({0}, 'ask')(None)",
+        "print({0}.ask)",
+    ],
+)
+def test_t24_what_is_put_in_the_place_of_ask_is_never_called(module: str, plant: str) -> None:
+    rel, files = "scripts/eval_talk.py", shipped()
+    assert reach_problems(files | {rel: (f"{files[rel][0]}\n{plant.format(module)}\n", ())}) == [rel]
+
+
+def test_t24_a_call_in_the_place_of_the_reading_is_seen() -> None:
+    rel, files = "scripts/eval_talk.py", shipped()
+    text = files[rel][0].replace("was = talk.ask, brain.ask,", "was = talk.ask(None), brain.ask,")
+    assert text != files[rel][0] and reach_problems(files | {rel: (text, ())}) == [rel]
 
 
 FIELD_READ = "type(value) is hint and all(_fits(getattr(value, f.name), hints[f.name]) for f in fields(hint))"

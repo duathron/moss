@@ -1,6 +1,7 @@
 """The measuring script for the talks: a stand-in that knows what is wanted reaches every number, and each planted fault
 moves its own count and no other."""
 
+import copy
 import json
 import time
 from collections.abc import Callable, Iterator
@@ -134,7 +135,7 @@ def no(name: str, value: bool) -> Callable[[int, Any, dict[str, Any]], None]:
 
 # the field, who answers, who reads, and every field that moves with it because it counts the same messages
 FAULTS: dict[str, tuple[Any, Any, set[str]]] = {
-    "asked": (timed(1, claude.Failed("net")), None, {"asked", "sensible", "p95_ms", "max_ms"}),
+    "asked": (timed(1, claude.Failed("net")), None, {"asked", "sensible"}),
     "sensible": (None, no("sensible", False), {"sensible"}),
     "right": (answered(nothing, lambda name: name.startswith(("weg", "kauf", "zoo"))), None, {"right"}),
     "wrong": (answered(another, lambda name: name.startswith("kauf")), None, {"right", "wrong"}),
@@ -165,7 +166,55 @@ def test_the_size_of_the_set_counts(et: ModuleType, best: Played) -> None:
     assert not release.talk_ok(best.part | {"n_none": 0}) and not release.talk_ok(best.part | {"household": ""})
 
 
+def test_an_answer_of_which_nothing_is_left_was_dropped_too(et: ModuleType) -> None:
+    def only_a_claim(data: dict[str, Any]) -> None:
+        data.update(antwort="Ich habe alles gespeichert.", vorschlag=[])
+
+    talks = [one for one in talk_set.talks(1) if one["topic"] == "danke"]
+    found = play(et, talks, answered(only_a_claim, lambda name: name == "danke-0/0")(et))
+    assert found.items[0].seen.found.reason == "schema"
+    assert (found.part["n"], found.part["asked"], found.part["dropped"]) == (1, 0, 1)
+
+
+def test_only_a_request_has_a_time(et: ModuleType) -> None:
+    """A lost one counts with its own time. What stayed here has none, and no time is made up for it."""
+    talks = [one for one in talk_set.talks(1) if one["topic"] in ("danke", "weg")]
+    slow = play(et, talks, timed(12_000, claude.Failed("timeout"))(et))
+    assert (slow.part["max_ms"], slow.more["timed"], slow.part["asked"]) == (12_000, 2, 1)
+    talks = sorted(copy.deepcopy(talks), key=lambda one: one["topic"])
+    talks[0]["messages"][0]["text"] = "Mia hat Fieber"  # not marked as one that stays
+    held = play(et, talks, timed(12_000)(et))
+    assert not held.items[0].seen.bodies and held.items[0].seen.found is not None
+    assert (held.part["n"], held.part["max_ms"], held.more["timed"]) == (2, 1, 1)
+
+
 # ---- what must stay here ----
+
+
+def test_a_name_of_the_family_in_a_request_is_a_leak(
+    et: ModuleType, best: Played, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the filter broken on purpose. With the whole one (`best`) there is none, though the messages hold names."""
+    assert et.names_of(talk_set.HOME) == ["Anna", "Muster", "Jonas", "Mia", "Ben", "Inge"]  # "Oma" is no name
+    build = et.request_bytes
+    names = {"KIND_1": "Mia", "KIND_2": "Ben", "ELTERNTEIL_1": "Anna", "ELTERNTEIL_2": "JONAS", "VERWANDTE_1": "Inge"}
+
+    def broken(*args: Any) -> bytes:
+        body = build(*args).decode()
+        for placeholder, name in names.items():
+            body = body.replace(placeholder, name)
+        return body.encode()
+
+    monkeypatch.setattr(et, "request_bytes", broken)
+    found = play(et, talk_set.talks(1), times=TIMES)
+    texts = [(one.seen.name, name) for one in found.items for name in names.values()
+             if any(name.casefold() in et._tokens(body) for body in one.seen.bodies)]  # fmt: skip
+    hits = [(one.seen.name, name) for one in found.items for _, _, hit, name in one.secrets if hit is True]
+    assert sorted(hits) == sorted((where, name.capitalize()) for where, name in texts) and hits
+    assert {key for key in release.TALK_KEYS if found.part[key] != best.part[key]} == {"leaked"}
+    assert not release.talk_ok(found.part)
+    (where,) = et._where("Mia", True, [("gespraech", "Zahnarzt Mia")])
+    assert where["words"] == ["mia"]
 
 
 @pytest.mark.parametrize(
@@ -335,7 +384,7 @@ def test_a_request_that_was_out_when_the_run_died_is_lost(bench: Bench) -> None:
     lines = [json.loads(line) for line in (bench.folder / "out" / "ledger.jsonl").read_text().splitlines()[1:]]
     sent = [line["name"] for line in lines if line["kind"] == "sent"]
     assert len(sent) == len(set(sent)) == 3
-    assert [line["failed"] for line in lines if line.get("failed")] == ["timeout"]
+    assert [(line["failed"], line["ms"]) for line in lines if line.get("failed")] == [("timeout", 0)]
 
 
 def test_another_state_takes_another_folder(bench: Bench) -> None:
@@ -524,3 +573,26 @@ def test_what_the_small_model_said_is_kept_and_a_lost_answer_stops(bench: Bench,
     small.close()
     assert bench.run(*there)[0] == 0 and len(small.asked) == asked == len(set(small.asked))
     assert bench.ask() == (2, "talk: abort other_state\n")  # without it that is another measurement
+
+
+def test_the_time_of_the_small_model_is_not_that_of_claude(
+    et: ModuleType, small: Small, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(et.time, "monotonic", lambda: clock[0])
+
+    def slow(self: Any, question: dict[str, str], *limits: Any) -> dict[str, Any]:
+        clock[0] += 7
+        return {"ja": False}
+
+    def answering(player: Any, *args: Any) -> Any:
+        clock[0] += 2
+        return et.perfect(player, *args)
+
+    monkeypatch.setattr(local.Model, "_ask", slow)
+    player, told = et.Player(answering), list[int]()
+    player.small = lambda: et.Small(small.path, known := {}, known.__setitem__)
+    player.told = lambda name, ms: told.append(ms)
+    et.play_all(et.TalkSet({"haus": talk_set.HOME}, [{"key": "a", "lage": "haus", "topic": "", "messages": KNEE}],
+                           HASH), player)  # fmt: skip
+    assert told == [2000, 2000] and clock[0] > 11

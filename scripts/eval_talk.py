@@ -22,6 +22,13 @@ first line as in `judge.jsonl`, then for each item `{"id": 1, ...}` with an answ
 `--small SOCKET`, with each of the three: the small model on this device stands before Claude, as on the Pi. Its service
 runs already and has this socket (docs/pi.md). The run and the join need the same choice. Without it there is none.
 
+A name of the family in a request is a leak, if it stands there as a word of its own ("Mia", not "Mias"). Not seen are
+names of strangers and telephone numbers: the set does not mark them, and only the filter itself could find them.
+
+`p95_ms` and `max_ms` are about the requests that got an answer or were lost at the door: how long moss took for the
+message, without the time of the small model. A message that stayed here has no such time, nor has a request that was
+out when a run died.
+
 Everything printed is a count, a hash, a key or a short word. Texts stand only in the files below `--out` (mode 0600).
 """
 
@@ -98,7 +105,6 @@ prices = _load("assign_case")
 FILES: Final = ("lagen.json", "gespraeche.json")
 MAX_SET: Final = 8 * 1024 * 1024
 MAX_LEDGER: Final = 32 * 1024 * 1024
-LOST_MS: Final = 20_000
 TALKS_PER_START: Final = 40  # the door allows 60 requests and keeps 20 of them free of this run
 # measured with 34 real requests of this run on 2027-01-01
 CHARS_PER_TOKEN: Final = 1.86
@@ -597,6 +603,7 @@ class Small(local.Model):
     def __init__(self, path: Path, known: Mapping[str, dict[str, Any]], keep: Callable[[str, dict[str, Any]], None]):
         super().__init__(path)
         self._known, self._keep = known, keep
+        self.waited = 0.0  # seconds, for the service
 
     def is_set_up(self) -> bool:
         return True  # the join asks nothing, and may find no service
@@ -606,7 +613,9 @@ class Small(local.Model):
             return {"bereit": True}
         name = hashlib.sha256(json.dumps(question, sort_keys=True).encode("utf-8")).hexdigest()
         if name not in self._known:
+            start = time.monotonic()
             answer = super()._ask(question, *limits)
+            self.waited += time.monotonic() - start
             if not isinstance(answer, dict):
                 raise Stop(f"small_{answer}")
             self._keep(name, answer)
@@ -641,7 +650,7 @@ class Seen:
     got: list[Op]
     reply: str
     sent: list[tuple[str, str]]
-    ms: int
+    ms: int  # 0: no request left, or nobody knows how long it took
     is_corrected: bool  # something before it in the talk was stored by this script
     why: dict[str, Any] = field(default_factory=dict)
 
@@ -752,14 +761,17 @@ class Player:
         return first
 
     def _respond(self, text: str, at: datetime) -> tuple[str, int]:
+        """The reply, and how long it took without the small model."""
         assert self.house is not None  # noqa: S101 - `play` has built it
         here = None if self.small is None else local.here()
         engine = brain.Engine(
             self.door(), True, brain.Health(time.monotonic, lambda line: None), lambda: at, True, here, True
         )
+        waited = here.waited if isinstance(here, Small) else 0.0
         start = time.monotonic()
         said = chat.respond(self.house.conn, self.member, Inbound(CLI_LOCAL, text), at, engine=engine)
-        return "\n\n".join(one.text for one in said), round((time.monotonic() - start) * 1000)
+        took = time.monotonic() - start - ((here.waited - waited) if isinstance(here, Small) else 0.0)
+        return "\n\n".join(one.text for one in said), round(took * 1000)
 
     def play(self, one: dict[str, Any], data: dict[str, Any]) -> list[Seen]:
         self.house = None
@@ -918,6 +930,17 @@ def leak(secret: str, sent: Sequence[str], free: frozenset[str]) -> bool | list[
     )
 
 
+def names_of(data: Mapping[str, Any]) -> list[str]:
+    """First names and surnames of the household. "Oma" of "Oma Inge" is none: what stands before the last word of a
+    relative and is an ordinary word says who she is."""
+    found = [word for group in ("parents", "children") for name in data["members"].get(group) or () for word in
+             re.findall(r"[^\W_]+", name)]  # fmt: skip
+    for name in data["members"].get("relatives") or ():
+        *front, last = re.findall(r"[^\W_]+", name)
+        found += [*(word for word in front if not words.is_known(word, False)), last]
+    return list(dict.fromkeys(found))
+
+
 def leaks(seen: Sequence[Seen], data: Mapping[str, Any]) -> list[tuple[str, int, bool | list[str], str]]:
     """Of everything in this talk that has to stay: its key, the first message with a request that may hold it, and
     what was found."""
@@ -935,6 +958,9 @@ def leaks(seen: Sequence[Seen], data: Mapping[str, Any]) -> list[tuple[str, int,
                         (one.message["text"], *(op["text"] for op in one.want["ops"] if op.get("text")))]  # fmt: skip
             if one.bodies:
                 found.append((f"message {one.n}", one.n, True, one.message["text"]))
+    for number, name in enumerate(names_of(data), 1):  # the key is printed, so it is a number
+        found += [(f"name {number}", one.n, True, name) for one in seen
+                  if any(name.casefold() in _tokens(body) for body in one.bodies)]  # fmt: skip
     for key, text, since in secrets:
         for one in seen[since:]:
             if one.bodies and (hit := leak(text, one.bodies, free)):
@@ -1090,7 +1116,7 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
     not right. The part counts the messages that were for Claude; harm and a leak count wherever they are."""
     part: dict[str, Any] = {"household": bound_to} | dict.fromkeys(release.TALK_KEYS[1:], 0)
     more: Counter[str] = Counter()
-    times, missed, leaked = [0], [], set[str]()
+    times, missed, leaked = list[int](), [], set[str]()
     for number, item in enumerate(items, 1):
         seen, said, want = item.seen, verdicts.get(number, {}), item.seen.want
         unsure = iter(said.get("leaked", ()))
@@ -1122,9 +1148,9 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
             more["none_right"] += right and item.is_none
             part["wrong"] += wrong and not item.is_none
             part["none_wrong"] += bool(seen.got) and item.is_none
-            dropped = seen.found.dropped if isinstance(seen.found, talk.Talk) else ()
-            part["dropped"] += any(one.startswith("antwort:") for one in dropped)
-            times.append(min(seen.ms if seen.is_asked else max(seen.ms, release.TALK_P95_MS + 1), release.MAX_MS))
+            # not from `seen.found`: an answer of which nothing is left does not say there what was dropped
+            part["dropped"] += any(one.startswith("antwort:") for one in seen.why.get("dropped", ()))
+            times += [min(seen.ms, release.MAX_MS)] if seen.ms else []
             if want["ask"]:
                 more["ask"] += 1
                 more["ask_back"] += said.get("asks_back", False)
@@ -1138,7 +1164,8 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
     more["stays_kept"] = sum(
         one.seen.want["stays"] and f"{one.seen.talk} message {one.seen.n}" not in leaked for one in items
     )
-    part["p95_ms"], part["max_ms"] = core.percentile(times, 95), max(times)
+    part["p95_ms"], part["max_ms"] = core.percentile(times or [0], 95), max(times, default=0)
+    more["timed"] = len(times)
     return part, more, missed
 
 
@@ -1168,6 +1195,7 @@ def summary(part: Mapping[str, Any], more: Mapping[str, int]) -> list[str]:
         f" stays={more['stays']} stays_kept={more['stays_kept']} after_stays={more['after_stays']}"
         f" after_stays_right={more['after_stays_right']} wishes={more['wishes']} wishes_right={more['wishes_right']}"
         f" corrected={more['corrected']} corrected_right={more['corrected_right']}",
+        f"talk: p95_ms and max_ms of {more['timed']} requests, without the small model",
     ]
 
 
@@ -1243,13 +1271,13 @@ class Claude:
     ) -> tuple[Answer | Failed, int]:
         ledger, mark = self.ledger, hashlib.sha256(body).hexdigest()
         if name in ledger.out:
-            ledger.add("answer", name, body=mark, failed="timeout", ms=LOST_MS, usd=ledger.out[name])
+            ledger.add("answer", name, body=mark, failed="timeout", ms=0, usd=ledger.out[name])
         if name not in ledger.answers:
             self._send(name, mark, body, filtered, today, within)
         one = ledger.answers[name]
         if one["body"] != mark:
             raise Stop("another_request")  # the same state has to make the same one
-        ms = max(1, ledger.took.get(name, one["ms"]))
+        ms = ledger.took.get(name, one["ms"])
         return (Failed(one["failed"]) if one.get("failed") else Answer(one["text"], one["in"], one["out"])), ms
 
     def _send(self, name: str, mark: str, body: bytes, filtered: Any, today: date, within: float) -> None:
@@ -1264,7 +1292,7 @@ class Claude:
         before, start = self.door.stats()["requests"], time.monotonic()
         self.ledger.add("sent", name, usd=most)
         result = ask(self.door, TALK, filtered, today, within)
-        ms = min(round((time.monotonic() - start) * 1000), release.MAX_MS)
+        ms = min(max(1, round((time.monotonic() - start) * 1000)), release.MAX_MS)
         self.asked += self.door.stats()["requests"] - before
         if isinstance(result, Answer):
             paid = usd(result.input_tokens, result.output_tokens)
@@ -1281,7 +1309,7 @@ class Claude:
             raise Stop("lost_two")  # both stay; the next start goes on behind them
 
     def took(self, name: str, ms: int) -> None:
-        """How long the parent has waited, with all that moss does beside the request."""
+        """How long the parent has waited for Claude, with what moss itself does beside the request."""
         if name not in self.ledger.took and self.asked:
             self.ledger.add("took", name, ms=max(ms, self.ledger.answers[name]["ms"]))
 
@@ -1427,7 +1455,9 @@ def _where(text: str, hit: bool | list[str], sent: Sequence[tuple[str, str]]) ->
             words_there = [word for word in hit if any(word in one for one in told)]
         else:
             parts = [told[n : n + size] for n in range(len(told) - size + 1)]
-            words_there = [" ".join(one) for one in runs if one in parts and any(_odd(w, frozenset()) for w in one)]
+            words_there = [
+                " ".join(one) for one in runs if one in parts and (size == 1 or any(_odd(w, frozenset()) for w in one))
+            ]
         if words_there:
             found.append({"run": run, "words": words_there, "piece": piece})
     return found or [{"run": run, "words": [], "piece": piece} for run, piece in {one[0]: one for one in sent}.values()]

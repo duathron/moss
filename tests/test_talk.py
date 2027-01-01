@@ -14,7 +14,7 @@ from local_world import Small
 from moss import brain, chat_plans, claude, local, memory, operations, talk, talk_probe
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
-from moss.talk import GAP_TEXT, NoTalk, Talk
+from moss.talk import GAP_TEXT, NoTalk, Talk, Turn
 
 DAY = 24 * 3600
 
@@ -83,7 +83,7 @@ def test_the_talk_of_the_owner_in_the_numbers_the_parents_know(home: Household, 
     found = say(home, message.format(*numbers), w)
     assert isinstance(found, Talk) and found.dropped == ()
     lines = (
-        f"„Ostsee über Ostern“ ({numbers[0]}) fällt weg",
+        f"„Ostsee über Ostern“ ({numbers[0]}) fällt weg, zurücknehmen kann ich das nicht",
         f"„Fahrt an die Ostsee über Ostern“ ({numbers[1]}) plane ich ein",
     )
     assert found.lines == (() if "offen" in message else lines)
@@ -177,8 +177,8 @@ SECRETS = (
 def test_a_message_that_stays_here_goes_neither_alone_nor_in_the_talk(home: Household, secret: str) -> None:
     w = world(raw("Gut."), raw("Gut."))
     assert say(home, secret, w) in (NoTalk("private"), NoTalk("health")) and w.claude.reads == 0
-    talk.note(home.writer, home.now, secret, "Aha.", may_stand=True)  # even if somebody took it for harmless
-    talk.note(home.writer, home.now, "die Blumen sind da", "Gut, die Blumen.", may_stand=True)
+    talk.note(home.writer, Turn(secret, "Aha.", at=home.now), may_stand=True)  # even if somebody took it for harmless
+    talk.note(home.writer, Turn("die Blumen sind da", "Gut, die Blumen.", at=home.now), may_stand=True)
     assert isinstance(say(home, "was ist offen?", w), Talk)
     assert texts(w)[2:5] == [GAP_TEXT, "Gespräch, Elternteil.\ndie Blumen sind da", "Gespräch, du.\nGut, die Blumen."]
     assert not any(secret in text for text in texts(w))
@@ -214,8 +214,8 @@ def test_an_answer_that_stays_here_does_not_take_the_message_along(
 ) -> None:
     """What Claude has written itself it may read again."""
     w, asked = world(raw("Gut.")), "Fehlt noch ein Geschenk?"
-    talk.note(home.writer, home.now, "hilde kommt am samstag", asked, may_stand=True, own=own)
-    talk.note(home.writer, home.now, "mika hat fieber", "Gute Besserung.", may_stand=False)
+    talk.note(home.writer, Turn("hilde kommt am samstag", asked, own, at=home.now), may_stand=True)
+    talk.note(home.writer, Turn("mika hat fieber", "Gute Besserung.", at=home.now), may_stand=False)
     assert isinstance(say(home, "wir fahren um 2 hin", w), Talk)
     course = [text for text in texts(w) if text.startswith("Gespräch")]
     told = [] if own is None else [f"Gespräch, du.\n{asked}"]
@@ -230,28 +230,30 @@ def test_the_course_ends_with_the_day_and_holds_eight_messages(home: Household) 
         return [text for text in texts(w) if text.startswith("Gespräch")]
 
     for n in range(6):
-        talk.note(home.writer, home.now + n, f"Nachricht {n}", f"Antwort {n}", may_stand=True)
+        talk.note(home.writer, Turn(f"Nachricht {n}", f"Antwort {n}", at=home.now + n), may_stand=True)
     assert course()[0].endswith("Nachricht 2") and len(course()) == 8
-    talk.note(home.writer, home.now, "mika hat fieber", "Oh.", may_stand=False)
-    talk.note(home.writer, home.now, "mika hat fieber", "Oh.", may_stand=False)
+    talk.note(home.writer, Turn("mika hat fieber", "Oh.", at=home.now), may_stand=False)
+    talk.note(home.writer, Turn("mika hat fieber", "Oh.", at=home.now), may_stand=False)
     assert course()[-2:] == ["Gespräch, du.\nAntwort 5", GAP_TEXT]  # two in a row are one
-    talk.note(home.writer, home.now, "das ist geheim", "Gut.", may_stand=False)
+    talk.note(home.writer, Turn("das ist geheim", "Gut.", at=home.now), may_stand=False, is_secret=True)
     assert course()[-2:] == ["Gespräch, du.\nAntwort 5", GAP_TEXT]
-    talk.note(home.writer, home.now, "ich will mich trennen", "Das tut mir leid.", may_stand=True)
-    talk.note(home.writer, home.now, "das ist geheim", "Gut.", may_stand=False)  # what was before it is gone too
+    talk.note(home.writer, Turn("ich will mich trennen", "Das tut mir leid.", at=home.now), may_stand=True)
+    talk.note(
+        home.writer, Turn("das ist geheim", "Gut.", at=home.now), may_stand=False, is_secret=True
+    )  # what was before it is gone too
     assert not any("trennen" in text for text in course())
     w.wall.advance(DAY)
     assert course(DAY) == []
-    talk.note(home.writer, home.now, "Nachricht", "Antwort", may_stand=True)
-    talk.note(home.other, home.now, "Nachricht", "Antwort", may_stand=True)
+    talk.note(home.writer, Turn("Nachricht", "Antwort", at=home.now), may_stand=True)
+    talk.note(home.other, Turn("Nachricht", "Antwort", at=home.now), may_stand=True)
     talk.end()  # one of them has said "Vergiss …": the other one may have spoken of it too
     assert talk._so_far(home.writer, home.now) == talk._so_far(home.other, home.now) == []
 
 
 def test_a_word_of_moss_on_its_own_stands_in_the_talk(home: Household) -> None:
     w = world(raw("Gut."))
-    talk.note(home.writer, home.now, "", "Schuhe für Mika kaufen, 17:00 Uhr", may_stand=True)
-    talk.note(home.writer, home.now, "", "Betreuung 15.02.: Hilde", may_stand=True)
+    talk.note(home.writer, Turn("", "Schuhe für Mika kaufen, 17:00 Uhr", at=home.now), may_stand=True)
+    talk.note(home.writer, Turn("", "Betreuung 15.02.: Hilde", at=home.now), may_stand=True)
     assert isinstance(say(home, "schaff ich nicht", w), Talk)
     assert texts(w)[2:4] == ["Gespräch, du.\nSchuhe für KIND_1 kaufen, 17:00 Uhr", GAP_TEXT]
 
@@ -269,7 +271,7 @@ def test_what_the_code_tells_of_the_family_is_a_gap(home: Household, told: str) 
     w = world(raw("Gut."), raw("Gut."))
     for own, seen in ((None, [GAP_TEXT]), (("kommt",), 1)):
         talk.end()
-        talk.note(home.writer, home.now, "und sonst", told, may_stand=True, own=own)
+        talk.note(home.writer, Turn("und sonst", told, own, at=home.now), may_stand=True)
         say(home, "was ist offen?", w)
         course = [text for text in texts(w) if text.startswith("Gespräch")]
         assert course[0] == "Gespräch, Elternteil.\nund sonst" and (course[1:] == seen or seen == 1 == len(course[1:]))
@@ -280,19 +282,19 @@ def test_two_messages_that_are_only_harmless_one_by_one(home: Household, pieces:
     w = world(raw("Gut."), raw("Gut."), raw("Gut."))
     for one in pieces:
         talk.end()
-        talk.note(home.writer, home.now, one, "Gut.", may_stand=True)
+        talk.note(home.writer, Turn(one, "Gut.", at=home.now), may_stand=True)
         assert isinstance(say(home, "die Blumen sind da", w), Talk) and texts(w)[2] != GAP_TEXT  # alone
     talk.end()
-    talk.note(home.writer, home.now, pieces[0], "Gut.", may_stand=True)
+    talk.note(home.writer, Turn(pieces[0], "Gut.", at=home.now), may_stand=True)
     assert isinstance(say(home, pieces[1], w), Talk) and texts(w)[2] == GAP_TEXT
 
 
 def test_what_moss_has_proposed_is_readable_in_the_talk(home: Household) -> None:
     w, [first, second] = world(raw("Gut.")), [called(home, one).partition(" ")[2] for one in OSTSEE]
     told = f"Gern.\n• „{OSTSEE[0]}“ ({first}) fällt weg\n• „{OSTSEE[1]}“ ({second}) plane ich ein\nPasst das so?"
-    talk.note(home.writer, home.now, "leg sie zusammen", told, may_stand=True)
+    talk.note(home.writer, Turn("leg sie zusammen", told, at=home.now), may_stand=True)
     assert isinstance(say(home, "welche nochmal?", w), Talk)
-    read = f"Gern.\n{first} „{OSTSEE[0]}“ fällt weg\n{second} „{OSTSEE[1]}“ plane ich ein, passt das so?"
+    read = f"Gern.\n{first} „{OSTSEE[0]}“ fällt weg.\n{second} „{OSTSEE[1]}“ plane ich ein, passt das so?"
     assert texts(w)[3] == f"Gespräch, du.\n{read}"
     assert f"{called(home, OSTSEE[1])}: {OSTSEE[1]}, Sonntag, 28.03.2027" in texts(w)  # nothing is hidden for it
 
@@ -305,8 +307,8 @@ def test_what_the_small_model_has_not_seen_yet_is_no_gap(home: Household, monkey
         local.use(local.Model(small.path, clock))
         w = world(raw("Gut."), raw("Gut."))
         w.engine = replace(w.engine, here=local.here())
-        talk.note(home.writer, home.now, "die Blumen sind da", "Gut.", may_stand=True)
-        talk.note(home.writer, home.now, "die Tropfen sind da", "Aha.", may_stand=True)
+        talk.note(home.writer, Turn("die Blumen sind da", "Gut.", at=home.now), may_stand=True)
+        talk.note(home.writer, Turn("die Tropfen sind da", "Aha.", at=home.now), may_stand=True)
         assert isinstance(say(home, "was ist offen?", w), Talk)
         assert "Gespräch, Elternteil.\ndie Tropfen sind da" in texts(w)
         assert not [text for text in texts(w) if text.startswith("Schritt")]  # the list has only what it has seen
@@ -323,22 +325,22 @@ def test_a_name_hidden_in_one_text_is_hidden_in_all(home: Household) -> None:
         w = world(raw("Gut."), raw("Gut."))
         talk.end()
         assert isinstance(say(home, turns[1], w), Talk) and "vogel" in texts(w)[0]  # alone it is only a bird
-        talk.note(home.writer, home.now, before, "Gut.", may_stand=True)
+        talk.note(home.writer, Turn(before, "Gut.", at=home.now), may_stand=True)
         assert isinstance(say(home, message, w), Talk)
         assert "vogel" not in w.claude.calls[-1].body.decode().lower()
     w = world(raw("Gut."))  # also if the door has refused that text
     talk.end()
-    talk.note(home.writer, home.now, "Herr Vogel kommt so 19h", "Gut.", may_stand=True)
+    talk.note(home.writer, Turn("Herr Vogel kommt so 19h", "Gut.", at=home.now), may_stand=True)
     assert isinstance(say(home, turns[1], w), Talk) and "vogel" not in "".join(texts(w)).lower()
 
 
 def test_a_message_the_door_refuses_stops_only_itself(home: Household) -> None:
     refused, w = "wir kommen so 19h", world(raw("Gut."), raw("Gut."))
     assert say(home, refused, w) == NoTalk("blocked") and w.claude.reads == 0
-    talk.note(home.writer, home.now, refused, "Gut.", may_stand=True)
+    talk.note(home.writer, Turn(refused, "Gut.", at=home.now), may_stand=True)
     assert isinstance(say(home, "die Blumen sind da", w), Talk) and w.claude.reads == 1
     assert texts(w)[2] == GAP_TEXT
-    talk.note(home.writer, home.now, "die Blumen sind da", "Gut.", may_stand=True)
+    talk.note(home.writer, Turn("die Blumen sind da", "Gut.", at=home.now), may_stand=True)
     assert isinstance(say(home, "was ist offen?", w), Talk) and texts(w)[2:4] == [
         GAP_TEXT,
         "Gespräch, Elternteil.\ndie Blumen sind da",
@@ -410,7 +412,7 @@ def test_a_day_that_only_claude_has_named_is_not_said(home: Household) -> None:
         ("den kuchen am 20.2. um 9", "Gut.", ()),
     ):
         talk.end()
-        talk.note(home.writer, home.now, before, told, may_stand=True, own=())
+        talk.note(home.writer, Turn(before, told, (), at=home.now), may_stand=True)
         assert checked(home, "ja mach das mit dem kuchen", answer).dropped == dropped
 
 

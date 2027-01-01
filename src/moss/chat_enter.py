@@ -473,6 +473,15 @@ def is_waiting(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | 
     return receipt.is_last(conn, member_id, half.asked_at, now, knew)
 
 
+def is_answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> bool:
+    """Is this the day, the time, a yes or a no that an appointment waits for? Changes nothing."""
+    half = _halves.get(member_id) if is_waiting(conn, member_id, now, knew) else None
+    if half is None:
+        return False
+    is_mine = _ONLY_FOR_ME.fullmatch(_NO_BUT.sub("", text.strip(" !"), count=1)) is not None
+    return is_mine or confirm.read_answer(text) is not None or _completed(half, text, now) is not None
+
+
 def claim(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, is_kept: bool, stays_here: bool
 ) -> Said | None:

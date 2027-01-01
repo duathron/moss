@@ -205,10 +205,13 @@ class Spoken:
     def lost(self, member: int, begun: int, end: int, *, may_repeat: bool = False) -> None:
         """The answer of this turn did not get out: its questions are dropped, nobody has read its plans, and a first
         greeting comes again. `may_repeat`: the message is asked for again if it has surely changed nothing."""
+        from moss import talk  # here, not above: it comes back to this file by way of `operations`
+
         before = self._before[member]
         chat_plans.unsaid(member, begun)
         receipt.unsaid(member, begun)
         settling.unsaid(self._conn, member, begun)
+        talk.unsaid(member, begun)
         told = self._receipts(member, begun) - before.receipts
         self._lost[member] = self._lost.get(member, set()) | {number for number, _ in told}
         self._conn.execute(

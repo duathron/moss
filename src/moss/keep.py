@@ -1542,6 +1542,10 @@ def take_back(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Taken
     nothing that somebody has changed since. Not inside a transaction of the caller."""
     with memory._transaction(conn):
         was = memory.undos(conn, member_id, now)
+        first = {one.step_id: one for one in was}  # a step moved and handed over has one report: it goes back once
+        was = [
+            one if one.step_id is None or first[one.step_id] is one else replace(one, reported_to=None) for one in was
+        ]
         found = [_take_back(conn, member_id, one, now) for one in was]
         conn.execute("DELETE FROM undo WHERE member_id = ?", (member_id,))
     _scrub(conn)

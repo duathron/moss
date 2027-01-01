@@ -354,24 +354,13 @@ class Entering:
 
 
 @dataclass(frozen=True, repr=False)
-class Left:
-    """Something of the talk that is not stored. `is_own`: the parent has named it, else it is about a thing of moss."""
-
-    text: str
-    is_own: bool
-
-
-@dataclass(frozen=True, repr=False)
 class Proposed:
     """What Claude has proposed, for one yes to all of it. `acts` as `operations.pack` writes them, `lines` as the
-    parent has read them. `is_final`: something in it cannot be taken back. `lapses`: what would be lost without a yes,
-    `rest`: what was open beside it already."""
+    parent has read them. `is_final`: something in it cannot be taken back."""
 
     acts: str
     lines: tuple[str, ...]
     is_final: bool
-    lapses: tuple[Left, ...] = ()
-    rest: tuple[Left, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -1955,6 +1944,13 @@ def _to_gathered(row: tuple[Any, ...]) -> Question:
 def clear_gathered(conn: sqlite3.Connection, before: int) -> None:
     """Nobody can say yes to these any more, so what they are about goes. That there was one stays, for a late yes."""
     conn.execute("UPDATE gathered SET content = NULL WHERE content IS NOT NULL AND asked_at < ?", (before,))
+
+
+def drop_talks(conn: sqlite3.Connection) -> None:
+    """What Claude has proposed to any parent. Its words leave the file with the next `scrub`."""
+    with _transaction(conn):
+        if conn.execute("DELETE FROM gathered WHERE kind = 'talk'").rowcount:
+            _mark_scrub(conn)
 
 
 def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:

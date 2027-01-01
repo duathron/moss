@@ -90,6 +90,14 @@ def is_for_code(heard: Heard) -> bool:
 # ---- what stays here ---------------------------------------------------------------------------------------------
 
 
+def leaves_in_no_form(heard: Heard) -> bool:
+    """It has to stay on this device, so no other request may have it either. Not so a command or an answer: what of it
+    may leave decides the part that takes it."""
+    if stays_by_form(heard.conn, heard.member_id, heard.text, heard.now):
+        return True
+    return not is_command(heard) and (heard.is_kept or not (heard.is_taken or _is_answer(heard)))
+
+
 def _stays_here(heard: Heard) -> bool:
     conn, me, now = heard.conn, heard.member_id, heard.now
     if heard.is_kept or heard.was.stays_here or stays_by_form(conn, me, heard.text, now):
@@ -100,20 +108,20 @@ def _stays_here(heard: Heard) -> bool:
 
 
 def stays_by_form(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
-    """What is on a parent's mind, who looks after a child or goes with it, what was missing: by its words alone. None
-    of it stands in a later request either."""
+    """What is on a parent's mind, who looks after a child or goes with it, for what a step waits, what was missing: by
+    its words alone. None of it stands in a later request either."""
     one = one_form(text)
     if _is_head(one) or chat_care.is_about_care(one, now) or sundays.missed(text) is not None:
         return True
-    return chat_goes.is_said(conn, member_id, one, now)
+    return _has_form(one, member_id, now, "wait") or chat_goes.is_said(conn, member_id, one, now)
 
 
 def _is_head(one: str) -> bool:
     return chat_head.is_about_the_head(one) or settling.is_nearly_the_head(one)
 
 
-def _has_form(heard: Heard, kind: str) -> bool:
-    form = chat_forms.read(heard.one, heard.member_id, heard.now)
+def _has_form(one: str, member_id: int, now: int, kind: str) -> bool:
+    form = chat_forms.read(one, member_id, now)
     return form is not None and form.kind == kind and (not form.is_nearly or kind == "next")
 
 
@@ -126,9 +134,9 @@ FORMS: Final[dict[ModuleType, Callable[[Heard], bool]]] = {
     chat_care: lambda heard: chat_care.is_about_care(heard.one, heard.now),
     chat_rules: lambda heard: chat_rules._TOLD.fullmatch(heard.one) is not None,
     chat_open: lambda heard: chat_open._SWITCH.fullmatch(heard.one) is not None,
-    chat_wait: lambda heard: _has_form(heard, "wait"),
-    chat_moved: lambda heard: _has_form(heard, "take"),
-    chat_next: lambda heard: _has_form(heard, "next"),
+    chat_wait: lambda heard: _has_form(heard.one, heard.member_id, heard.now, "wait"),
+    chat_moved: lambda heard: _has_form(heard.one, heard.member_id, heard.now, "take"),
+    chat_next: lambda heard: _has_form(heard.one, heard.member_id, heard.now, "next"),
     chat_dates: lambda heard: False,
     # Claude has no operation for who goes with whom
     chat_goes: lambda heard: chat_goes.is_said(heard.conn, heard.member_id, heard.one, heard.now),
@@ -177,24 +185,33 @@ def _is_plain_reminder(heard: Heard) -> bool:
 
 def _is_answer(heard: Heard) -> bool:
     conn, me, now, text = heard.conn, heard.member_id, heard.now, heard.one
-    if heard.is_time or chat_enter.is_waiting(conn, me, now, heard.knew):
+    if heard.is_time or chat_enter.is_answer(conn, me, text, now, heard.knew):
         return True
-    if (waiting := confirm.choice(conn, me, now)) is not None and chat_choice.places(text, *waiting) is not None:
+    if (waiting := confirm.choice(conn, me, now)) is not None and (
+        chat_choice.places(text, *waiting) is not None or chat_match.picks(conn, me, text, now, *waiting)
+    ):
         return True
     if settling.is_answer(conn, me, heard.text, heard.was) or sundays.is_answer(heard.text, heard.was):
         return True
-    if chat_plans.is_answer(conn, me, text, now) or _is_about_a_visit(heard) or _is_about_an_order(heard):
+    if chat_plans.is_answer(conn, me, text, now) or chat_plans.says_who(conn, me, text, now):
+        return True
+    if _is_about_a_visit(heard) or _is_about_an_order(heard):
         return True
     is_rung = bool(receipt.waiting(conn, me, now))
-    if state.command(text) == "done":
-        return is_rung or _is_asked(heard)
     if confirm.read_answer(heard.text) is not None:
+        return _is_asked(heard) or (is_rung and not has_claude_asked(heard))
+    if state.command(text) == "done":
         last = receipt.last_text(conn, me, now, heard.knew)
-        is_to_claude = last is not None and last.about == "talk"  # Claude has just asked something
-        return _is_asked(heard) or (is_rung and not is_to_claude)
+        return is_rung or _is_asked(heard) or (last is not None and last.kind == "rhythm")
     if chat_kind.is_polite(text):  # with a proposal of Claude it is for Claude: the code would let that go
         return _is_asked(heard) and confirm.asks_about_a_talk(conn, me) is None
     return is_rung and _is_receipt(heard)
+
+
+def has_claude_asked(heard: Heard) -> bool:
+    """Is a question of Claude in free words the last thing that moss has said?"""
+    last = receipt.last_text(heard.conn, heard.member_id, heard.now, heard.knew)
+    return last is not None and last.about == "talk"
 
 
 def _is_asked(heard: Heard) -> bool:

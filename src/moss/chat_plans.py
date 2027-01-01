@@ -4531,10 +4531,8 @@ def hand_out(conn: sqlite3.Connection, member_id: int, taken: Iterable[tuple[tup
     return "\n".join(said)
 
 
-def _only_who(conn: sqlite3.Connection, member_id: int, text: str, now: int, parents: Sequence[_Parent]) -> str | None:
-    """A bare `ich` or a name right after moss has asked who does the next step: the whole answer.
-    None: moss has not just asked that, or the message says something else."""
-    last = _state(member_id).before
+def _bare_who(member_id: int, text: str, now: int, parents: Sequence[_Parent], last: _Last) -> str | None:
+    """Who does it, if `last` has asked for that and the message says nothing else."""
     if not last.free or not 0 <= now - last.at <= TALK_SECONDS:
         return None
     words = tuple(w for w in _words(_one_form(text)) if w not in _POLITE | _SAY_DO | {"das", "alles"})
@@ -4542,9 +4540,23 @@ def _only_who(conn: sqlite3.Connection, member_id: int, text: str, now: int, par
     who = {**names, **_WHO, ("wir",): "beide"}.get(words)
     if who is None or who == "offen" or _is_question(text):
         return None
+    return key(who) if who in names.values() else who
+
+
+def says_who(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
+    """Is this the whole answer to "Wer kümmert sich um …?"? Changes nothing."""
+    return _bare_who(member_id, text, now, _parents(conn, member_id), _state(member_id).before) is not None
+
+
+def _only_who(conn: sqlite3.Connection, member_id: int, text: str, now: int, parents: Sequence[_Parent]) -> str | None:
+    """A bare `ich` or a name right after moss has asked who does the next step: the whole answer.
+    None: moss has not just asked that, or the message says something else."""
+    last = _state(member_id).before
+    if (who := _bare_who(member_id, text, now, parents, last)) is None:
+        return None
     try:
         with memory._transaction(conn):
-            got = Command("wer", last.free, who=key(who) if who in names.values() else who)
+            got = Command("wer", last.free, who=who)
             return _changed(conn, member_id, got, now, frozenset(), parents)
     except _No as no:
         return no.reply

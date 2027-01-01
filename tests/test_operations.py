@@ -41,6 +41,7 @@ LEFT_OUT = {
         *("confirm.answer", "confirm.ask", "confirm.ask_choice", "confirm.choose", "confirm.gather", "confirm.offer"),
         *("confirm.drop_question", "confirm.drop_since", "confirm.lapse", "confirm.undone_on_error"),
         *("confirm.waits_for_more_than", "memory.put_question", "memory.take_question", "memory.clear_gathered"),
+        "memory.drop_talks",
     },
     "part of an operation of the table": {
         *("memory.forget", "keep.set_done_on", "keep.set_stock", "keep.set_wait", "memory.note_undo"),
@@ -133,6 +134,7 @@ def view(home: Household) -> set[str]:
 
 HALL, CAKE, PARTY = "Turnhalle anfragen", "Kuchen für das Buffet backen", "Kindergeburtstag Mika"
 GONE = "lösche ich, zurück geht das nicht"
+STAYS = ", zurücknehmen kann ich das nicht"
 HALL_ROWS = {"A step Turnhalle anfragen 08.02. other", "J step Turnhalle anfragen 08.02. me"}
 CAKE_ROWS = {f"{who} step {CAKE} 04.02." for who in "AJ"}
 PARTY_ROWS = HALL_ROWS | {
@@ -169,7 +171,7 @@ EXPECTED: list[tuple[str, str | None, dict[str, Any], str, set[str], set[str]]] 
     ("verschieben alarm", "Fotos abholen", {"zeit": time(17)}, "„Fotos abholen“ kommt am Fr 26.03. um 17:00 Uhr",
      {"A alarm Fotos abholen 26.03. 09:00"}, {"A alarm Fotos abholen 26.03. 17:00"}),
     ("verschieben plan", PARTY, {"tag": date(2027, 3, 20)},
-     f"Der Plan „{PARTY}“ ist dann am Sa 20.03., offene Schritte rücken mit, Fristen bleiben",
+     f"Der Plan „{PARTY}“ ist dann am Sa 20.03., offene Schritte rücken mit, Fristen bleiben{STAYS}",
      {f"A plan {PARTY} 13.03.", *PARTY_ROWS},
      {f"A plan {PARTY} 20.03.", *(one.replace(day, LATER[day]) for one in PARTY_ROWS for day in LATER if day in one)}),
     ("übergeben step", HALL, {"person": "me"}, f"„{HALL}“: Das machst du", HALL_ROWS,
@@ -192,7 +194,7 @@ EXPECTED: list[tuple[str, str | None, dict[str, Any], str, set[str], set[str]]] 
     ("annehmen proposal", "Ostsee über Ostern", {}, "„Ostsee über Ostern“ ({n}) plane ich ein",
      {"A proposal Ostsee über Ostern 27.03."},
      {"A plan Ostsee über Ostern 27.03. 30.03.", *(f"{who} step Unterkunft suchen 20.02." for who in "AJ")}),
-    ("ablehnen proposal", "Ostsee über Ostern", {}, "„Ostsee über Ostern“ ({n}) fällt weg",
+    ("ablehnen proposal", "Ostsee über Ostern", {}, f"„Ostsee über Ostern“ ({{n}}) fällt weg{STAYS}",
      {"A proposal Ostsee über Ostern 27.03."}, set()),
     ("behalten thought", None, {}, "Den Gedanken „Schwimmkurs für den Sommer suchen“ behalte ich",
      {"A thought Schwimmkurs für den Sommer suchen offered"}, {"A thought Schwimmkurs für den Sommer suchen kept"}),
@@ -208,7 +210,8 @@ EXPECTED: list[tuple[str, str | None, dict[str, Any], str, set[str], set[str]]] 
     ("abwesend", None, {"tag": date(2027, 2, 4), "person": "other"}, "Jonas ist weg: Do 04.02.", set(),
      {"A absence Jonas ist weg 04.02."}),
     ("eintragen", None, {"tag": date(2027, 2, 4), "zeit": time(20), "ende": time(22), "text": "Kino"},
-     "„Kino“ kommt in den Kalender: Do 04.02., 20:00 bis 22:00 Uhr", set(), {"A appointment Kino 04.02. 20:00"}),
+     "„Kino“ kommt in euren Kalender, ihr seht es beide: Do 04.02., 20:00 bis 22:00 Uhr",
+     set(), {"A appointment Kino 04.02. 20:00"}),
     ("ergänzen plan", PARTY, {"text": "Eis", "tag": date(2027, 2, 9), "person": "other"},
      f"Neu bei „{PARTY}“: „Eis“, bis Di 09.02., das macht Jonas", set(),
      {"A step Eis 09.02. other", "J step Eis 09.02. me"}),

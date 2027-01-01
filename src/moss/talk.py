@@ -12,8 +12,9 @@ The talk so far is only in memory, for each parent. The caller tells every messa
 whether they may stand there: that is the decision of `protocol.note`, and there is no second one. What may not stand
 there is a gap. Claude reads that something is missing, never what or why.
 
-What came up in the talk and is stored nowhere is only in memory too (`leave`, `left`): a proposal without its yes, and
-words that nobody has dealt with. Claude reads it beside the next message.
+What came up and is stored nowhere is a mark on the turn in which it came up, and stands nowhere else: a proposal
+without its yes, and words of the parent that nobody has dealt with. Claude reads it beside the next message. Whatever
+takes the turn out takes the mark along.
 """
 
 import json
@@ -30,7 +31,6 @@ from moss import (
     chat_family,
     chat_match,
     chat_plans,
-    confirm,
     local,
     matching,
     operations,
@@ -40,7 +40,6 @@ from moss import (
     words,
 )
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
-from moss.memory import Left
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
@@ -60,69 +59,68 @@ GAP_TEXT: Final = "Gespräch: Hier fehlt eine Nachricht."
 class Turn:
     """A message and the answer of moss, None if only that has to stay here. Without a message moss has spoken by
     itself: a reminder, a question. `own`: the words in it that Claude wrote itself, None if no text of Claude stands
-    in it."""
+    in it. Not stored: `open`, words of the message that nobody has dealt with, and `proposed`, the lines of the answer
+    that got no yes. `at`: when it was."""
 
     text: str
     reply: str | None
     own: tuple[str, ...] | None = None
+    open: tuple[str, ...] = ()
+    proposed: tuple[str, ...] = ()
+    at: int = 0
 
 
 _turns: dict[int, tuple[date, list[Turn | None]]] = {}  # only in memory, the latest last; None is a gap
+MOST_TURNS: Final = 40  # of a day: only the latest go out, of the others what is still open
+NOT_STORED: Final = "Bisher nicht gespeichert: "
 
 
-def note(
-    member_id: int, now: int, text: str, reply: str, *, may_stand: bool, own: tuple[str, ...] | None = None
-) -> None:
+def note(member_id: int, turn: Turn, *, may_stand: bool, is_secret: bool = False) -> None:
     """After every message. `may_stand`: `protocol.note` has returned texts for it, and `chat_facts.hold` did not
-    keep it here. `own`: `Talk.own`, if the answer is that of a `Talk`, its text and its lines as they were."""
-    turns = _so_far(member_id, now)
-    if may_stand:
-        turns.append(Turn(text, _as_read(reply), own))
-    else:
-        is_about_the_last = chat_plans.is_to_keep(text)
-        if turns and is_about_the_last:  # "das ist geheim"
-            del turns[-1]
-        if is_about_the_last:
-            _left.pop(member_id, None)
-        if not turns or turns[-1] is not None:
-            turns.append(None)
-    while sum(1 if one is None else 2 for one in turns) > MOST_TEXTS:
-        del turns[0]
-    _turns[member_id] = (_day(now), turns)
+    keep it here. `is_secret`: "das ist geheim", "erzähl jonas nichts davon": what it is about goes too."""
+    turns = _so_far(member_id, turn.at)
+    if is_secret and turns and (last := turns.pop()) is not None:
+        about = [last.text, *re.findall(r"„([^“\n]*)“", last.reply or "")]
+        turns = [None if one is not None and talk_check.names_it(one.text, about) else one for one in turns]
+    if may_stand and not is_secret:
+        turns.append(replace(turn, reply=_as_read(turn.reply or "")))
+    elif not turns or turns[-1] is not None:
+        turns.append(None)
+    _turns[member_id] = (_day(turn.at), turns[-MOST_TURNS:])
 
 
 def end() -> None:
     """After `Vergiss` and `Protokoll aus`. Of both parents: the other one can have spoken of the same thing."""
     _turns.clear()
     _looked.clear()
-    _left.clear()
 
 
-MOST_LEFT: Final = 6
-NOT_STORED: Final = "Noch nicht gespeichert: "
-_left: dict[int, tuple[date, tuple[Left, ...]]] = {}  # only in memory
+def unsaid(member_id: int, begun: int) -> None:
+    """The answers from `begun` on did not get out: nobody has read them, and no yes can come to what they proposed."""
+    day, turns = _turns.get(member_id, (date.min, []))
+    found = [one if one is None or one.at < begun else replace(one, reply=None, proposed=()) for one in turns]
+    _turns[member_id] = (day, found)
 
 
-def left(member_id: int, now: int) -> tuple[Left, ...]:
-    """What came up and is stored nowhere. Like the talk it ends at midnight."""
-    day, found = _left.get(member_id, (None, ()))
-    return found if day == _day(now) else ()
+def open_words(member_id: int, now: int) -> tuple[str, ...]:
+    """What the parent has named today and nobody has dealt with."""
+    return tuple(dict.fromkeys(words for one in _so_far(member_id, now) if one is not None for words in one.open))
 
 
-def leave(member_id: int, now: int, more: Sequence[Left]) -> None:
-    found = {one.text: one for one in (*left(member_id, now), *more)}
-    _left[member_id] = (_day(now), tuple(found.values())[-MOST_LEFT:])
+def settle(member_id: int, now: int, is_settled: Callable[[str], bool]) -> None:
+    """These marks go: it is stored or refused, moss has asked about it, or a new proposal is about it."""
+
+    def kept(marks: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(one for one in marks if not is_settled(one))
+
+    turns = [one and replace(one, open=kept(one.open), proposed=kept(one.proposed)) for one in _so_far(member_id, now)]
+    _turns[member_id] = (_day(now), turns)
 
 
-def take_left(member_id: int) -> None:
-    """It has been asked about, or it stands beside a new proposal now."""
-    _left.pop(member_id, None)
-
-
-def not_in(found: Sequence[Left], acts: Sequence[Act]) -> tuple[Left, ...]:
-    """Those that none of these operations is about."""
-    about = [text for act in acts for text in (act.text, "" if act.thing is None else act.thing.text) if text]
-    return tuple(one for one in found if not talk_check.names_it(one.text, about))
+def is_in(text: str, acts: Sequence[Act]) -> bool:
+    """Is one of these operations about it?"""
+    about = [said for act in acts for said in (act.text, "" if act.thing is None else act.thing.text) if said]
+    return talk_check.names_it(text, about)
 
 
 def _so_far(member_id: int, now: int) -> list[Turn | None]:
@@ -141,8 +139,10 @@ _QUESTION_BEHIND: Final = re.compile(r"[.\s]*\bPasst das( so)?\?$")
 
 def _as_read(reply: str) -> str:
     """An answer of moss in a form that the filter does not misread: "an die Ostsee“ (55)" is an address for it, and a
-    "Passt" on a line of its own a name. What is hidden in one text is hidden in all of them."""
-    return _QUESTION_BEHIND.sub(r", passt das\1?", _NUMBER_BEHIND.sub(r"\2 \1", reply))
+    "Passt" on a line of its own a name, as is the first word below a line without a full stop. What is hidden in one
+    text is hidden in all of them."""
+    lines = _QUESTION_BEHIND.sub(r", passt das\1?", _NUMBER_BEHIND.sub(r"\2 \1", reply))
+    return re.sub(r"(?<=\w)(?=\n)", ".", re.sub(r"(?<=\d)(?=\n)", "!", lines))  # "10." could be a day
 
 
 def _cut(text: str) -> str:
@@ -173,11 +173,10 @@ def build(
     turns: Sequence[Turn | None],
     may_go: Callable[..., bool] | None = None,
     withheld: Sequence[str] = (),
-    left: Sequence[Left] = (),
 ) -> Request | NotSent:
     """The request, or why there is none: then the message itself may not leave. `may_go`: whether the small model on
     this device has seen a text of the list and has nothing against it. `withheld`: messages that are a gap already. A
-    name in them is hidden in the others too. `left`: what is stored nowhere.
+    name in them is hidden in the others too.
 
     Each thing and each message goes through the filter and the last check of the door alone first, so one that has to
     stay here takes nothing along: a thing is left out then, a message of the talk is a gap and takes
@@ -202,7 +201,12 @@ def build(
     head = [(_who_writes(desk), ())]
     told: list[Turn] = []
     withheld = list(withheld)
-    for one in turns:
+    sizes = [1 if one is None else 2 for one in turns]
+    first = next((n for n in range(len(turns)) if sum(sizes[n:]) <= MOST_TEXTS), len(turns))
+    # of what was said too long ago to stand here
+    older = [words for one in turns[:first] if one is not None and seen(one.text) for words in one.open]
+    unsaved = [*older]
+    for one in turns[first:]:
         gap = [(GAP_TEXT, ())] if head[-1][0] != GAP_TEXT else []  # two in a row are one
         if one is None or (one.text and not seen(one.text)):
             head += gap
@@ -210,12 +214,13 @@ def build(
             continue
         reply = one.reply if one.reply is not None and (not one.reply or seen(one.reply, own=one.own or ())) else None
         told.append(replace(one, reply=reply))
+        unsaved += (*(one.proposed if reply is not None else ()), *one.open)
         if one.text:
             head.append((f"Gespräch, Elternteil.\n{_cut(one.text)}", ()))
             gap = [(GAP_TEXT, ())]
         head += gap if reply is None else [(f"Gespräch, du.\n{_cut(reply)}", one.own or ())] if reply else []
-    left = [one for one in left if not desk.is_for_one(one.text) and seen(f"{NOT_STORED}{one.text}")]
-    head += [(f"{NOT_STORED}{one.text}", ()) for one in left]
+    unsaved = [one for one in dict.fromkeys(unsaved) if seen(f"{NOT_STORED}{one}")]
+    head += [(f"{NOT_STORED}{one}", ()) for one in unsaved]
     listed = _list(desk, seen, may_go)
     lines = [(text, ()), *head, *((line, ()) for line, _ in listed)]
 
@@ -246,8 +251,8 @@ def build(
     return Request(
         sent,
         tuple(zip(sent.texts[len(head) + 1 :], (thing for _, thing in listed), strict=True)),
-        (text, *(_cut(one.text) for one in reversed(told) if one.text), *(one.text for one in left if one.is_own)),
-        (*(_cut(one.reply or "") for one in told), *(one.text for one in left if not one.is_own)),
+        (text, *(_cut(one.text) for one in reversed(told) if one.text), *older),
+        (*(_cut(one.reply or "") for one in told), *unsaved),
     )
 
 
@@ -657,10 +662,7 @@ def through(
     so_far = _so_far(member_id, now)
     turns = _still_harmless(conn, member_id, text, now, desk, so_far)
     withheld = [one.text for one, left in zip(so_far, turns, strict=True) if one is not None and left is None]
-    waiting = confirm.asks_about_a_talk(conn, member_id)  # this message may be about it, and ends it
-    unsaved = (*left(member_id, now), *(() if waiting is None else (*waiting.lapses, *waiting.rest)))
-    unsaved = tuple({one.text: one for one in unsaved}.values())
-    made = build(text, desk, turns, None if here is None else here.may_go, withheld, unsaved)
+    made = build(text, desk, turns, None if here is None else here.may_go, withheld)
     if isinstance(made, NotSent):
         return NoTalk(made.reason)
     if here is not None and here.health(text):
@@ -710,7 +712,7 @@ def _still_harmless(
             continue
         # what Claude wrote it knows: "Fehlt noch ein Geschenk?" tells nothing, and without it the talk has no thread
         is_ours = one.own is None and tells(one.reply or "")
-        left.append(replace(one, reply=None) if is_ours or local.here().holds(one.reply or "") else one)
+        left.append(replace(one, reply=None, proposed=()) if is_ours or local.here().holds(one.reply or "") else one)
     said = [(n, one.text) for n, one in enumerate(left) if one is not None and one.text]
     said.append((len(left), text))
     for (n, first), (behind, second) in pairwise(said):

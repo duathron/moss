@@ -443,7 +443,8 @@ def _enter(act: Act, desk: Desk) -> tuple[Call, ...]:
 def _enter_line(act: Act, desk: Desk) -> str:
     until = "" if act.until is None else f" bis {act.until:%H:%M}"
     when = "ganztägig" if act.at is None else f"{act.at:%H:%M}{until} Uhr"
-    return f"{quote(act.text)} kommt in den Kalender: {_day(act.day, desk)}, {when}"
+    where = "den Kalender" if desk.other is None else "euren Kalender, ihr seht es beide"
+    return f"{quote(act.text)} kommt in {where}: {_day(act.day, desk)}, {when}"
 
 
 def _enter_fault(act: Act, desk: Desk) -> str | None:
@@ -576,6 +577,7 @@ def _away_fault(act: Act, desk: Desk) -> str | None:
 
 _OPTIONS: Final = ("keep.carry_out_options",)
 _GONE: Final = ", zurück geht das nicht"
+_STAYS: Final = ", zurücknehmen kann ich das nicht"  # nothing is deleted, but no command makes it as it was
 _IN_THE_CALENDAR: Final = ", im Kalender bitte selbst ändern"
 # What Claude reads of each operation. The kinds and the fields behind it come from the rows.
 MEANS: Final[dict[str, str]] = {
@@ -693,7 +695,9 @@ TABLE: Final[tuple[Row, ...]] = (
         "plan",
         ("keep.take_plan",),
         _move_plan,
-        lambda a, d: f"Der Plan {_name(a, d)} ist dann {_on(a.day, d)}, offene Schritte rücken mit, Fristen bleiben",
+        lambda a, d: (
+            f"Der Plan {_name(a, d)} ist dann {_on(a.day, d)}, offene Schritte rücken mit, Fristen bleiben{_STAYS}"
+        ),
         ("tag",),
     ),
     Row(
@@ -762,7 +766,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "proposal",
         ("memory.reject",),
         lambda a, d: (Call("memory.reject", (d.me, _number(a), d.now)),),
-        lambda a, d: f"{_name(a, d)} ({_number(a)}) fällt weg",
+        lambda a, d: f"{_name(a, d)} ({_number(a)}) fällt weg{_STAYS}",
         ends=True,
     ),
     Row(

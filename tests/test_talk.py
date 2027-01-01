@@ -517,6 +517,75 @@ def test_no_guess_for_what_may_be_a_name_or_stays_here(home: Household, small: S
     assert talk_check.guess("kisten", ["Kasten", "Kosten"]) is None and talk_check.guess("kisten", ["Kasten"])
 
 
+def test_a_long_word_of_the_list_is_guessed_beside_another_unknown_one(home: Household) -> None:
+    """Two unknown words in a row may be a first name and a surname. Only a long one that is a slip for a word of the
+    list is none, and not behind a title."""
+
+    def guessed(message: str) -> list[str]:
+        made = talk.build(message, operations.desk(home.conn, home.writer, home.now), ())
+        assert isinstance(made, talk.Request)
+        return [text for text in made.filtered.texts if "vielleicht:" in text]
+
+    assert guessed("schwimmkusr schnurbl") == ["UNBEKANNT_1, vielleicht: Schwimmkurs."]
+    for message in (
+        "turnhale schnurbl",  # 8 letters, null control below
+        "donnerstga schnurbl",  # the day of a line is no word of its thing
+        "kuhcen schnurbl",
+        "frau schwimmkusr schnurbl",
+        "frau schnurbl schwimmkusr",
+    ):
+        assert guessed(message) == (["UNBEKANNT_1, vielleicht: Turnhalle."] if "turnhale" in message else []), message
+
+
+def test_moss_asks_if_the_word_for_the_thing_was_hidden_and_only_its_day_named(home: Household) -> None:
+    add_plan(home, "Räder", date(2027, 2, 17), "Räder zurückbringen")
+    thing = called(home, "Räder zurückbringen")
+    done = raw("Die Räder also.", act("erledigt", thing))
+    message = "schnurbelwutz vom 17.2. haben wir schon"
+    found = checked(home, message, done)
+    assert (found.text, found.acts, found.own) == ("„schnurbelwutz“ kenne ich nicht. Welche Sache meinst du?", (), None)
+    for other in (
+        message.replace("schnurbelwutz", "das"),
+        f"räder, {message}",
+        message.replace("vom 17.2. ", ""),
+        message.replace("schnurbelwutz", "turnhale"),
+    ):
+        assert checked(home, other, done).acts, other
+
+
+def test_a_day_of_the_program_is_no_date_of_birth(home: Household) -> None:
+    """One below a birth certificate is none, and it hides no other line with that day. That of a birthday stays hidden,
+    and the line says so."""
+    day = date(2027, 4, 20)
+    add_plan(home, "Reisepass", day, "Geburtsurkunde suchen", "Passfotos machen")
+    add_plan(home, "Geburtstag Mika", date(2027, 4, 3), "Luftballons kaufen")
+    add_plan(home, "Ben geb.", date(2027, 4, 22), "Geburtsurkunde von Ben holen")
+    made = talk.build("was ist offen", operations.desk(home.conn, home.writer, home.now), ())
+    assert isinstance(made, talk.Request)
+    lines = {thing.text: line for line, thing in made.listed}
+    assert all(lines[one].endswith("Dienstag, 20.04.2027") for one in ("Geburtsurkunde suchen", "Passfotos machen"))
+    for one in ("Geburtstag Mika", "Luftballons kaufen", "Ben geb.", "Geburtsurkunde von Ben holen"):
+        assert lines[one].endswith(talk.HIDDEN_DAY) and "2027" not in lines[one], one
+    assert not any(talk.HIDDEN_DAY in line for text, line in lines.items() if "Ostsee" in text and "2027" in line)
+    add_plan(home, "Zelt", date(2027, 4, 22), "Zelt lüften")
+    assert not any("22.04." in one for one in _sent(home, "was ist offen"))  # it would tell when Ben has his birthday
+    born = privacy.Piece(text="Ben geb., Dienstag, 20.04.2027", private=False, health=False, creator=0, day=day)
+    sent = brain._filter([born], (), (), day)
+    assert isinstance(sent, privacy.Filtered) and "20.04." not in sent.texts[0]
+    line, over = "Schritt: Geburtsurkunde suchen, Dienstag, 20.04.2027", date(2027, 4, 21)
+    for today, told, is_hidden in ((day, day, False), (over, day, True), (day, None, True), (day, over, True)):
+        piece = privacy.Piece(text=line, private=False, health=False, creator=0, day=told)
+        sent = brain._filter([piece], (), (), today)
+        assert isinstance(sent, privacy.Filtered) and ("DATUM_1" in sent.texts[0]) is is_hidden
+    assert any("DATUM_1" in one for one in _sent(home, "geburtsurkunde suchen bis 20.4."))  # a parent has typed it
+
+
+def _sent(home: Household, message: str) -> tuple[str, ...]:
+    made = talk.build(message, operations.desk(home.conn, home.writer, home.now), ())
+    assert isinstance(made, talk.Request)
+    return made.filtered.texts
+
+
 def test_an_unknown_day_takes_only_its_sentence_along_and_what_follows(home: Household) -> None:
     good, more = "Die Torte ist noch offen, z. B. Kuchen von Oma.", "Der 21.02. ist der Sonntag danach. Und dann?"
     for text, left, dropped in (

@@ -113,6 +113,8 @@ class Piece:
     hidden, and wins over `own`.
     `number`: the one that the program has put before its thing ("124" in "Schritt 124: Halle anfragen"). It is no day
     and no year, whatever stands behind it, so nobody looks at it there.
+    `day`: the one that the program has put at the end of its line. If it is not over, nobody was born on it: a word
+    like "Geburtsurkunde" says nothing of it. Every other word for a birth does, and a day hidden anyway stays so.
     """
 
     text: str
@@ -122,12 +124,15 @@ class Piece:
     own: tuple[str, ...] = ()
     hidden: tuple[Hidden, ...] = ()
     number: str = ""
+    day: date | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
             raise TypeError("piece needs a text")
         if not isinstance(self.number, str) or re.fullmatch(r"(?:[1-9][0-9]{0,5})?", self.number) is None:
             raise TypeError("the number of a thing has up to six digits")
+        if self.day is not None and type(self.day) is not date:
+            raise TypeError("the day of a thing must be a date")
         if type(self.private) is not bool or type(self.health) is not bool or type(self.creator) is not int:
             raise TypeError("piece needs private, health and creator")
         if type(self.own) is not tuple or not all(isinstance(word, str) for word in self.own):
@@ -1300,6 +1305,10 @@ _BIRTH: Final = (
     r"gebor|geburt(?!stag)|(?<!\w)geb(?!\w)|gebdat|(?<!\w)(?:born|jahrgang|jg|(?<=ist\s)baujahr)(?!\w)"
     r"|zur\swelt|\*(?=[\s'’(]{0,3}[0-9])"
 )
+# A paper: what has to be done with it has a day of its own. "Mika geb." may stand on the birthday itself.
+_BIRTH_PAPER: Final = re.compile(
+    r"(?<!\w)geburts(?:urkunde|schein|anzeige|bescheinigung|nachweis|register)\w*", re.IGNORECASE
+)
 _BIRTH_ITSELF: Final = re.compile(_BIRTH, re.IGNORECASE)
 _BIRTH_WORD: Final = re.compile(
     _BIRTH
@@ -2218,9 +2227,16 @@ _TURNS_OLDER: Final = tuple(
 
 
 def _patterns(
-    s: str, index: _Index, births: Sequence[date], today: date, literals: Sequence[Hidden] = ()
+    s: str,
+    index: _Index,
+    births: Sequence[date],
+    today: date,
+    literals: Sequence[Hidden] = (),
+    ours: int | None = None,
 ) -> list[_Item]:
     """Everything with a fixed shape: mail, link, time, date, account, plate, address and number.
+
+    `ours`: where the day begins that the program has written (`Piece.day`).
 
     `literals`: what was hidden before in this very form, like "Zur Mühle 7" from "wohnt Zur Mühle 7".
     """
@@ -2228,8 +2244,11 @@ def _patterns(
     any_spot = [m.start() for m in _BIRTH_WORD.finditer(s)]
     any_spot = sorted([*any_spot, *(m.start(m.lastgroup or 0) for shape in _TURNS_OLDER for m in shape.finditer(s))])
     birth_spot = [m.start() for m in _BIRTH_ITSELF.finditer(s)]
+    papers = {m.start() for m in _BIRTH_PAPER.finditer(s)}
 
     def near(match: re.Match[str], spots: Sequence[int] = any_spot) -> bool:
+        if ours is not None and match.start() >= ours:
+            spots = [one for one in spots if one not in papers]
         at = bisect_left(spots, match.start() - _BIRTH_REACH)
         return at < len(spots) and spots[at] <= match.end() + _BIRTH_REACH
 
@@ -2807,9 +2826,10 @@ def _items(
     plain: Collection[str],
     today: date,
     literals: Sequence[Hidden] = (),
+    ours: int | None = None,
 ) -> list[_Item]:
     """Every stretch of the text that leaves, in order: patterns, listed names, name context, vocabulary, the rest."""
-    claims = _patterns(s, index, births, today, literals)
+    claims = _patterns(s, index, births, today, literals, ours)
     ends = [c.end for c in claims]
     tokens = _tokens(s, claims)
     items = list(claims)
@@ -3056,6 +3076,11 @@ def hidden_in(filtered: Filtered, texts: Iterable[str], days: Iterable[date], or
     return tuple(sorted({*still_hidden(notes, texts, days), *still_hidden(unknown, [order], ())}))
 
 
+def without_papers(text: str) -> str:
+    """Without "Geburtsurkunde" and the like: is there another word for a birth in it?"""
+    return _BIRTH_PAPER.sub(" ", text)
+
+
 def hides_day(hidden: Iterable[Hidden], day: date) -> bool:
     return ("DATUM", f"{day.day}.{day.month}.") in hidden
 
@@ -3083,6 +3108,12 @@ def _without_number(text: str, number: str) -> tuple[str, str]:
     """ "Schritt: Halle anfragen" and "Schritt" for "Schritt 124: Halle anfragen", if that is the number."""
     found = re.match(rf"([^\W\d_]+) {number}(?=:)", text) if number else None
     return (text, "") if found is None else (found[1] + text[found.end() :], found[1])
+
+
+def _where_our_day_begins(text: str, day: date | None, today: date) -> int | None:
+    """Of a day at the end of the line that is not over, else None."""
+    written = "" if day is None or day < today else f"{day:%d.%m.%Y}"
+    return len(text) - len(written) if written and text.endswith(f", {written}") else None
 
 
 def _outgoing(
@@ -3129,7 +3160,7 @@ def _outgoing(
             if not value.isalpha() and _day_month(value) != value
             if index.find("".join(map(_fold, _PART.findall(value)))) is None
         ]
-        items = _items(s, here, days, plain, today, literals)
+        items = _items(s, here, days, plain, today, literals, _where_our_day_begins(s, piece.day, today))
         listed = {entity.key for form in index.forms.values() for entity in (form.entity, form.family) if entity}
         for n, i in enumerate(items if once else ()):
             if i.key and i.kind in _OF_PERSONS and i.key not in listed:  # nobody of the list: an unknown word again
@@ -3363,17 +3394,24 @@ def without_placeholders(text: str) -> str:
     return _ONE_PLACEHOLDER.sub(" ", text)
 
 
-def no_names(filtered: Filtered, texts: Iterable[int]) -> tuple[str, ...]:
+def no_names(filtered: Filtered, texts: Iterable[int], *, in_a_row: bool = False) -> tuple[str, ...]:
     """The hidden words of these texts, in small letters, that may be a slip of the pen: nothing says that one is a
-    name, wherever in the request it stands. "donerstag" is none beside "Frau Donerstag" in an earlier message."""
+    name, wherever in the request it stands. "donerstag" is none beside "Frau Donerstag" in an earlier message.
+    `in_a_row`: also those beside another unknown word, which may be a first name and a surname."""
     back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
-    found = {n: [typed.casefold() for _, typed in _no_names(filtered, n)] for n in range(len(filtered.texts))}
+    found = {n: [typed.casefold() for _, typed in _no_names(filtered, n, in_a_row)] for n in range(len(filtered.texts))}
     stands = Counter(back[one].casefold() for text in filtered.texts for one in _ONE_PLACEHOLDER.findall(text))
     free = Counter(word for some in found.values() for word in some)
     return tuple(dict.fromkeys(word for n in texts for word in found[n] if free[word] == stands[word]))
 
 
-def _no_names(filtered: Filtered, text: int) -> Iterator[tuple[str, str]]:
+def unknown_in(filtered: Filtered, text: int) -> tuple[str, ...]:
+    """The words of this text that Claude reads as UNBEKANNT_n, as typed."""
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    return tuple(back[one] for one in _ONE_PLACEHOLDER.findall(filtered.texts[text]) if one.startswith("UNBEKANNT_"))
+
+
+def _no_names(filtered: Filtered, text: int, in_a_row: bool = False) -> Iterator[tuple[str, str]]:
     """Each unknown word of this text, with its placeholder. Not one that is on any list of names, has a listed name in
     it, or stands beside a title, a name or a second unknown word."""
     sent, back = filtered.texts[text], filtered._back  # type: ignore[attr-defined]
@@ -3387,13 +3425,21 @@ def _no_names(filtered: Filtered, text: int) -> Iterator[tuple[str, str]]:
         typed = back[placeholder]
         if not typed.isalpha() or _on_a_list(typed) or index.is_inside(typed):
             continue
-        if not (_is_beside_a_name(reversed(words[:n])) or _is_beside_a_name(words[n + 1 :])):
+        if not (_is_beside_a_name(reversed(words[:n]), in_a_row) or _is_beside_a_name(words[n + 1 :], in_a_row)):
             yield placeholder, typed
 
 
-def _is_beside_a_name(words: Iterable[re.Match[str]]) -> bool:
-    """Is the next word, but for "von" and the like, a title or a placeholder, whatever it stands for?"""
-    near = next((one.group() for one in words if one.group() not in _BETWEEN_NAMES), None)
+def _is_beside_a_name(words: Iterable[re.Match[str]], in_a_row: bool) -> bool:
+    """Is the next word, but for "von" and the like, a title or a placeholder, whatever it stands for? `in_a_row`: what
+    stands behind other unknown words counts, and they do not."""
+    near = next(
+        (
+            one.group()
+            for one in words
+            if one.group() not in _BETWEEN_NAMES and not (in_a_row and one.group().startswith("UNBEKANNT_"))
+        ),
+        None,
+    )
     return near is not None and (_ONE_PLACEHOLDER.fullmatch(near) is not None or _fold(near) in _CALLS)
 
 

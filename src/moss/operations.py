@@ -112,7 +112,7 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[s
     """Everything open that this parent may see and that may go out. What is private, about health or a present is not
     in it, so no number leads there. `offered`: see `protocol.only_for_one`. Raises `brain.Damaged` or a `ValueError`
     for a damaged row."""
-    found, family, listed, hidden = chat_match.for_claude(conn, member_id, now)
+    found, family, listed, hidden = chat_match.for_claude(conn, member_id, now, is_talk=True)
     other = keep.other_parent(conn, member_id)
     names = {parent.id: parent.name for parent in chat_plans._parents(conn, member_id)}
     today, is_private = (

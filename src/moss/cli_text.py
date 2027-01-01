@@ -231,6 +231,7 @@ QUOTED_SEVERAL_TEXT = (
 )
 WHAT_HOUR_TEXT = "Um wie viel Uhr? Zum Beispiel: um 9"
 WHICH_TEXT = "Welches meinst du: {things}?"  # two things have the same name
+UNREAD_TEXT = "„{word}“ kenne ich nicht. Welche Sache meinst du?"  # Claude would have taken another one
 # instead of an answer of Claude that says something nobody knows
 NOT_SURE_TEXT = "Da bin ich mir nicht sicher. Sag mir bitte noch etwas genauer, was du meinst."
 TWO_REMINDERS_TEXT = (

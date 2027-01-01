@@ -46,7 +46,7 @@ from moss import (
     words,
 )
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
-from moss.cli_text import NOT_SURE_TEXT, WHAT_HOUR_TEXT, WHICH_TEXT
+from moss.cli_text import NOT_SURE_TEXT, UNREAD_TEXT, WHAT_HOUR_TEXT, WHICH_TEXT
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
@@ -58,6 +58,7 @@ MAX_ANSWER: Final = 500  # characters of a text of Claude, with the names
 MOST_ACTS: Final = 8
 MOST_LISTED: Final = 50  # more than beside `zuordnen`: here the appointments and the proposals come along
 GAP_TEXT: Final = "Gespräch: Hier fehlt eine Nachricht."
+HIDDEN_DAY: Final = ", Tag nicht sichtbar"  # else Claude says that there is none
 
 
 # ---- the talk so far ---------------------------------------------------------------------------------------------
@@ -221,7 +222,8 @@ class Request:
     """`listed`: each line of the list as it goes out, and its thing. `parent`: what this parent has written, as typed,
     the new message first and then the latest, `read` the same with the guesses for slips of the pen; `others`: what
     moss has, `last`: the answer right above the message.
-    `waiting`: the messages right above it, the latest first, as long as moss has asked back below each."""
+    `waiting`: the messages right above it, the latest first, as long as moss has asked back below each.
+    `unknown`: the words of the message that Claude cannot read and has no guess for."""
 
     filtered: Filtered
     listed: tuple[tuple[str, operations.Thing], ...]
@@ -230,6 +232,7 @@ class Request:
     others: tuple[str, ...]
     last: str = ""
     waiting: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
 
     def thing(self, name: str | None) -> operations.Thing | None:
         """By what stands before the colon: "Vorschlag 33", with the number that the parents know."""
@@ -257,11 +260,19 @@ def build(
 
     def seen(line: str, one: brain.Listed | None = None, own: tuple[str, ...] = ()) -> str | None:
         is_private, is_health = (False, False) if one is None else (one.private, one.health)
-        key = (line, is_private, is_health, own)
+        day = None if one is None else _day_behind(line, (one.day, *(one.span or ())))
+        key = (line, is_private, is_health, own, day)
         if key not in looked:
             number = "" if one is None else one.number
             piece = Piece(
-                text=line, private=is_private, health=is_health, creator=0, own=own, hidden=hidden, number=number
+                text=line,
+                private=is_private,
+                health=is_health,
+                creator=0,
+                own=own,
+                hidden=hidden,
+                number=number,
+                day=day,
             )
             sent = brain._filter([piece], names, plain_words, desk.today)
             is_kept = isinstance(sent, NotSent) or not may_pass(TALK, sent, desk.today)
@@ -302,12 +313,13 @@ def build(
     unsaved = [one for one in dict.fromkeys(unsaved) if seen(f"{NOT_STORED}{one}")]
     head += [(f"{NOT_STORED}{one}", ()) for one in unsaved]
     listed = _list(desk, seen, may_go)
-    lines = [(text, (), ""), *((*one, "") for one in head), *((line, (), number) for line, number, _ in listed)]
+    lines = [(text, (), "", None), *((*one, "", None) for one in head)]
+    lines += [(line, (), number, _day_behind(line, (thing.day,))) for line, number, thing in listed]
 
     def filtered(hidden: tuple[privacy.Hidden, ...], guessed: Sequence[str] = ()) -> Filtered | NotSent:
         pieces = [
-            Piece(text=line, private=False, health=False, creator=0, own=own, hidden=hidden, number=number)
-            for line, own, number in (*lines, *((line, (), "") for line in guessed))
+            Piece(text=line, private=False, health=False, creator=0, own=own, hidden=hidden, number=number, day=day)
+            for line, own, number, day in (*lines, *((line, (), "", None) for line in guessed))
         ]
         return brain._filter(pieces, names, plain_words, desk.today)
 
@@ -340,7 +352,11 @@ def build(
         (*(_cut(one.reply or "") for one in told), *unsaved),
         last,
         tuple(talk_check.as_meant(one, guesses) for one in waiting),
+        tuple(one for one in privacy.unknown_in(sent, 0) if one.casefold() not in guesses),
     )
+
+
+LONG_WORD: Final = 8  # letters
 
 
 def _guess_line(typed: str, meant: str) -> str:
@@ -356,12 +372,16 @@ def _guesses(
 ) -> dict[str, str]:
     """For a hidden word of the parent the one word that it may be a slip for. Claude reads it beside the placeholder,
     and the code reads the message so. What was typed never leaves, and nothing is guessed of a word that may be a name
-    or stands in a message that stays here."""
+    or stands in a message that stays here. Two unknown words in a row may be a name, but not a long
+    one that is one slip away from a word of the list."""
+    sure = {*privacy.no_names(made, typed)}
     near = {word for line in listed for word in _letters(privacy.without_placeholders(line)) if len(word) > 3}
     gone = {word.casefold() for text in withheld for word in _letters(text)}
     found = {}
-    for word in privacy.no_names(made, typed):
+    for word in privacy.no_names(made, typed, in_a_row=True):
         meant = None if word in gone else talk_check.guess(word, near)
+        if word not in sure and (len(word) < LONG_WORD or meant not in near or meant.lower() in parse._WEEKDAYS):
+            continue
         shown = None if meant is None else seen(_guess_line(word, meant))
         if meant is not None and shown == _guess_line("UNBEKANNT_1", meant):
             found[word] = meant
@@ -380,7 +400,7 @@ def _first_told(turns: Sequence[Turn | None]) -> int:
     return next((n for n in range(len(turns)) if sum(sizes[n:]) <= MOST_TEXTS), len(turns))
 
 
-type _Looked = dict[tuple[str, bool, bool, tuple[str, ...]], str | None]
+type _Looked = dict[tuple[str, bool, bool, tuple[str, ...], date | None], str | None]
 _looked: dict[int, tuple[object, _Looked]] = {}  # only in memory
 MOST_LOOKED: Final = 2000
 
@@ -395,6 +415,11 @@ def _looked_at(desk: Desk) -> _Looked:
     if found is None or found[0] != fits or len(found[1]) > MOST_LOOKED:
         found = _looked[desk.me] = (fits, {})
     return found[1]
+
+
+def _day_behind(line: str, days: Iterable[date | None]) -> date | None:
+    """The one of these that the program has written at the end of the line."""
+    return next((day for day in days if day is not None and line.endswith(brain._day_text(day))), None)
 
 
 def _who_writes(desk: Desk) -> str:
@@ -427,6 +452,10 @@ def _list(
         if line is None or shown is None:
             continue
         is_dated = one.day is not None and shown.endswith(brain._day_text(one.day))
+        if thing.day is not None and not is_dated and thing.kind != "absence":  # an absence says its days in its text
+            line = f"{line}{HIDDEN_DAY}"
+            if (shown := seen(line, one)) is None:
+                continue
         found.append((one.day if is_dated and one.day else date.min, shown, line, one.number, thing))
     found.sort(key=lambda one: (one[-1].kind != "proposal", one[0], one[1]))
     del found[MOST_LISTED:]
@@ -518,6 +547,8 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     acts = [act for act in acts if act.thing is None or act.thing.kind != "absence" or act.thing.number not in olds]
     if which := _which_one(acts, made, desk, known):
         return Talk(which, (), (), None, (), (*dropped, "vorschlag: two with this name"), None, desk)
+    if unread := _unread_thing(acts, made, desk, known):
+        return Talk(unread, (), (), None, (), (*dropped, "vorschlag: a thing that is not named"), None, desk)
     acts = [*(operations.Act("streichen", desk.things["absence", number]) for number in olds), *acts]
     plans = [act for act in acts if act.name == operations.THINK_ALONG]
     acts = [act for act in acts if act.name != operations.THINK_ALONG]
@@ -600,6 +631,18 @@ def _which_one(acts: Sequence[Act], made: Request, desk: Desk, known: talk_check
         if act.thing is not None and others and marks(act.thing) <= max(map(marks, others)):
             *first, last = operations.names_apart([act.thing, *others], desk)
             return WHICH_TEXT.format(things=f"{', '.join(first)} oder {last}" if first else last)
+    return None
+
+
+def _unread_thing(acts: Sequence[Act], made: Request, desk: Desk, known: talk_check.Known) -> str | None:
+    """The question of moss if Claude could not read a word of the message and has taken a thing of which the parent has
+    only said the day: "helferlsite schaff ich nich bis mittwoch" is not about the bicycles of that day."""
+    for thing in (act.thing for act in acts):
+        if not made.unknown or thing is None or thing.kind == "absence" or thing.day not in known.new.days:
+            continue
+        if not (_is_named(thing, made, known, desk) or talk_check.names_it(made.last, [thing.text, _title(thing)])):
+            word = next((one for one in made.unknown if not words.is_small_word(one.lower())), made.unknown[0])
+            return UNREAD_TEXT.format(word=word)
     return None
 
 

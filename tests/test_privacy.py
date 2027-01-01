@@ -526,6 +526,7 @@ def test_w13_null_control_a_default_would_be_seen() -> None:
         ("own", ()),
         ("hidden", ()),
         ("number", ""),
+        ("day", None),
     ]
 
 

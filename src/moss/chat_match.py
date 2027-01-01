@@ -2562,14 +2562,15 @@ type _Family = tuple[Sequence[privacy.Name], Sequence[str]]
 
 
 def for_claude(
-    conn: sqlite3.Connection, member_id: int, now: int
+    conn: sqlite3.Connection, member_id: int, now: int, *, is_talk: bool = False
 ) -> tuple[tuple[_Thing, ...], _Family, list[brain.Listed], tuple[privacy.Hidden, ...]]:
     """All that decides what the list tells, in one place: the things Claude may know of, the family, an entry for each
-    of the things in the same order, and what stays hidden. A release is bound to what comes out (`assign_probe`)."""
+    of the things in the same order, and what stays hidden. A release is bound to what comes out (`assign_probe`).
+    `is_talk`: the day until which a birth certificate is needed hides nothing there (`privacy.Piece.day`)."""
     things = _Desk(conn, member_id, now).open_things
     names = _names(conn, member_id)
     listed = _listed(conn, member_id, now, things, names[0])
-    hidden = _hidden(conn, member_id, now, things)
+    hidden = _hidden(conn, member_id, now, things, is_talk)
     return tuple(thing for thing, _ in listed), names, [entry for _, entry in listed], hidden
 
 
@@ -2593,7 +2594,9 @@ def _is_a_number(text: str) -> bool:
     return re.search(r"\d", text) is not None and re.search(r"[^\W\d_]{4,}", text) is None
 
 
-def _hidden(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing]) -> tuple[privacy.Hidden, ...]:
+def _hidden(
+    conn: sqlite3.Connection, member_id: int, now: int, things: Sequence[_Thing], is_talk: bool
+) -> tuple[privacy.Hidden, ...]:
     """What no text of the request may tell: what was hidden when a plan was made, and the day of every birthday, in the
     calendar, a plan, a step or a reminder. Else the day of another thing on it would tell it."""
     hidden = {one for some in memory.hidden_values(conn, member_id).values() for one in some}
@@ -2601,6 +2604,8 @@ def _hidden(conn: sqlite3.Connection, member_id: int, now: int, things: Sequence
     for one in things:  # a rhythm too: that of yesterday still stands in the list, and `birthday_days` begins today
         if one.kind in ("alarm", "rhythm") and thinking.is_birthday(one.text) and not thinking.is_errand(one.text):
             days.append((one.text, one.day, None))
+    if is_talk:
+        days = [one for one in days if one[1] < _day_of(now) or thinking.is_birthday(privacy.without_papers(one[0]))]
     hidden |= {("DATUM", f"{day.day}.{day.month}.") for _, *both in days for day in both if day is not None}
     return tuple(sorted(hidden))
 

@@ -130,7 +130,7 @@ TALK_SENSIBLE_PCT: Final = 90
 TALK_RIGHT_PCT: Final = 85
 TALK_WRONG_PCT: Final = 3
 TALK_DROPPED_PCT: Final = 5
-TALK_P95_MS: Final = 10_000  # the parent waits for every one of them; measured on the device that moss runs on
+TALK_P95_MS: Final = 10_000  # of Claude alone, without the small model in front of it; measured where moss runs
 # What builds the request and checks the answer, beside what `src_sha256` holds. The rest of moss shows in the finished
 # requests and the checked answers of the household.
 TALK_FILES: Final = ("operations.py", "prompts/gespraech.py", "talk.py", "talk_check.py", "talk_probe.py", "when.py")

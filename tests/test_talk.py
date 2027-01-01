@@ -5,13 +5,14 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
+from functools import partial
 from typing import Any
 
 import pytest
 from llm_world import EngineWorld, FakeClock, ScriptedClaude, make_engine
 from local_world import Small
 
-from moss import brain, chat_plans, claude, local, memory, operations, talk, talk_probe
+from moss import brain, chat_plans, claude, family, local, memory, operations, talk, talk_probe
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
 from moss.talk import GAP_TEXT, NoTalk, Talk, Turn
@@ -403,6 +404,18 @@ def test_the_small_model_looks_at_the_talk_while_nobody_waits(home: Household, s
     small.asked.clear()
     assert isinstance(say(home, "was ist offen?", with_small(raw("Gut."))), Talk)
     assert small.judged() == ["was ist offen?"]
+
+
+def test_the_small_model_reads_roles_in_the_whole_talk(home: Household, small: Small) -> None:
+    """Also in the answers of moss, with a title in them, and in the one question for all that is new."""
+    local.here().begin(partial(family.names, home.conn))
+    w = with_small(raw("Gut."))
+    talk.note(home.writer, Turn("holt jonas den kuchen?", "Ja, „Kuchen für Mika“.", at=home.now), may_stand=True)
+    local.here().idle(lambda: False)
+    assert small.judged() == ["holt Elternteil den kuchen?"]
+    assert isinstance(say(home, "und mikas jacke?", w), Talk)
+    assert small.judged()[1:] == ["und Kinds jacke?\nJa, „Kuchen für Kind“."]
+    assert not re.search(r"Elternteil (?:den|holt)|Kind", "".join(texts(w)[:4]))
 
 
 @pytest.mark.parametrize("text", ["erzähl jonas nix von der kamera", "Erzähl Jonas nichts von der kamera"])

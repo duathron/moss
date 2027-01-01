@@ -417,6 +417,44 @@ def test_a_correction_of_something_private_and_the_day_after_a_visit_stay_here(h
     assert w.claude.reads == 0
 
 
+TIME = "erinnere mich privat an das konto"
+ENTER = "trag Konto in den Kalender ein, nur für mich"
+THING = "erinnere mich privat morgen um 9"
+
+
+@pytest.mark.parametrize(
+    ("asks", "then", "goes"),
+    [
+        (TIME, "am donnerstag um 9", False),
+        (TIME, "irgendwann am nachmittag vielleicht", False),
+        (TIME, "9", False),
+        (TIME, "ja", False),
+        (TIME, "das konto ist bei der neuen bank", False),
+        (TIME, "jonas hat den kuchen schon bestellt", True),
+        (ENTER, "am freitag", False),
+        (ENTER, "das konto ist bei der neuen bank", False),
+        (ENTER, "jonas hat den kuchen schon bestellt", True),
+        (THING, "an das konto", False),
+        (THING, "jonas hat den kuchen schon bestellt", False),  # everything can be the answer
+    ],
+)
+def test_after_a_question_about_something_private_only_its_answer_stays(
+    home: Household, asks: str, then: str, goes: bool
+) -> None:
+    w = world(raw("Gut."))
+    assert "?" in say(home, asks, w) and w.claude.reads == 0
+    said = say(home, then, w, 1)
+    assert w.claude.reads == goes
+    assert "“ erinnern?" not in said or "Nur für dich." in said  # what comes of the answer is private too
+
+
+def test_an_answer_with_a_bare_hour_leads_to_the_next_private_question(home: Household) -> None:
+    w = world(raw("Gut."))
+    for minute, text in enumerate((TIME, "9", "an den ring beim juwelier")):
+        say(home, text, w, minute)
+    assert w.claude.reads == 0
+
+
 def test_a_short_answer_is_for_whom_it_answers(home: Household) -> None:
     w = world(raw("Soll Jonas den Kuchen bestellen?"), raw("Gut, dann so."))
     say(home, "ich schaff das mit dem kuchen nicht", w)

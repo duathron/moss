@@ -77,6 +77,7 @@ from moss import (
     talk,
     thinking,
     visits,
+    when,
 )
 from moss import more as parts
 from moss.channel import Inbound, Outbound
@@ -1004,7 +1005,7 @@ def _new_text(
     if turn.takes:
         return chat_plans.hand_out(conn, member_id, turn.takes, now_ts), None, True
     if answered.outcome == "none":
-        turn.is_kept |= _asks_about_private(conn, member_id, now_ts, turn.knew)
+        turn.is_kept |= _answers_about_private(conn, member_id, text, now, turn.knew)
         timed = _with_time(conn, member_id, text, now, turn.knew)
         if isinstance(timed, brain.Ask):
             turn.asks = True
@@ -1106,12 +1107,32 @@ def _new_text(
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 
-def _asks_about_private(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
-    """Has moss just asked for a missing piece of something private? Then the answer is private too."""
+def _answers_about_private(
+    conn: sqlite3.Connection, member_id: int, text: str, now: datetime, knew: Knew | None
+) -> bool:
+    """Has moss just asked for a missing piece of something private, and is this the answer? Then it is private too. To
+    the question for a day or a time that is whatever names one, and a yes or a no. To any other question, and if moss
+    does not know the thing, everything can be the answer. What names the private thing stays by `only_for_one`."""
+    now_ts = int(now.timestamp())
     if not receipt.has_asked_about_private(member_id):
         return False
-    last = receipt.last_text(conn, member_id, now, knew)
-    return last is not None and last.is_kept and 0 <= now - last.at <= confirm.TTL_SECONDS
+    last = receipt.last_text(conn, member_id, now_ts, knew)
+    if last is None or not last.is_kept or not 0 <= now_ts - last.at <= confirm.TTL_SECONDS:
+        return False
+
+    def names_a_time(words: str) -> bool:
+        said = when.read(words, now_ts)
+        return bool(said.days or said.times) or said.is_day_open or said.is_time_open
+
+    if last.kind == "time":  # after "erinnere mich privat morgen um 9" it may be the thing that is missing
+        is_when = last.thing is not None or not names_a_time(last.about)
+    else:
+        is_when = chat_enter.is_waiting(conn, member_id, now_ts, knew)
+    if not is_when:
+        return True
+    if confirm.read_answer(text) is not None or names_a_time(text):
+        return True
+    return _with_time(conn, member_id, text, now, knew) != text  # "9"
 
 
 def _with_the_mark(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> str:
@@ -1519,7 +1540,7 @@ def respond(
 ) -> list[Outbound]:
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
-    local.here().begin()
+    local.here().begin(partial(family.names, conn))
     left = _left_text(conn, member_id, msg.text, now, knew)
     about_moss = _feedback_text(conn, member_id, msg.text, now, knew)
     if isinstance(about_moss, feedback.Normal):
@@ -1546,7 +1567,7 @@ def respond(
                 return [Outbound(msg.sender, below(left, _after_report(conn, member_id, about, now_ts, turn)))]
 
         def heard() -> switch.Heard:
-            is_private = turn.is_kept or _asks_about_private(conn, member_id, now_ts, knew)
+            is_private = turn.is_kept or _answers_about_private(conn, member_id, one_form(msg.text), now, knew)
             was = settling.before(conn, member_id, now_ts, knew)
             is_time = _with_time(conn, member_id, one_form(msg.text), now, knew) != one_form(msg.text)
             is_taken = which is not None or bool(turn.takes or turn.asks_which)
@@ -1570,7 +1591,7 @@ def respond(
         settling.begin(conn, member_id, now_ts)
         turn.was = settling.before(conn, member_id, now_ts, knew)
         end = state.paused_until(conn, member_id, now_ts)
-        whole, family = None, list[confirm.Answer]()
+        whole, asked_of = None, list[confirm.Answer]()
         found = _talk_with_claude(conn, member_id, heard, engine, turn)
         is_talk, is_anew = isinstance(found, talk.Talk), False
         if isinstance(found, talk.NoTalk) and found.was_asked:
@@ -1607,7 +1628,7 @@ def respond(
             done = None if whole is None else whole.reply
         if done is None:
             typed = msg.text if whole is None else whole.instead
-            family = [confirm.answer(conn, member_id, f"ja {n}", now_ts) for n in (whole.family if whole else ())]
+            asked_of = [confirm.answer(conn, member_id, f"ja {n}", now_ts) for n in (whole.family if whole else ())]
             read = partial(chat_plans.before_yes, conn, member_id, typed, now_ts)
             typed = _safely(conn, member_id, read, None) or typed
             answered = confirm.answer(conn, member_id, typed, now_ts, agreed.carry)
@@ -1617,7 +1638,7 @@ def respond(
         else:
             answered = confirm.Answer("none", None)
         beside = (
-            "" if whole is None or done is not None else "\n".join([*map(entry_text, family), whole.beside]).strip()
+            "" if whole is None or done is not None else "\n".join([*map(entry_text, asked_of), whole.beside]).strip()
         )
         is_settled = answered.outcome == "kept" or (answered.agreed is not None and answered.agreed.done)
         if answered.proposed is not None and is_settled:

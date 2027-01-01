@@ -5,6 +5,12 @@ who looks after a child: a yes keeps the text away from Claude, a no changes not
 it is, so nobody is told that it is health: only the word lists know that. And it reads a message that Claude does not
 read. It never frees what the lists hold back, never saves anything and never answers a yes or no of moss.
 
+It takes the first name of a parent for that of a child. So of what is said in the talk, by a parent or by moss, it
+reads roles instead of the names of the family's list ("Elternteil", "Kind"). Titles and what else is stored it reads as
+they stand. Which of the two a text is says the way in: `is_yes`, `stays`, `which_stay`, `holds`, `is_unsaid` and
+`see_next` are for the talk, `any_stays`, `may_go`, `see_later` and `judge` for what is stored. Only `_look` puts in the
+roles, right before the question: they are kept nowhere.
+
 One question for each connection, one line of JSON there and back; the caller sets the limit and closes. Without the
 service, or if it is too slow, the word lists alone decide, as before.
 
@@ -18,10 +24,12 @@ import re
 import socket
 import stat
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from time import monotonic
 from typing import Any, Final
+
+from moss import privacy
 
 SOCKET: Final = "~/.config/moss/modell/socket"
 CONNECT: Final = 0.3  # seconds
@@ -80,9 +88,12 @@ class Model:
     def __init__(self, path: Path | None = None, clock: Callable[[], float] = monotonic) -> None:
         self._path, self._clock = path, clock
         self._yes: dict[str, None] = {}
-        self._no: dict[str, None] = {}
+        self._no: dict[str, None] = {}  # of a text as it stands
+        self._no_in_roles: dict[str, None] = {}  # of one that was read with roles, under the text as it was typed
+        self._names: frozenset[privacy.Name] = frozenset()
+        self._with_roles: Callable[[str], str] = str
         self._unheard: dict[str, bool] = {}  # no answer came; whether somebody has waited for it
-        self._waiting: dict[str, str] = {}  # texts for `idle`, by their key
+        self._waiting: dict[str, tuple[str, bool]] = {}  # for `idle`, by its key: a text, and is it of the talk
         self._begun = self._heard = clock()  # when it has answered last
         self._fails, self._last_fail, self._idle_from = 0, 0.0, 0.0
         self._spent = 0.0  # so long somebody has waited since `begin`
@@ -97,14 +108,27 @@ class Model:
             if key := _key(text):
                 self._learn(key, True)
 
-    def begin(self) -> None:
-        """A new message, or a new step of moss's own work: whoever waits for it waits `LONGEST` at most."""
+    def begin(self, names: Callable[[], Sequence[privacy.Name]]) -> None:
+        """A new message, or a new step of moss's own work: whoever waits for it waits `LONGEST` at most. `names`: the
+        list of the family as the filter for Claude has it. With another one a no to a text with roles is forgotten."""
         self._spent = 0.0
+        if self._path is None:
+            return
+        try:
+            known = tuple(names())
+        except ValueError:  # nobody can read the list, and nothing goes to Claude
+            known = ()
+        if self._names != (now := frozenset(known)):
+            self._names, self._with_roles = now, privacy.with_roles(known)
+            self._no_in_roles.clear()
 
     def is_yes(self, text: str) -> bool:
         """Does the model say that this very text has to stay here? Asked on the spot if it is not known."""
-        known = self._verdict(_key(text))
-        return (self._look(text) if known is None else known) is True
+        return self._says(text, is_talk=True)
+
+    def _says(self, text: str, *, is_talk: bool) -> bool:
+        known = self._verdict(text, is_talk=is_talk)
+        return (self._look(text, is_talk=is_talk) if known is None else known) is True
 
     def stays(self, text: str) -> bool:
         """Must this stay here? Without an answer it must if it is a part of something held back, or the other way
@@ -116,29 +140,29 @@ class Model:
         that is a yes one for each of them, up to the first yes."""
         new = []
         for text in dict.fromkeys(texts):
-            known = self._verdict(_key(text))
+            known = self._verdict(text, is_talk=False)
             if known:
                 return True
             if known is None:
                 new.append(text)
         whole = "\n".join(new)
-        if len(new) > 1 and not self.is_yes(whole):
-            return self._verdict(_key(whole)) is None and any(self._is_near(_key(text)) for text in new)
-        return any(map(self.stays, new))
+        if len(new) > 1 and not self._says(whole, is_talk=False):
+            return self._verdict(whole, is_talk=False) is None and any(self._is_near(_key(text)) for text in new)
+        return any(self._says(text, is_talk=False) or self.holds(text) for text in new)
 
     def which_stay(self, texts: Iterable[str]) -> frozenset[str]:
         """Those of these texts that must stay here, as `stays` says of each. What is new is asked about together, the
         first text first, and only if that is a yes each one alone: so they share the time that one message has."""
         texts = tuple(dict.fromkeys(texts))
-        new = [text for text in texts if self._verdict(_key(text)) is None]
+        new = [text for text in texts if self._verdict(text) is None]
         whole = "\n".join(new)
         if len(new) > 1 and not self.is_yes(whole):
-            return frozenset(text for text in texts if self._has_to_stay(_key(text)))
+            return frozenset(text for text in texts if self._has_to_stay(text))
         return frozenset(text for text in texts if self.stays(text))
 
-    def _has_to_stay(self, key: str) -> bool:
-        known = self._verdict(key)
-        return self._is_near(key) if known is None else known
+    def _has_to_stay(self, text: str) -> bool:
+        known = self._verdict(text)
+        return self._is_near(_key(text)) if known is None else known
 
     def tells(self, text: str) -> bool:
         """Does a text of moss name something that has to stay here, as a list does with the title of an appointment?
@@ -154,21 +178,20 @@ class Model:
     def holds(self, text: str) -> bool:
         """As `stays`, but without a question: what nobody has asked about is not held."""
         key = _key(text)
-        known = self._verdict(key)
-        return known is True or (known is None and key in self._unheard and self._is_near(key))
+        return key in self._yes or (key in self._unheard and self._verdict(text) is None and self._is_near(key))
 
     def said_yes(self, text: str) -> bool:
         """Has the model said so of this very text?"""
-        return self._verdict(_key(text)) is True
+        return _key(text) in self._yes
 
     def is_unsaid(self, text: str) -> bool:
         """There is such a model, but it has said nothing about this very text: it is loading, or does not answer."""
-        return self._path is not None and self._path.parent.is_dir() and self._verdict(_key(text)) is None
+        return self._path is not None and self._path.parent.is_dir() and self._verdict(text) is None
 
     def may_go(self, *texts: str) -> bool:
         """May these go along beside something else? While there is a model only what it has seen; it sees the rest
         later."""
-        known = {text: self._verdict(_key(text)) for text in texts}
+        known = {text: self._verdict(text, is_talk=False) for text in texts}
         if any(known.values()):
             return False
         new = [text for text, verdict in known.items() if verdict is None]
@@ -178,16 +201,18 @@ class Model:
         return not any(self._is_near(_key(text)) for text in new)
 
     def see_next(self, texts: Iterable[str]) -> None:
-        """As `see_later`, but before all that waits already: the next message may need it."""
+        """These of the talk, before all that waits already: the next message may need them."""
         before, self._waiting = self._waiting, {}
-        self.see_later(texts)
-        self._waiting |= {key: text for key, text in before.items() if key not in self._waiting}
+        self._queue(texts, is_talk=True)
+        self._waiting |= {key: one for key, one in before.items() if key not in self._waiting}
 
     def see_later(self, texts: Iterable[str]) -> None:
+        self._queue(texts, is_talk=False)
+
+    def _queue(self, texts: Iterable[str], *, is_talk: bool) -> None:
         for text in texts:
-            key = _key(text)
-            if len(self._waiting) < MOST and self._verdict(key) is None:
-                self._waiting.setdefault(key, text)
+            if len(self._waiting) < MOST and self._verdict(text, is_talk=is_talk) is None:
+                self._waiting.setdefault(_key(text), (text, is_talk))
 
     def judge(self, texts: Iterable[str], within: float) -> None:
         """As many of these as there is time for, now."""
@@ -195,16 +220,16 @@ class Model:
         for text in texts:
             if self._clock() >= end:
                 return
-            self.is_yes(text)
+            self._says(text, is_talk=False)
 
     def idle(self, stop: Callable[[], bool]) -> None:
         """One text that waits, while nobody else does: `stop` ends it."""
         while self._waiting and self._clock() >= self._idle_from:
-            key, text = next(iter(self._waiting.items()))
-            if self._verdict(key) is not None:
+            key, (text, is_talk) = next(iter(self._waiting.items()))
+            if self._verdict(text, is_talk=is_talk) is not None:
                 del self._waiting[key]
                 continue
-            if self._look(text, stop) in ("failed", "other"):  # behind all the others, and not at once
+            if self._look(text, stop, is_talk=is_talk) in ("failed", "other"):  # behind all the others, and not at once
                 self._idle_from = self._clock() + BACK_OFF
                 self._waiting[key] = self._waiting.pop(key)
             return
@@ -212,37 +237,46 @@ class Model:
     def has_waiting(self) -> bool:
         return bool(self._waiting)
 
-    def _verdict(self, key: str) -> bool | None:
-        """A yes counts for the very same text, a no for every part of it too. None: nobody has said anything yet."""
+    def _verdict(self, text: str, *, is_talk: bool = True) -> bool | None:
+        """A yes counts for the very same text, a no for every part of it too. None: nobody has said anything yet. For
+        the talk a no to a text as it stands counts only if there is no name in it: else it was another question."""
+        key = _key(text)
         if key in self._yes:
             return True
-        return False if key in self._no or any(key in seen for seen in self._no) or not key else None
+        if not key or any(key in seen for seen in self._no_in_roles):
+            return False
+        if key not in self._no and not any(key in seen for seen in self._no):
+            return None
+        return None if is_talk and self._with_roles(text) != text else False
 
     def _is_near(self, key: str) -> bool:
         """Is it a part of something held back, or the other way round? Only this decides if no answer comes."""
         return any(key in held or held in key for held in self._yes)
 
-    def _look(self, text: str, stop: Callable[[], bool] | None = None) -> bool | Lost:
+    def _look(self, text: str, stop: Callable[[], bool] | None = None, *, is_talk: bool) -> bool | Lost:
         """Ask piece by piece: a yes counts at once, and a second try begins where the first has ended. If somebody has
-        waited for this text in vain, the second try is short."""
+        waited for this text in vain, the second try is short. Only here the names of the talk become roles."""
         key = _key(text)
         end = self._spent + (HEALTH if self._unheard.get(key) else LONGEST)
+        has_roles = False
         for piece in _pieces(text):
-            known = self._verdict(_key(piece))
+            read = self._with_roles(piece) if is_talk else piece
+            has_roles |= read != piece
+            known = self._verdict(piece, is_talk=is_talk)
             if known is None:
-                question = {"was": "gesundheit", "text": piece}
-                answer = self._ask(question, _time_for(piece), stop, LONGEST if stop else end - self._spent)
+                question = {"was": "gesundheit", "text": read}
+                answer = self._ask(question, _time_for(read), stop, LONGEST if stop else end - self._spent)
                 if not isinstance(answer, dict):
                     if stop is None:
                         _remember(self._unheard, key, answer == "failed")
                     return answer
-                known = self._learn(_key(piece), answer["ja"])
+                known = self._learn(_key(piece), answer["ja"], in_roles=read != piece)
             if known:
                 return self._learn(key, True)
-        return self._learn(key, False)
+        return self._learn(key, False, in_roles=has_roles)
 
-    def _learn(self, key: str, is_yes: bool) -> bool:
-        _remember(self._yes if is_yes else self._no, key, None)
+    def _learn(self, key: str, is_yes: bool, *, in_roles: bool = False) -> bool:
+        _remember(self._yes if is_yes else self._no_in_roles if in_roles else self._no, key, None)
         self._waiting.pop(key, None)
         self._unheard.pop(key, None)
         return is_yes

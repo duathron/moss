@@ -55,7 +55,6 @@ from moss.cli_text import (
     BACK_HINT,
     ENTRY_FAILED_TEXT,
     LATER_FAILED_TEXT,
-    NOTHING_OPEN_TEXT,
     STILL_ASKED_TEXT,
     quote,
 )
@@ -1910,7 +1909,7 @@ def _answer_short(desk: _Desk, short: _Short, last: receipt.LastText | None, *, 
     if form != "done":
         waiting = [one for one in waiting if one.kind != "rhythm"]
     if not waiting:
-        return NOTHING_OPEN_TEXT if form == "done" else None
+        return chat_plans.nothing_waits(desk.conn, desk.me, desk.now) if form == "done" else None
     if len(waiting) == 1 and form != "give" and last is not None and kind in ("rhythm", "followup"):
         if last.number == waiting[0].number:
             return _settled(desk, piece, waiting[0])

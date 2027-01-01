@@ -417,8 +417,8 @@ COMMANDS = {
     "37 wartet": "Unter 37 finde ich keinen offenen Schritt.",
     "vorbereiten 14: Einladung": "Unter 14 finde ich keinen offenen Plan.",
     "Erinnere mich morgen um 15 Uhr an das Paket": "Soll ich dich am Sa, 16.01.2027 um 15:00 Uhr an „das Paket“ ",
-    "erledigt": cli_text.NOTHING_OPEN_TEXT,
-    "später": cli_text.NOTHING_OPEN_TEXT,
+    "erledigt": cli_text.NO_ALARM_OPEN_TEXT,  # the proposal of the first line still waits
+    "später": cli_text.NO_ALARM_OPEN_TEXT,
     "Papiermüll jeden Mittwoch": "„Papiermüll“, jeden Mittwoch",
     "Regel: …": "Wie heißt eure Regel?",
     "Kopf leeren: Turnbeutel, Geschenk": "Das ist alles neu für mich:",

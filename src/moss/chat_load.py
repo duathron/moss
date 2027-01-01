@@ -22,7 +22,7 @@ from moss.cli_text import quote
 from moss.keep import Done
 from moss.memory import Gathered, Plan, PutOff
 from moss.scheduler import TZ
-from moss.structure import Part, message, numbered
+from moss.structure import Part, below, message, numbered
 
 WEEK: Final = timedelta(days=7)
 NOTHING_TEXT: Final = (
@@ -112,7 +112,9 @@ def claim(
             raise RuntimeError("nothing to ask about")
         which = "diesen Schritt" if len(moves) == 1 else f"diese {len(moves)}"
         lines.append(f"Soll ich {which} verschieben?")
-    return message("", lines) if any(isinstance(one, Part) for one in lines) else "\n".join(map(str, lines))
+    said = message("", lines) if any(isinstance(one, Part) for one in lines) else "\n".join(map(str, lines))
+    is_empty = NOTHING_TEXT in lines  # on a full day a proposal can wait too
+    return below(said, chat_plans.waiting_text(chat_plans.waiting(conn, member_id, now)) if is_empty else "")
 
 
 def answered(conn: sqlite3.Connection, member_id: int, done: Done, now: int) -> str:

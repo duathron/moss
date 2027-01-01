@@ -41,7 +41,17 @@ from moss import (
     structure,
     thinking,
 )
-from moss.cli_text import BACK_HINT, DAMAGED_TEXT, ENTRY_FAILED_TEXT, NOT_OPEN_TEXT, UNKNOWN_TEXT, UNSEEN_TEXT, quote
+from moss.cli_text import (
+    BACK_HINT,
+    DAMAGED_TEXT,
+    ENTRY_FAILED_TEXT,
+    NO_ALARM_OPEN_TEXT,
+    NOT_OPEN_TEXT,
+    NOTHING_OPEN_TEXT,
+    UNKNOWN_TEXT,
+    UNSEEN_TEXT,
+    quote,
+)
 from moss.memory import Fact, Plan, Step
 from moss.portions import lettered, open_letters
 from moss.scheduler import TZ
@@ -305,7 +315,8 @@ _ALSO_A_COMMAND: Final = re.compile(
 # The headings of the briefings and of "Land unter", and the question `ASK_WHO_TAKES`.
 _LIKE_A_HEADING: Final = re.compile(
     r"wer uebernimmt \d|\A\W*(?:(?:heute )?noch offen|ueberfaellig|heute dran|das braucht euch noch|gut zu wissen"
-    r"|laeuft schon|termine|ausserdem|vorrat|das muss bleiben|was diese woche zusammenhaengt)\W*\Z"
+    r"|laeuft schon|termine|ausserdem|vorrat|das muss bleiben|was diese woche zusammenhaengt"
+    r"|diese vorschlaege warten noch auf deine antwort)\W*\Z"
 )
 
 
@@ -4282,6 +4293,62 @@ def _overview(conn: sqlite3.Connection, member_id: int, now: int) -> str:
     if sum(len(part.lines) for part in parts) == 1:
         return f"{parts[0].heading}: {parts[0].lines[0]}\n{how}."
     return structure.message("", parts, how)
+
+
+WAITS_HEAD: Final = "Diese Vorschläge warten noch auf deine Antwort"
+WAITS_LINE: Final = "Ein Vorschlag wartet noch auf deine Antwort: {title}."
+# No `ja` here: beside a bare title nobody knows what they agree to.
+WAITS_PLAN: Final = "Mehr dazu: {show}. Nicht mehr nötig: {no}"
+WAITS_OTHER: Final = "Was ich mir merken soll, zeigt: Was weißt du?"
+MOST_WAITING: Final = 5
+
+
+def waiting(conn: sqlite3.Connection, member_id: int, now: int) -> list[memory.Entry]:
+    """The one source for what waits for the yes or no of this parent. Whoever answers what is open or due asks here
+    before it says that there is nothing. Plans come first.
+
+    Only what moss has shown to this parent, or named in a week: of anything else nobody hears here."""
+    named = {n for n, day in memory.marks(conn, member_id, "announced").items() if day[:1].isdecimal()}
+    known, found = named | memory.marks(conn, member_id, "shown").keys(), list[memory.Entry]()
+    kinds: tuple[memory.Kind, ...] = ("plan", "fact", "rhythm", "stock")  # a word asks another question
+    for entry in (e for kind in kinds for e in memory.entries(conn, member_id, kind, "proposed") if e.id in known):
+        plan = entry.content
+        if confirm.can_answer(entry, plan, now) if isinstance(plan, Plan) else memory.is_open(entry, now):
+            found.append(entry)
+    return found
+
+
+def waiting_text(found: Sequence[memory.Entry]) -> str:
+    """These of `waiting`, as a part of its own below an answer. Empty if there is none."""
+    if not found:
+        return ""
+    is_list = len(found) > 1
+
+    def title(entry: memory.Entry) -> str:
+        text = memory.label(entry.content)
+        if not isinstance(entry.content, Plan):
+            return numbered(unmarked(text) if is_list else quote(text), entry.id)
+        return numbered((in_a_list if is_list else in_a_sentence)(text, entry.content), entry.id)
+
+    more, how = len(found) - MOST_WAITING, []
+    if isinstance(first := found[0].content, Plan):
+        show = _cmd("zeig") if more > 0 else _cmd("zeig", found[0].id)
+        how.append(WAITS_PLAN.format(show=show, no=_cmd("nein", found[0].id)))
+    if not isinstance(first, Plan) or not isinstance(found[-1].content, Plan):  # plans come first
+        how.append(WAITS_OTHER)
+    hint = ". ".join(how)
+    if not is_list:
+        return f"{WAITS_LINE.format(title=title(found[0]))}\n{hint}"
+    lines = [title(entry) for entry in found[:MOST_WAITING]]
+    if more > 0:
+        lines.append(f"und {more} weitere")
+    return structure.message("", [structure.Part(WAITS_HEAD, lines)], hint)
+
+
+def nothing_waits(conn: sqlite3.Connection, member_id: int, now: int) -> str:
+    """The reply to a receipt if no reminder waits for one."""
+    waits = waiting_text(waiting(conn, member_id, now))
+    return below(NO_ALARM_OPEN_TEXT, waits) if waits else NOTHING_OPEN_TEXT
 
 
 def _newer_number(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:

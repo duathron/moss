@@ -8,6 +8,7 @@ lasts, and what there is about a person or a thing.
   answer here takes into account, the message goes on (`_is_understood`, for every form).
 - Everything is read as the parent who asks, and every number is counted from that. So an answer is letter by letter the
   same as if what is private to the other parent did not exist.
+- It never says so while a proposal waits for this parent and the answer could be about it (`_Reader.waiting`).
 - moss knows only what was entered: "bei mir steht nichts", never that somebody is free.
 - Who has finished a step is not known here, and for a finished one its owner is not named either.
 """
@@ -51,10 +52,13 @@ MOST_HITS: Final = 5  # for "Wann ...?" and "Wer ...?"
 
 NOTHING_ON_TEXT: Final = "Am {day} steht bei mir nichts."
 NOTHING_IN_TEXT: Final = "Von {first} bis {last} steht bei mir nichts."
+NO_DATE_ON_TEXT: Final = "Am {day} steht bei mir kein Termin und kein Schritt."  # if a proposal waits
+NO_DATE_IN_TEXT: Final = "Von {first} bis {last} steht bei mir kein Termin und kein Schritt."
 NOTHING_ABOUT_TEXT: Final = "Zu {name} steht bei mir nichts."
 NOTHING_AHEAD_TEXT: Final = "Zu {name} steht bei mir nichts an."
 NOTHING_OPEN_TEXT: Final = "Bei mir ist gerade nichts offen."
 NOTHING_OVERDUE_TEXT: Final = "Bei mir ist nichts überfällig."
+NO_STEP_LATE_TEXT: Final = "Kein Schritt ist überfällig."
 STILL_OPEN_TEXTS: Final = (
     "1 Schritt ist noch von früher da, alle zeigt: Was ist offen?",
     "{n} Schritte sind noch von früher da, alle zeigt: Was ist offen?",
@@ -505,6 +509,25 @@ class _Reader:
             *self.steps(),
         ]
 
+    def waiting(self, query: _Query | None = None, days: Days | None = None) -> list[Entry]:
+        """The proposals that wait for this parent. `query`: only those about it. `days`: all if today is one of them,
+        else those with a step on one of them."""
+        found = []
+        for entry in chat_plans.waiting(self.conn, self.me, self.now):
+            steps = entry.content.steps if isinstance(entry.content, Plan) else ()
+            about = " ".join((memory.label(entry.content), *(step.text for step in steps)))
+            is_then = days is None or days[0] <= self.today <= days[1]
+            if (query is None or _is_about(query, about)) and (
+                is_then or (days is not None and any(days[0] <= step.due_on <= days[1] for step in steps))
+            ):
+                found.append(entry)
+        return found
+
+    def nothing(self, text: str, instead: str) -> str:
+        """`text` says that there is nothing. `instead` stands above the proposals if some wait."""
+        waits = chat_plans.waiting_text(self.waiting())
+        return below(instead, waits) if waits else text
+
     def is_other_parent(self, word: str) -> bool:
         others = [one for (one,) in self.conn.execute("SELECT id FROM member WHERE id <> ?", (self.me,))]
         return any(word in chat_plans._words(self._names_of(store.person_of(self.conn, one))) for one in others)
@@ -666,6 +689,13 @@ def _days_text(
         placed[day] = [one for one in placed[day] if not (one.is_plan and one.about in titles)]  # not twice in a line
         placed[day].sort(key=lambda one: (one.is_step, *_by_time(one)))
         found += [(day, one) for one in placed[day]]
+    told = {one.number for _, one in found if one.is_proposed}
+    waits = chat_plans.waiting_text([one for one in reader.waiting(query, days) if one.id not in told])
+    no_more = "" if waits else NO_MORE_TEXT
+    if not found and waits:
+        text = NO_DATE_ON_TEXT if first == last else NO_DATE_IN_TEXT
+        text = text.format(day=reader.day(first), first=reader.day(first), last=reader.day(last))
+        return below("" if query is not None else text, *reader.calendar(days), waits)
     if not found:
         text = (
             NOTHING_ON_TEXT.format(day=reader.day(first))
@@ -680,7 +710,8 @@ def _days_text(
     if len(found) == 1:
         head = "" if first == last else f"{reader.day(first)} bis {reader.day(last)}:"
         [(day, one)] = found
-        return below(head, f"{reader.day(day)}: {_on_day(reader, one, day)}", NO_MORE_TEXT, *reader.calendar(days))
+        said = f"{reader.day(day)}: {_on_day(reader, one, day)}"
+        return below(head, said, no_more, *reader.calendar(days), waits)
     shown = found if is_whole else found[:MOST_ON_DAYS]
     parts = [
         structure.Part(
@@ -691,8 +722,8 @@ def _days_text(
     ]
     head = briefing._long_day(first, reader.today) if first == last else briefing._span(first, last, reader.today)
     more = len(found) - len(shown)
-    below_it = [MORE_TEXT.format(n=more) if more else NO_MORE_TEXT, *reader.calendar(days)]
-    return structure.message(head, [*parts, "\n".join(below_it)])
+    below_it = [MORE_TEXT.format(n=more) if more else no_more, *reader.calendar(days)]
+    return below(structure.message(head, [*parts, "\n".join(filter(None, below_it))]), waits)
 
 
 def _dated(reader: _Reader, thing: _Thing, *, note: bool = False, asks_who: bool = False) -> str:
@@ -758,6 +789,8 @@ def _nothing(
     reader: _Reader, typed: str, query: _Query, things: Sequence[_Thing], text: str, *, is_past: bool = False
 ) -> str | None:
     """None for "Turnen und Schwimmen": moss has looked for one thing with that name, and nobody meant that."""
+    if waits := chat_plans.waiting_text(reader.waiting(query)):
+        return waits
     if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = text.format(name=query.shown)
@@ -792,6 +825,8 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
     if still or done:
         lines = _cut([_dated(reader, one, asks_who=True) for one in still or done], MOST_HITS)
         return structure.laid_out([structure.Part("", lines)])
+    if waits := chat_plans.waiting_text(reader.waiting(query)):
+        return waits
     if _is_several(typed) or _is_odd(reader, query, strict=False):
         return None
     nothing = NO_OPEN_STEP_TEXT.format(name=query.shown)
@@ -799,15 +834,18 @@ def _who_text(reader: _Reader, typed: str, query: _Query, days: Sequence[Days]) 
 
 
 def _open_text(reader: _Reader, *, overdue: bool) -> str:
-    """All of them: a briefing that has left some out says so. Only a deadline is overdue, as in the briefings."""
+    """All of them: a briefing that has left some out says so. Only a deadline is overdue, as in the briefings. Below
+    them what waits for a yes or no."""
+    waits = chat_plans.waiting_text(reader.waiting())
     steps = sorted((one for one in reader.steps() if one.is_current), key=_by_day)
     if not overdue:
-        return _listed(reader, "Alles Offene", steps) or NOTHING_OPEN_TEXT
+        return below(_listed(reader, "Alles Offene", steps), waits) or NOTHING_OPEN_TEXT
     old = [one for one in steps if one.first < reader.today]
     fixed = [one for one in old if one.is_fixed]
     still = len(old) - len(fixed)
     more = STILL_OPEN_TEXTS[still > 1].format(n=still) if still else ""
-    return below(_listed(reader, "Überfällig", fixed) or NOTHING_OVERDUE_TEXT, more)
+    nothing = NO_STEP_LATE_TEXT if waits else NOTHING_OVERDUE_TEXT
+    return below(_listed(reader, "Überfällig", fixed) or nothing, more, waits)
 
 
 def _listed(reader: _Reader, heading: str, things: Sequence[_Thing]) -> str:
@@ -886,6 +924,8 @@ def _missing_text(reader: _Reader, query: _Query) -> str | None:
     still = sorted((one for one in steps if one.is_current), key=_by_day)
     if still:
         return structure.laid_out([structure.Part("", _cut([_dated(reader, one) for one in still]))])
+    if waits := chat_plans.waiting_text(reader.waiting(query)):
+        return waits
     is_there = steps or any(_is_about(query, one.about, one.beside) for one in reader.plans())
     return NO_OPEN_STEP_TEXT.format(name=query.shown) if is_there else None
 
@@ -1032,6 +1072,8 @@ def _ready_text(
     told = [e for e in told if _is_about(subject, reader._names_of(e.id))]
     answers = _answered(reader, subject)
     if not (events or plans or steps or thoughts or told or answers):
+        if waits := chat_plans.waiting_text(reader.waiting(subject)):
+            return waits
         if _is_odd(reader, subject, strict=True):
             return None  # "Ist der Termin für Mika bestätigt?": a word that nothing here is about
         name = query if wanted is None else _query(typed, reader) or query
@@ -1092,6 +1134,7 @@ NOTHING_THEN_TEXT: Final = "Am {day} steht dazu nichts."
 NOTHING_BETWEEN_TEXT: Final = "Von {first} bis {last} steht dazu nichts."
 FIRST_TEXT: Final = "Das ist jetzt am dringendsten"
 NOTHING_FIRST_TEXT: Final = "Gerade ist bei mir nichts dringend."
+NO_STEP_FIRST_TEXT: Final = "Kein Termin und kein Schritt ist gerade dringend."
 MORE_TODAY_TEXTS: Final = (
     "Heute ist noch 1 Sache mehr dran oder überfällig, alles zeigt: Was ist heute?",
     "Heute sind noch {n} Sachen mehr dran oder überfällig, alles zeigt: Was ist heute?",
@@ -1101,6 +1144,7 @@ NOTHING_MISSED_TEXT: Final = "Von gestern ist bei dir nichts liegen geblieben."
 NOTHING_MISSED_BOTH_TEXT: Final = "Von gestern ist bei euch beiden nichts liegen geblieben."
 FREE_TEXT: Final = "Das macht noch niemand"
 NOTHING_FREE_TEXT: Final = "Gerade ist bei mir nichts frei."
+NO_STEP_FREE_TEXT: Final = "Kein Schritt ist gerade frei."
 TAKE_TEXT: Final = "Übernehmen: ich {number}"
 NO_COUNT_TEXT: Final = "Wer was gemacht hat, zähle ich nicht."
 NOTHING_TO_SHARE_TEXT: Final = "Zu verteilen ist gerade nichts."
@@ -1175,7 +1219,8 @@ def _first_text(reader: _Reader, _: re.Match[str]) -> str:
     rest = [one for one in steps if one not in due and one not in coming and not one.is_waiting]
     found = [*due, *sorted(coming, key=_by_day), *rest][:MOST_FIRST]
     if not found:
-        return "\n".join([NOTHING_FIRST_TEXT, *reader.calendar((today, last))])
+        unread = reader.calendar((today, last))
+        return reader.nothing("\n".join([NOTHING_FIRST_TEXT, *unread]), "\n".join([NO_STEP_FIRST_TEXT, *unread]))
     more = len(due) - MOST_FIRST
     unread = briefing.calendar_text(reader.conn, reader.me, reader.here)
     first = structure.Part(FIRST_TEXT, [_dated(reader, _in_a_list(one)) for one in found])
@@ -1215,7 +1260,7 @@ def _relieve_text(reader: _Reader, asked: re.Match[str]) -> str | None:
         return None
     free = [one for one in _still_of_use(reader) if one.owner == "open" and not (one.is_private or one.is_waiting)]
     if not free:
-        return NOTHING_FREE_TEXT
+        return reader.nothing(NOTHING_FREE_TEXT, NO_STEP_FREE_TEXT)
     lines = _cut([_dated(reader, one) for one in free], MOST_FIRST)
     return structure.message("", [structure.Part(FREE_TEXT, lines)], TAKE_TEXT.format(number=free[0].number))
 
@@ -1227,7 +1272,7 @@ def _shared_out_text(reader: _Reader, _: re.Match[str]) -> str:
         if not one.is_private:
             taken.setdefault(one.owner, []).append(one)
     if not taken:
-        return f"{NO_COUNT_TEXT} {NOTHING_TO_SHARE_TEXT}"
+        return reader.nothing(f"{NO_COUNT_TEXT} {NOTHING_TO_SHARE_TEXT}", f"{NO_COUNT_TEXT} {NO_STEP_FREE_TEXT}")
     heads = {"me": "Du", "both": "Ihr beide", "open": "Noch niemand"}
     lines = []
     for owner in sorted(taken, key=lambda one: (one == "open", one == "both", one != "me")):

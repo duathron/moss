@@ -159,12 +159,19 @@ STAYS_HERE_LONG_TEXT = (
     "einem eigenen Satz, woran ich dich wann erinnern soll."
 )
 # the same, if only the small model has said so and the parent may decide otherwise
-RELEASE_TEXT = "Das könnte um Gesundheit oder Betreuung gehen, darum bleibt es hier. Soll ich trotzdem Claude fragen?"
+RELEASE_TEXT = (
+    "Das könnte um Gesundheit oder Betreuung gehen, darum schicke ich es nicht an Claude. Notiert ist noch nichts. "
+    "Soll ich Claude trotzdem fragen?"
+)
 # beside another question: its "ja" is not for this
-RELEASE_HINT = "An Claude habe ich das nicht geschickt. Soll ich doch, schreib: frag Claude"
+RELEASE_HINT = (
+    "An Claude habe ich das nicht geschickt, und notiert ist noch nichts. "
+    "Soll Claude es doch lesen, schreib: frag Claude"
+)
 RELEASE_KEPT_TEXT = "Gut, es bleibt hier."
 RELEASE_LATE_TEXT = "Deine Nachricht ist hier geblieben. Schick sie mir bitte noch einmal."
 RELEASE_REFUSED_TEXT = "Das muss doch hier bleiben, ich habe es nicht an Claude geschickt."
+RELEASE_OVER_TEXT = "Was du freigegeben hattest, bleibt ab jetzt wieder hier."
 RELEASE_NOTHING_TEXT = "Gerade gibt es keine Nachricht, die ich Claude noch zeigen könnte."
 HOUR_OR_HOUSE_TEXT = (
     "„{number}“: Ist das eine Uhrzeit oder eine Hausnummer? Weil ich es nicht weiß, schicke ich "

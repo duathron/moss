@@ -32,6 +32,10 @@ def days(text: str) -> set[str]:
         ("heut abend", "02-11"),
         ("ich hab 3 kuchen und 20 teller", ""),
         ("das erste ist erledigt, das mache ich so um den kuchen", ""),
+        ("voriges jahr, letzten freitag und vor zwei wochen", ""),  # over
+        ("letzte woche war voll, am freitag geht es", "02-12"),
+        ("nach dem wochenende", "02-15"),
+        ("am 11.", "02-11 03-11"),  # said on the 11th
     ],
 )
 def test_the_days_in_a_message(text: str, wanted: str) -> None:

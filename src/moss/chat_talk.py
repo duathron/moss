@@ -749,7 +749,9 @@ KEPT_FOR: Final = 14 * 86400
 _NOT_ANY_MORE: Final = re.compile(r"zurueck|nein(?: danke)?|(?:nein )?(?:lieber )?doch nicht")
 _PLAN_THAT: Final = re.compile(r"(?:bitte )?plane? (?:das|es)\b(?: \w+){0,5}\W*\Z")
 _FORGET_THAT: Final = re.compile(
-    r"(?:nein )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)(?: (?:bitte|wieder|doch))*"
+    r"(?:nein |ach )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)"
+    r"(?: (?:bitte|wieder|doch|einfach|lieber))*"
+    r"(?: (?:das |es )?(?:hat sich (?:schon |eh )?erledigt|ist (?:schon |eh )?(?:erledigt|egal)|passt schon))?"
 )
 
 

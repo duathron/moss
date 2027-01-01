@@ -312,16 +312,41 @@ def _name(act: Act, desk: Desk) -> str:
     """With its plan, day and time if something else of this parent has the same words: the line is all they read."""
     if act.thing is None:
         return quote(act.text)
-    mine = (act.thing.kind, act.thing.number)
-    twins = [
-        one for key, one in desk.things.items() if key != mine and one.text.casefold() == act.thing.text.casefold()
-    ]
-    if not twins:
+    if not (twins := namesakes(act.thing, desk)):
         return quote(act.thing.text)
     which = _which(act.thing, desk)
     if act.thing.kind not in ("proposal", "appointment") and which in [_which(one, desk) for one in twins]:
         which = f"{which}, Nummer {act.thing.number}".removeprefix(", ")
     return f"{quote(act.thing.text)} ({which})" if which else quote(act.thing.text)
+
+
+def namesakes(thing: Thing, desk: Desk) -> list[Thing]:
+    """What else is open for this parent and has the same words."""
+    mine, said = (thing.kind, thing.number), thing.text.casefold()
+    return [one for key, one in desk.things.items() if key != mine and one.text.casefold() == said]
+
+
+# What takes a thing away. Of two with the same words the wrong one would be gone
+ENDING: Final = ({"erledigt"}, {"streichen", "ablehnen"})
+
+
+def taken_for(act: Act, desk: Desk) -> list[Thing]:
+    """What this operation could mean instead, if it takes a thing away. A reminder of a step is no second one: it is
+    about the same."""
+    ends = next((names for names in ENDING if act.name in names), None)
+    if act.thing is None or ends is None:
+        return []
+    is_alarm = act.thing.kind == "alarm"
+    return [
+        one
+        for one in namesakes(act.thing, desk)
+        if (one.kind == "alarm") is is_alarm and any((name, one.kind) in ROWS for name in ends)
+    ]
+
+
+def names_apart(things: Iterable[Thing], desk: Desk) -> list[str]:
+    """Each with its plan, its day and its time."""
+    return list(dict.fromkeys(_name(Act("", one), desk) for one in things))
 
 
 def _which(thing: Thing, desk: Desk) -> str:
@@ -968,6 +993,43 @@ def row_of(act: Act) -> Row:
 def line(act: Act, desk: Desk) -> str:
     """What the parent reads before the yes."""
     return row_of(act).line(act, desk)
+
+
+def replaced(acts: Iterable[Act], desk: Desk) -> dict[int, Act]:
+    """Somebody is away, and a new absence of the same person has one of those days: it takes the place of the old one.
+    By the number of the old one what is new."""
+    return {
+        one.number: act
+        for act in acts
+        if act.name == "abwesend" and act.day is not None
+        for one in desk.things.values()
+        if one.kind == "absence" and (act.who or "me") in (one.owner, "both") and one.day is not None
+        if one.day <= (act.last or act.day) and act.day <= (one.last or one.day)
+    }
+
+
+def _stands_alone(act: Act, olds: Mapping[int, Act]) -> bool:
+    return act.thing is None or act.thing.kind != "absence" or act.thing.number not in olds
+
+
+def lines(acts: Sequence[Act], desk: Desk) -> tuple[str, ...]:
+    """What the parent reads of all of them. An absence that is changed is one line and not two."""
+    olds = replaced(acts, desk)
+    found = []
+    for act in acts:
+        if not _stands_alone(act, olds):
+            continue
+        gone = [one.thing for one in acts if one.thing and not _stands_alone(one, olds)]
+        was = [one for one in gone if olds[one.number] == act]
+        days = [" bis ".join(_day(day, desk) for day in dict.fromkeys((one.day, one.last)) if day) for one in was]
+        found.append(line(act, desk) + (f", statt bisher {' und '.join(days)}" if days else ""))
+    return tuple(found)
+
+
+def has_final(acts: Sequence[Act], desk: Desk) -> bool:
+    """Is one of them final? Not the old absence: the parent changes it and does not lose it."""
+    olds = replaced(acts, desk)
+    return any(is_final(act, desk) for act in acts if _stands_alone(act, olds))
 
 
 def is_final(act: Act, desk: Desk) -> bool:

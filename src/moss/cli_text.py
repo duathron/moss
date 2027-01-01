@@ -230,6 +230,9 @@ QUOTED_SEVERAL_TEXT = (
     "es ohne Zitat, dann nehme ich die letzte."
 )
 WHAT_HOUR_TEXT = "Um wie viel Uhr? Zum Beispiel: um 9"
+WHICH_TEXT = "Welches meinst du: {things}?"  # two things have the same name
+# instead of an answer of Claude that says something nobody knows
+NOT_SURE_TEXT = "Da bin ich mir nicht sicher. Sag mir bitte noch etwas genauer, was du meinst."
 TWO_REMINDERS_TEXT = (
     "Das sind zwei Erinnerungen, ich kann nur eine auf einmal. Schick sie mir bitte einzeln, "
     "gespeichert ist noch nichts."

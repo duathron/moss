@@ -152,6 +152,7 @@ _SPOKEN: Final = (
     cli_text.DROPPED_PREFIX,
     cli_text.NO_TIME_TEXT,
     cli_text.WHAT_HOUR_TEXT,
+    cli_text.NOT_SURE_TEXT,
     cli_text.TWO_REMINDERS_TEXT,
     cli_text.NO_TEXT_TEXT,
     cli_text.FORGOTTEN_TEXT,

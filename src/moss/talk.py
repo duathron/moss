@@ -46,7 +46,7 @@ from moss import (
     words,
 )
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
-from moss.cli_text import WHAT_HOUR_TEXT
+from moss.cli_text import NOT_SURE_TEXT, WHAT_HOUR_TEXT, WHICH_TEXT
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
@@ -389,7 +389,8 @@ class Talk:
     """`text`: what Claude says, None if it was dropped or there is none. `acts`: what one yes would do, all of it or
     nothing, and `lines` what the parent reads of it, one each. `plan`: something new that needs steps; it goes the way
     of "Soll ich da mitdenken?" and never stands beside `acts`. `open`: words of this message that nobody has dealt
-    with. `dropped`: what was thrown away and why, without a word of the parent. `own`: see `note`."""
+    with. `dropped`: what was thrown away and why, without a word of the parent. `own`: as in `Turn`, None if `text` is
+    a sentence of the code."""
 
     text: str | None
     acts: tuple[Act, ...]
@@ -397,7 +398,7 @@ class Talk:
     plan: Act | None
     open: tuple[str, ...]
     dropped: tuple[str, ...]
-    own: tuple[str, ...]
+    own: tuple[str, ...] | None
     desk: Desk
 
 
@@ -405,13 +406,16 @@ class Talk:
 class NoTalk:
     """`reason`: one of `brain.REASONS`. `was_asked`: a request has left, or the door has refused it. Then nobody asks
     once more for this message. `may_release`: every rule of the code lets it go, only the small model does not. Then
-    the parent may."""
+    the parent may. `says`: Claude has read the message and wanted nothing done, but its text said something that nobody
+    knows. moss says this then, unless the code can make something of the message."""
 
     reason: str
     was_asked: bool = field(default=False, compare=False)
     may_release: bool = field(default=False, compare=False)
+    says: str = field(default="", compare=False)
 
 
+_BESIDE: Final = "antwort: beside a dropped one"
 _NO_TIME: Final = "erinnern: without zeit"  # the one thing that moss can ask for itself
 
 
@@ -427,18 +431,36 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     dropped: list[str] = []
     acts: list[Act] = []
     lost: list[str] = []  # the words of the parent for what was dropped
+    unasked: list[str] = []  # the same for what nobody has asked for: no word of the text is about it
+    changed: list[tuple[dict, int]] = []  # an absence nobody has named, and its number
     wanted = data["vorschlag"]
     for one in wanted[:MOST_ACTS]:
         act = _lost_time(one, wanted, made, known, desk.now) or _act(one, made, desk, known)
+        if isinstance(act, Act) and act.name in _NEW and not _is_wanted(made, known):
+            dropped.append(f"{act.name}: nobody has asked")
+            unasked.append(_words_for(one, made))
+            continue
         why = act if isinstance(act, str) else operations.misfit(act, acts)
         if isinstance(act, Act) and why is None:
             acts.append(act)
             continue
+        if why == "not named" and (thing := made.thing(one["sache"])) is not None and thing.kind == "absence":
+            changed.append((one, thing.number))
+            continue
         dropped.append(f"{one['art']}: {why}")
         lost += [] if why == "twice" else [_words_for(one, made)]
+    olds = operations.replaced(acts, desk)
+    for one, number in changed:
+        if number not in olds:
+            dropped.append(f"{one['art']}: not named")
+            lost.append(_words_for(one, made))
     if len(wanted) > MOST_ACTS:
         dropped.append("vorschlag: too many")
         lost.append(made.parent[0])
+    acts = [act for act in acts if act.thing is None or act.thing.kind != "absence" or act.thing.number not in olds]
+    if which := _which_one(acts, made, desk, known):
+        return Talk(which, (), (), None, (), (*dropped, "vorschlag: two with this name"), None, desk)
+    acts = [*(operations.Act("streichen", desk.things["absence", number]) for number in olds), *acts]
     plans = [act for act in acts if act.name == operations.THINK_ALONG]
     acts = [act for act in acts if act.name != operations.THINK_ALONG]
     plan = plans[0] if plans and not acts else None
@@ -450,23 +472,75 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     dropped += ["offen: not in the message"] * pieces.count(None)
     left = [*(piece for piece in pieces if piece), *lost]
     if lost:  # the text may speak of it as if it were there
-        text, fault = None, "beside a dropped one" if data["antwort"].strip() else None
+        text, fault = None, _BESIDE.removeprefix("antwort: ") if data["antwort"].strip() else None
         left = left if acts or plan else []
         if dropped == [_NO_TIME] and not left:
             text = WHAT_HOUR_TEXT
     else:
         text, fault = _text(data["antwort"], made, desk, known, acts, plan)
     dropped += [f"antwort: {fault}"] if fault else []
+    if text is None and not (acts or plan or lost):
+        left += unasked
+    own_words = () if text is None else tuple(sorted(privacy.own_words(made.filtered, data["antwort"])))
     return Talk(
         text,
         tuple(acts),
-        tuple(operations.line(act, desk) for act in acts),
+        operations.lines(acts, desk),
         plan,
         tuple(dict.fromkeys(left)),
         tuple(dropped),
-        () if text is None else tuple(sorted(privacy.own_words(made.filtered, data["antwort"]))),
+        None if text == WHAT_HOUR_TEXT else own_words,
         desk,
     )
+
+
+_NEW: Final = frozenset({"erinnern", "eintragen"})
+_ASKS: Final = re.compile(  # in the form of `chat_plans.key`
+    r"erinner\w*|(?:ein)?trag\w*|eintrag\w*|termin\w*|kalender|bescheid|vergiss|vergess\w*|denk|dran|daran|merke?n?"
+    r"|notier\w*|(?:auf)?schreib\w*|meld\w*|weck\w*|planen?|bitte|will|wollen|moechten?|muss|muesst?en|solle?n?|sollten?"
+    r"|brauche?n?"
+)
+_ASKS_TYPED: Final = ("erinnere", "erinner", "eintragen", "termin", "kalender", "bescheid", "vergessen", "notiere")
+
+
+def _is_wanted(made: Request, known: talk_check.Known) -> bool:
+    """Has this parent asked for something new with a day? They have named one that is not over, in this talk, or the
+    message asks or says what has to be done, or it answers a question of moss. "voriges mal hatten wir beim camping
+    kein licht" does nothing of it."""
+    if known.is_day_named or made.last.endswith("?"):
+        return True
+
+    def asks(word: str) -> bool:
+        is_typo = len(word) > 4 and any(chat_plans._is_slip(word, meant) for meant in _ASKS_TYPED)
+        return is_typo or _ASKS.fullmatch(word) is not None
+
+    return any(asks(chat_plans.key(word)) for word in _letters(made.parent[0]))
+
+
+def _which_one(acts: Sequence[Act], made: Request, desk: Desk, known: talk_check.Known) -> str | None:
+    """The question of moss if an operation takes one of two things with the same words away and the parent has not said
+    which. Then nothing of the proposal counts. An answer to that question is not asked about once more."""
+    if made.last.startswith(WHICH_TEXT.partition("{")[0]):
+        return None
+    message = made.parent[0]  # "erledigt" alone is about what stands right above it
+    names_one = any(talk_check.names_it(message, [thing.text]) for _, thing in made.listed)
+    told = message if names_one else f"{message}\n{made.last}"
+    numbers = known.numbers[0]
+    days = when.read(told, desk.now).days
+
+    def marks(thing: operations.Thing) -> int:
+        title = _title(thing) if thing.kind == "step" else ""
+        is_numbered = thing.number in numbers[thing.kind == "alarm"] or thing.number in numbers[0]
+        is_at = thing.at is not None and any(thing.at in some for some in known.new.times)
+        return sum((is_numbered, thing.day in days, is_at, bool(title) and talk_check.names_it(told, [title])))
+
+    about = {(act.thing.kind, act.thing.number) for act in acts if act.thing is not None}
+    for act in acts:
+        others = [one for one in operations.taken_for(act, desk) if (one.kind, one.number) not in about]
+        if act.thing is not None and others and marks(act.thing) <= max(map(marks, others)):
+            *first, last = operations.names_apart([act.thing, *others], desk)
+            return WHICH_TEXT.format(things=f"{', '.join(first)} oder {last}" if first else last)
+    return None
 
 
 def _words_for(one: dict, made: Request) -> str:
@@ -642,7 +716,7 @@ def _letters(text: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", text)
 
 
-_ME: Final = frozenset("ich mir mich mein meine".split())
+_ME: Final = frozenset("ich i mir mich mein meine".split())
 
 
 def _is_whose(who: object, message: str, desk: Desk) -> bool:
@@ -744,7 +818,8 @@ def _text(
         return (privacy.restore(made.filtered, [(placeholder, MAX_ANSWER)]) or (placeholder,))[0]
 
     is_reminded = any(act.name == "erinnern" for act in acts)
-    fault = talk_check.fault_of(raw, known, days, times, reminds=is_reminded, written=written)
+    things = [(thing.text, thing.day) for _, thing in made.listed]
+    fault = talk_check.fault_of(raw, known, days, times, reminds=is_reminded, written=written, things=things)
     return (None, fault) if fault else (_short_names(back[0], desk), None)
 
 
@@ -848,7 +923,10 @@ def through(
     if isinstance(raw, NoTalk):
         return raw
     found = read(raw, made, desk)
-    return NoTalk("schema") if found is None or _is_empty(found) else found
+    if found is not None and not _is_empty(found):
+        return found
+    has_only_said = found is not None and any(one.startswith("antwort: ") and one != _BESIDE for one in found.dropped)
+    return NoTalk("schema", says=NOT_SURE_TEXT if has_only_said else "")
 
 
 def _only_the_model(reason: str, text: str, desk: Desk) -> NoTalk:

@@ -248,6 +248,7 @@ class _Turn:
     takes: tuple[tuple[tuple[int, ...], str], ...] = ()  # of more than one person, see `chat_plans.who_answer`
     asks_which: str = ""  # its `reply`: the message is taken up like the command, but nothing is done
     talks: bool = False  # Claude may answer a message as a whole
+    says: str = ""  # instead of a text of Claude that did not hold, see `talk.NoTalk`
     lost: str = ""  # Claude was asked and has not answered, for this reason: nothing more goes out for this message
     free: str = ""  # what Claude has written in the reply, with the lines and the question below it
     does: tuple[str, ...] = ()  # the kinds of operations in it, for the protocol
@@ -572,7 +573,8 @@ def _talked(conn: sqlite3.Connection, member_id: int, text: str, found: talk.Tal
     turn.proposed = found.lines
     turn.open = () if turn.is_unread and asked is not None else found.open
     turn.free = below(found.text, asked) or UNKNOWN_TEXT
-    turn.own, turn.asks = (*found.own, *found.lines), asked is not None or "?" in (found.text or "")
+    turn.own = None if found.own is None else (*found.own, *found.lines)
+    turn.asks = asked is not None or "?" in (found.text or "")
     turn.does = tuple(act.name for act in wanted)
     if asked is None:
         turn.said = receipt.LastText("info", now, about="talk" if turn.asks else "")
@@ -643,6 +645,9 @@ def _understood_text(
             outcome = understood.outcome
     turn.by = "code" if understood.is_here else _BY.get(understood.reason, "code")
     turn.is_by_small = understood.is_here
+    if turn.says and not isinstance(outcome, brain.Offer | brain.Ask | brain.Help | brain.PauseHint):
+        turn.by, turn.is_unread = "nobody", True
+        return turn.says, None
     if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # it stays here, but the code has got it
         turn.by = "code"
     if isinstance(outcome, brain.Offer) and (
@@ -1726,7 +1731,7 @@ def respond(
         is_talk, is_anew = isinstance(found, talk.Talk), False
         turn.may_release = isinstance(found, talk.NoTalk) and found.may_release
         if isinstance(found, talk.NoTalk) and found.was_asked:
-            engine, turn.lost = None, found.reason
+            engine, turn.lost, turn.says = None, found.reason, found.says
         elif isinstance(found, talk.NoTalk) and found.reason == "private":
             engine = None  # not in another form either
         choice = confirm.asked_choice(conn, member_id)

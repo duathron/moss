@@ -8,9 +8,9 @@ must not say that something is stored, sent or done.
 """
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Final
 
 from moss import chat_plans, parse, when, words
@@ -31,7 +31,11 @@ _WRITTEN: Final = re.compile(
 def written_days(text: str, today: date) -> list[frozenset[date]]:
     """Of each date in digits or with the name of its month the days it may be: without a year this one or the next.
     None of them if it is no day, or not on the weekday that stands before it."""
-    found = []
+    return [days for days, _ in _written(text, today)]
+
+
+def _written(text: str, today: date) -> Iterator[tuple[frozenset[date], str]]:
+    """The same, and what stands behind each of them."""
     for m in _WRITTEN.finditer(text):
         month = int(m[3]) if m[3] else parse._MONTH_NUMBER[m[5].lower()]
         year = m[4] or m[6]
@@ -44,8 +48,7 @@ def written_days(text: str, today: date) -> list[frozenset[date]]:
                 continue
         if m[1]:
             days = {day for day in days if parse._WEEKDAYS[day.weekday()].startswith(m[1].lower()[:2])}
-        found.append(frozenset(days))
-    return found
+        yield frozenset(days), text[m.end() :]
 
 
 def times_in(text: str) -> list[frozenset[time]]:
@@ -101,8 +104,9 @@ def _is_like(heard: str, own: str) -> bool:
 
 @dataclass(frozen=True, repr=False)
 class Known:
-    """`days` and `times`: what an operation may have. `is_day_named`: the parent has spoken of any day. `is_day_open`:
-    of one that the code cannot read, so another one may be meant; the line before the yes shows it. `typed`: what the
+    """`days` and `times`: what an operation may have. `is_day_named`: the parent has spoken of a day or a time that is
+    not over. `is_day_open`: of one that the code cannot read, so another one may be meant; the line before the yes
+    shows it. `typed`: what the
     parent has written, the new message first, `numbers`: those in each of them. `own`: this and the list without the
     titles of a calendar, which somebody else may have written. `said`: every text of the request, for what Claude
     writes. `new`: what the new message alone names."""
@@ -117,7 +121,11 @@ class Known:
     numbers: tuple[tuple[frozenset[int], frozenset[int]], ...]
     own: tuple[str, ...]
     said: tuple[str, ...]
-    today: date
+    now: int
+
+    @property
+    def today(self) -> date:
+        return datetime.fromtimestamp(self.now, TZ).date()
 
     def has_day(self, day: date) -> bool:
         return self.is_day_open or day in self.days
@@ -135,7 +143,7 @@ def known(parent: Iterable[str], listed: Iterable[str], others: Iterable[str], n
     days = {day for one in heard for day in one.days}
     times = {at for one in heard for some in one.times for at in some}
     # A day of the list is meant if the message names none itself: "am freitag" is not the day of something else
-    if not heard[0].days:
+    if not heard[0].is_day_named:
         days |= {today, *(day for text in listed for some in written_days(text, today) for day in some)}
     if not heard[0].times:
         times |= {at for text in listed for some in times_in(text) for at in some}
@@ -144,14 +152,14 @@ def known(parent: Iterable[str], listed: Iterable[str], others: Iterable[str], n
         frozenset(days),
         frozenset(times),
         # the last time a parent speaks of a day counts
-        next((one.is_day_open for one in heard if one.days or one.is_day_open), False),
+        next((one.is_day_open for one in heard if one.is_day_named or one.is_day_open), False),
         next((one.is_time_open for one in heard if one.times or one.is_time_open), False),
-        any(one.days or one.is_day_open for one in heard),
+        any(one.is_day_open or any(day >= today for day in one.days) for one in heard),
         parent,
         tuple(map(_numbers, heard)),
         (*parent, *listed),
         (*parent, *listed, *others),
-        today,
+        now,
     )
 
 
@@ -183,22 +191,42 @@ _ONLY_THOUGHT: Final = re.compile(
 )
 _SENTENCES: Final = re.compile(r"(?<=[.!?])\s+|\n+")
 _BY_THE_LIST: Final = re.compile(r"\blaut (?:der )?liste\b", re.IGNORECASE)
+# How a thing of the list is, and not what has just become of it: "ist am Montag eingetragen"
+_STANDS: Final = re.compile(
+    r"\b(?:eingetragen|geplant|eingeplant|vorgemerkt|notiert|vermerkt|steht|stehen)\b", re.IGNORECASE
+)
+_JUST_NOW: Final = re.compile(
+    r"\b(?:ich|jetzt|nun|neu|hiermit|soeben|gerade|eben|dann|damit|auch|wieder)\b", re.IGNORECASE
+)
+type Listed = tuple[str, date | None]
 
 
-def claims(text: str, said: Iterable[str], *, reminds: bool) -> bool:
+def _is_by_the_list(sentence: str, things: Iterable[Listed], now: int) -> bool:
+    """Does it only say where a thing of the list stands, with its own day?"""
+    rest = _STANDS.sub(" ", sentence)
+    if rest == sentence or _STORED.search(rest) or _JUST_NOW.search(sentence):
+        return False
+    days = when.read(sentence, now).days
+    return any(day in days and names_it(sentence, [name]) for name, day in things)
+
+
+def claims(text: str, said: Iterable[str], *, reminds: bool, things: Iterable[Listed] = (), now: int = 0) -> bool:
     """Does it say that something was stored, sent or done that nobody has told, or promise a reminder that no operation
-    is there for?"""
-    told = " ".join(said).lower()
+    is there for? `things`: what the list has, and the day of each."""
+    told, things = " ".join(said).lower(), tuple(things)
     for sentence in _SENTENCES.split(text):
         if _ONLY_THOUGHT.search(sentence):
             continue
-        if _STORED.search(sentence) or (not reminds and _PROMISE.search(sentence)):
+        is_stored = _STORED.search(sentence) and not _is_by_the_list(sentence, things, now)
+        if is_stored or (not reminds and _PROMISE.search(sentence)):
             return True
         done = {word.lower() for word in _DONE.findall(sentence)}
         if not _BY_THE_LIST.search(sentence) and any(word not in told for word in done):
             return True
     return False
 
+
+_ENDS_AS_A_QUESTION: Final = re.compile(r"(?:[^.!?\n]|\.(?=\d))*\?")
 
 # Where somebody can be reached: as the filter calls it, or a number that it has let pass
 _CONTACT: Final = re.compile(
@@ -214,21 +242,25 @@ def fault_of(
     *,
     reminds: bool,
     written: Callable[[str], str] = lambda placeholder: placeholder,
+    things: Iterable[Listed] = (),
 ) -> str | None:
     """Why the text of an answer cannot be shown, None if it can. `days` and `times`: of the operations beside it.
-    `written`: what a placeholder stands for. A number or an address out of the title of an appointment, which somebody
-    else may have written, never stands there as the word of moss."""
+    `written`: what a placeholder stands for, `things`: see `claims`. A question may name the day before or after a
+    known one: "Soll der Kuchen schon am 14.02. fertig sein?" says nothing that could be wrong. A number or an address
+    out of the title of an appointment, which somebody else may have written, never stands there as the word of moss."""
     for one in _CONTACT.findall(text):
         if not any(one in own or written(one) in own for own in known.own):
             return "contact"
     said_days = {day for one in known.said for some in written_days(one, known.today) for day in some}
     said_days |= {*days, *known.days, known.today}
-    if not known.is_day_open and any(not some & said_days for some in written_days(text, known.today)):
-        return "date"
+    beside = {day + timedelta(days=n) for day in said_days for n in (-1, 1)}
+    for some, behind in () if known.is_day_open else _written(text, known.today):
+        if not some & said_days and not (some & beside and _ENDS_AS_A_QUESTION.match(behind)):
+            return "date"
     said_times = {at for one in known.said for some in times_in(one) for at in some} | {*times, *known.times}
     if not known.is_time_open and any(not some & said_times for some in times_in(text)):
         return "time"
-    return "claim" if claims(text, known.said, reminds=reminds) else None
+    return "claim" if claims(text, known.said, reminds=reminds, things=things, now=known.now) else None
 
 
 def is_own(text: str, known: Known, people: Iterable[str] = (), about: Iterable[str] = ()) -> bool:

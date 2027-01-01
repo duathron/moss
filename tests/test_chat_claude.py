@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from llm_world import EngineWorld, FakeClock
 from local_world import Small
-from test_talk import OSTSEE, act, called, raw, texts, world
+from test_talk import OSTSEE, act, add_plan, called, raw, texts, world
 
 from moss import (
     agreed,
@@ -49,6 +49,7 @@ from moss.cli_text import (
     NOT_AGREED_TEXT,
     NOT_CHANGED_TEXT,
     NOT_NOTED_TEXT,
+    NOT_SURE_TEXT,
     RELEASE_HINT,
     RELEASE_KEPT_TEXT,
     RELEASE_OVER_TEXT,
@@ -793,7 +794,38 @@ def test_a_lost_request_leaves_the_old_answer_and_sends_nothing_more(home: House
     w = world(lost)
     told = say(home, text, w)
     assert w.claude.reads == 1 and stored(home) == before and told.strip()
-    assert told.startswith(("Nachdenken kann ich gerade nicht.", "Da komme ich nicht mit."))
+    if lost == raw("Ist notiert."):  # Claude has thought, only what it said does not hold
+        assert told == NOT_SURE_TEXT
+    else:
+        assert told.startswith(("Nachdenken kann ich gerade nicht.", "Da komme ich nicht mit."))
+
+
+def test_which_of_two_with_one_name_is_asked_and_then_done(home: Household) -> None:
+    """The whole way: the question of moss, the answer of the parent, the yes."""
+    for title, day in (("Hochzeit", date(2027, 2, 20)), ("Sommerfest", date(2027, 2, 27))):
+        add_plan(home, title, day, "Stühle leihen")
+
+    def chairs() -> list[int]:  # those for the wedding come first
+        things = operations.desk(home.conn, home.writer, home.now).things.values()
+        return [one.number for one in things if one.text == "Stühle leihen"]
+
+    wedding, feast = chairs()
+    done = raw("Gut, dann sind die da.", act("erledigt", f"Schritt {wedding}"))
+    w, before = world(done, done), stored(home)
+    asked = say(home, "stühle hab ich", w)
+    assert asked.startswith("Welches meinst du: „Stühle leihen“ (Hochzeit, ") and "(Sommerfest, " in asked
+    assert stored(home) == before
+    assert "Stühle leihen“ (Hochzeit" in say(home, "na die ersten", w, 1)  # an answer is not asked about once more
+    say(home, "ja", w, 2)
+    assert chairs() == [feast]
+
+
+def test_forget_it_is_about_the_talk_and_forget_a_name_is_the_command(home: Household) -> None:
+    w = world(*[raw("Gut, dann lassen wir das.")] * 3)
+    for n, text in enumerate(("vergiss es, hat sich erledigt", "vergiss das", "ach vergiss es einfach")):
+        assert say(home, text, w, n) == "Gut, dann lassen wir das."
+    say(home, "Vergiss Filou", w, 4)
+    assert w.claude.reads == 3
 
 
 def test_without_the_release_nothing_goes_out(home: Household) -> None:

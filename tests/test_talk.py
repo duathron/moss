@@ -12,9 +12,23 @@ import pytest
 from llm_world import EngineWorld, FakeClock, ScriptedClaude, make_engine
 from local_world import Small
 
-from moss import brain, chat_plans, claude, family, local, memory, operations, talk, talk_probe
+from moss import (
+    agreed,
+    brain,
+    chat_plans,
+    claude,
+    confirm,
+    family,
+    keep,
+    local,
+    memory,
+    operations,
+    talk,
+    talk_probe,
+)
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
+from moss.cli_text import NOT_SURE_TEXT
 from moss.talk import GAP_TEXT, NoTalk, Talk, Turn
 
 DAY = 24 * 3600
@@ -68,6 +82,13 @@ def called(home: Household, what: str) -> str:
         if one.text == what
     ]
     return name
+
+
+def add_plan(home: Household, title: str, day: date, *steps: str) -> None:
+    made = tuple(memory.Step(one, day, False, "open") for one in steps)
+    plan = memory.Plan(title, "occasion", title, day, None, True, "person", made)
+    number = memory.propose(home.conn, plan, created_by=home.writer, private=False, health=False, now=home.now)
+    assert number is not None and memory.activate(home.conn, home.writer, number, home.now)
 
 
 OSTSEE = ("Ostsee über Ostern", "Fahrt an die Ostsee über Ostern")
@@ -206,7 +227,7 @@ def test_a_number_out_of_a_title_is_not_a_word_of_moss(home: Household) -> None:
     )
     for message, holds in (("wann ist die konferenz", False), ("die 0203 5550199 ist die schule, oder", True)):
         found = say(home, message, world(raw("Ruf die 0203 5550199 an.")))
-        assert isinstance(found, Talk if holds else NoTalk), message
+        assert isinstance(found, Talk) if holds else found.says == NOT_SURE_TEXT, message
 
 
 @pytest.mark.parametrize("own", [None, ("geschenk",)])
@@ -544,6 +565,75 @@ def test_what_cannot_be_taken_back_is_named_by_the_parent(home: Household) -> No
         assert checked(home, message, raw("", plan)).dropped == dropped
 
 
+def test_of_two_with_one_name_the_parent_says_which(home: Household) -> None:
+    for title, day in (("Hochzeit", date(2027, 2, 20)), ("Sommerfest", date(2027, 2, 27))):
+        add_plan(home, title, day, "Stühle leihen")
+    steps = [one for one in operations.desk(home.conn, home.writer, home.now).things.values() if "Stühle" in one.text]
+    first, second = (f"Schritt {one.number}" for one in steps)
+    cake = act("übergeben", called(home, "Kuchen bestellen"), person="anderer Elternteil")
+    for message, acts, is_asked in (
+        ("stühle hab ich", [act("erledigt", first)], True),
+        ("stühle hab ich, kuchen macht jonas", [act("erledigt", first), cake], True),  # nothing of it counts then
+        ("stühle für die hochzeit hab ich", [act("erledigt", first)], False),
+        ("stühle für die hochzeit hab ich", [act("erledigt", second)], True),
+        ("die stühle am 20.2. hab ich", [act("erledigt", first)], False),
+        (f"{steps[0].number} hab ich", [act("erledigt", first)], False),
+        ("stühle hab ich alle", [act("erledigt", first), act("erledigt", second)], False),
+        ("stühle schon am 19.2.", [act("verschieben", first, tag="19.02.2027")], False),  # takes nothing away
+        ("kuchen ist bestellt", [act("erledigt", called(home, "Kuchen bestellen"))], False),
+    ):
+        found = checked(home, message, raw("Gut.", *acts))
+        assert (found.text or "").startswith("Welches meinst du: ") is is_asked, message
+        assert len(found.acts) == (0 if is_asked else len(acts)), message
+    talk.note(home.writer, Turn("und die hochzeit?", "Für die Hochzeit fehlen noch die Stühle.", (), at=home.now),
+              may_stand=True)  # fmt: skip
+    assert checked(home, "hab ich", raw("", act("erledigt", first))).acts
+
+
+def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> None:
+    now, first = home.now, date(2027, 2, 15)
+    keep._go_away(home.conn, home.writer, memory.Journey(first, date(2027, 2, 17)), now)
+    keep._go_away(home.conn, home.writer, memory.Journey(date(2027, 3, 8), date(2027, 3, 8)), now)
+    things = operations.desk(home.conn, home.writer, now).things.values()
+    old, other = (f"Abwesend {one.number}" for one in things if one.kind == "absence" and one.owner == "me")
+    talk.note(home.writer, Turn("ich bin am 15.2. auf der fortbildung", "Gut.", (), at=now), may_stand=True)
+    away = act("abwesend", tag="15.02.2027", bis="19.02.2027")
+    line = "Du bist weg: Mo 15.02. bis Fr 19.02., statt bisher Mo 15.02. bis Mi 17.02."
+    for acts in ([away], [act("streichen", old), away]):  # Claude need not know how it is done
+        found = checked(home, "und geht jetzt bis freitag, den 19.2.", raw("", *acts))
+        assert (found.lines, found.dropped) == ((line,), ())
+        assert [one.name for one in found.acts] == ["streichen", "abwesend"]
+    found = checked(home, "und geht jetzt bis freitag, den 19.2.", raw("", act("streichen", other), away))
+    assert found.lines == (line,) and found.dropped == ("streichen: not named",)
+    asked = agreed.ask(home.conn, home.writer, found.acts, found.desk, now)
+    assert asked == f"{line} Passt das?"
+    assert confirm.answer(home.conn, home.writer, "ja", now + 1, agreed.carry).agreed
+    days = [(one.first_on, one.last_on) for one in keep.absences(home.conn, home.writer, first, date.max)
+            if one.member_id == home.writer]  # fmt: skip
+    assert days == [(first, date(2027, 2, 19)), (date(2027, 3, 8), date(2027, 3, 8))]
+
+
+def test_something_new_is_wanted_by_the_parent(home: Household) -> None:
+    light = act("erinnern", tag="05.02.2027", zeit="09:00", text="Licht fürs Camping")
+    past = "voriges mal hatten wir beim camping kein licht"
+    for message, is_wanted in (
+        (past, False),
+        ("voriges jahr hatten wir beim camping kein licht", False),
+        ("letzten freitag war beim camping kein licht", False),
+        ("erinnre mich ans licht fürs camping", True),
+        ("wir brauchen licht fürs camping", True),
+        ("am freitag licht fürs camping", True),
+    ):
+        found = checked(home, message, raw("Dann lieber zwei Lampen.", light))
+        assert len(found.acts) == is_wanted and found.text == "Dann lieber zwei Lampen.", message
+        assert found.dropped == (() if is_wanted else ("erinnern: nobody has asked",)), message
+    # no text, or one that speaks of it as if it came: then moss asks itself
+    for text in ("", "Ich erinnere dich daran."):
+        assert checked(home, past, raw(text, light)).open == (past,)
+    talk.note(home.writer, Turn("camping am wochenende?", "Was fehlt noch?", (), at=home.now), may_stand=True)
+    assert checked(home, past, raw("", light)).acts
+
+
 def test_who_does_it_is_the_one_who_was_named(home: Household) -> None:
     cake = called(home, "Kuchen bestellen")
     for message, person, is_right in (
@@ -551,6 +641,7 @@ def test_who_does_it_is_the_one_who_was_named(home: Household) -> None:
         ("den kuchen macht jonas", "wer schreibt", False),
         ("ich mach den kuchen", "anderer Elternteil", False),
         ("jonas kann nicht, den kuchen also ich", "wer schreibt", True),
+        ("den kuchen mach i selber, jonas vergisst ihn", "wer schreibt", True),
     ):
         found = checked(home, message, raw("", act("übergeben", cake, person=person)))
         assert found.dropped == (() if is_right else ("übergeben: person not said",)), message
@@ -566,6 +657,27 @@ def test_a_dropped_operation_takes_the_text_along_and_its_words_stay_open(home: 
     assert found.dropped == ("erinnern: tag not said", "übergeben: twice", "antwort: beside a dropped one")
     twice = say(home, message, world(raw("Gut.", cake, cake)))
     assert isinstance(twice, Talk) and twice.text == "Gut." and twice.open == ()
+
+
+def test_an_answer_about_a_thing_of_the_list_stays(home: Household) -> None:
+    """Good answers the code has thrown away: a clock time is no day, the day before a known one may be asked about, and
+    where a thing stands is no claim."""
+    add_plan(home, "Auto", date(2027, 2, 15), "Ölwechsel machen")  # a Monday
+    at_six = act("verschieben", called(home, "Schuhe für Mika kaufen"), zeit="18:00", tag="05.02.2027")
+    assert checked(home, "die schuhe für mika um 18 uhr", raw("", at_six)).dropped == ()
+    for text, fault in (
+        ("Soll der Ölwechsel schon am 14.02.2027 fertig sein?", None),
+        ("Soll der Ölwechsel schon am Montag, 14.02.2027 fertig sein?", "date"),
+        ("Soll der Ölwechsel schon am 13.02.2027 fertig sein?", "date"),
+        ("Der Ölwechsel ist am 14.02.2027.", "date"),
+        ("Der Ölwechsel ist am Montag, 15.02.2027 eingetragen.", None),
+        ("Der Ölwechsel ist am Montag, 15.02.2027 gestrichen.", "claim"),
+        ("Der Ölwechsel ist jetzt am Montag, 15.02.2027 eingetragen.", "claim"),
+        ("Der Ölwechsel ist eingetragen.", "claim"),
+        ("Der Friseur ist am Montag, 15.02.2027 eingetragen.", "claim"),
+    ):
+        found = checked(home, "was ist mit dem ölwechsel", raw(text))
+        assert found.dropped == ((f"antwort: {fault}",) if fault else ()), text
 
 
 def test_an_order_in_the_title_of_an_appointment_has_no_effect(home: Household) -> None:

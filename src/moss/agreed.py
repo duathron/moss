@@ -49,8 +49,7 @@ TOLD_TEXT: Final = "{name} liest es im nächsten Briefing."
 
 def ask(conn: sqlite3.Connection, member_id: int, acts: Sequence[Act], desk: Desk, now: int) -> str | None:
     """Stores it, and the lines with the question below them. None: it could not be stored, so nothing may be asked."""
-    lines = tuple(operations.line(act, desk) for act in acts)
-    is_final = any(operations.is_final(act, desk) for act in acts)
+    lines, is_final = operations.lines(acts, desk), operations.has_final(acts, desk)
     content = Proposed(operations.pack(acts), lines, is_final)
     if not confirm.gather(conn, member_id, memory.Gathered("talk", content), now):
         return None
@@ -113,14 +112,14 @@ def _carried(conn: sqlite3.Connection, acts: Sequence[Act], calls: Sequence[oper
         stays.append(f"{named} ({', '.join(way)})" if way else named)
     accepted = [operations._number(act) for act in acts if act.name == "annehmen"]
     return Agreed(
-        tuple(_after(operations.line(act, desk)) for act in acts),
+        tuple(map(_after, operations.lines(acts, desk))),
         can_go_back=can_go_back,
         stays=tuple(stays),
         way_out=tuple(ways),
         entered=tuple(entered),
         accepted=accepted[0] if len(accepted) == 1 else None,
         told=desk.other_name if is_told else "",
-        is_final=any(operations.is_final(act, desk) for act in acts),
+        is_final=operations.has_final(acts, desk),
     )
 
 

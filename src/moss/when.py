@@ -161,15 +161,23 @@ _OF_A_CLOCK: Final = frozenset(map(key, parse._PARTS)) | chat_plans._set(
 )
 _BEFORE_AN_ORDINAL: Final = chat_plans._set("am zum vom ab bis")
 _OF_A_DAY: Final = chat_plans._set("tag tage tagen mo di mi do fr sa")
+_GONE_BY: Final = _form(  # "voriges Jahr", "letzten Freitag", "vor zwei Wochen": over, so no day that anybody means now
+    rf"\b(?:(?:im|am|in|zu|vom|seit)\s+(?:de[mnr]\s+)?)?(?:letzte|vorige|vergangene)[nrsm]?\s+"
+    rf"(?:{'|'.join(parse._WEEKDAYS)}|{parse._SPAN_OF_DAYS}{parse._ENDING}|wochenende|{parse._FEAST}{parse._ENDING})\b"
+    rf"|\bvor\s+(?:\d+|eine[mnr]?|zwei|drei|vier|fünf|sechs|ein paar|einigen)\s+"
+    rf"(?:tag|{parse._SPAN_OF_DAYS}){parse._ENDING}\b"
+)
 
 
 @dataclass(frozen=True, repr=False)
 class Read:
     """`days`: every one that is named, both if the words may mean two. `times`: for each clock time what it may be:
-    "um 5" is in the morning or in the afternoon. `rest`: the text without them."""
+    "um 5" is in the morning or in the afternoon. `is_day_named`: False if only a clock time stands for them: "um 9" is
+    today or tomorrow, but the parent has not said so. `rest`: the text without them."""
 
     days: frozenset[date]
     times: tuple[frozenset[time], ...]
+    is_day_named: bool
     is_day_open: bool
     is_time_open: bool
     rest: str
@@ -180,7 +188,7 @@ def read(text: str, now: int) -> Read:
     days, times = set[date](), list[frozenset[time]]()
 
     text = _SHORT.sub(lambda m: next(one for one in parse._WEEKDAYS if one.startswith(m[1].lower())), text)
-    text = re.sub(r"\b(\d{1,2})te[nrs]?\b", r"\1.", text)  # "den 18ten"
+    text = re.sub(r"\b(\d{1,2})te[nrs]?\b", r"\1.", _GONE_BY.sub(" | ", text))  # "den 18ten"
 
     def from_now(m: re.Match[str]) -> str:  # "in einer Stunde" says the day too
         at = None if m["day"] else parse.parse_when(m[0], here)
@@ -202,17 +210,19 @@ def read(text: str, now: int) -> Read:
         while end > start and not (named := _days_of(" ".join(pieces[start:end]).strip(_ENDS[:-3]), now)):
             end -= 1
         if end > start:
-            days |= named
+            days |= _behind(named) if rest and key(rest[-1]) == "nach" else named
             rest.append("|")
         else:
             rest.append(pieces[start])
         start = max(end, start + 1)
     left = [word for piece in rest for word in re.findall(r"[\w.]+", piece) if word.strip(".")]
     is_open = any(_speaks_of_a_day(word, before) for before, word in zip(["", *left], left, strict=False))
+    is_named = bool(days)
     if times and not days and not is_open:  # "um 9" in the evening is the next morning
         days |= {here.date(), here.date() + timedelta(days=1)}
     shifted = any(parse.shifts_time(a) and parse.is_time_word(b) for a, b in zip(left, left[1:], strict=False))
-    return Read(frozenset(days), tuple(times), is_open, shifted or bool(parts and not times), " ".join(rest))
+    is_time_open = shifted or bool(parts and not times)
+    return Read(frozenset(days), tuple(times), is_named, is_open, is_time_open, " ".join(rest))
 
 
 def clocks(text: str) -> tuple[str, list[frozenset[time]]]:
@@ -252,10 +262,19 @@ def _days_of(named: str, now: int) -> set[date]:
     return days
 
 
+def _behind(named: set[date]) -> set[date]:
+    """ "nach dem Wochenende" is the Monday: the day when these are over."""
+    return {day + timedelta(days=1) for day in named} - named
+
+
 def _days_at(named: str, here: datetime) -> set[date]:
     named = f"am {named[m.end() :]}" if (m := _FROM.match(named)) else named
     is_short = re.fullmatch(r".* \d{1,2}", named) is not None  # "am 20" without its point
     days = {*days_meant(f"{named}." if is_short else named, int(here.timestamp()))}
+    if days == {here.date()} and _DAY_OF_MONTH.fullmatch(f"{named}." if is_short else named):
+        # "am 30.", said on the 30th: today or that of the next month, and nobody knows but the parent
+        ahead = (here.date() + timedelta(days=n) for n in range(1, 62))
+        days.add(next(day for day in ahead if day.day == here.day))
     if here.weekday() == 6 and _NEXT_WEEK.search(named):
         days |= {day + timedelta(days=7) for day in days}
     return days

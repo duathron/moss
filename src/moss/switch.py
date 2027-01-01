@@ -164,7 +164,8 @@ def is_command(heard: Heard) -> bool:
         or sundays.is_setting(heard.text)
         or chat_kind.is_greeting(text)
         or _is_plain_reminder(heard)
-        or chat_facts.is_command(text)
+        # "vergiss es, hat sich erledigt" names nothing: it is about the talk
+        or (chat_facts.is_command(text) and not chat_talk.is_forget_that(text))
         or chat_state.claim(conn, me, text, now, heard.engine) is not None
         or chat_ask.at_once(conn, me, text, now) is not None
         or _is_question(heard)

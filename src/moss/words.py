@@ -69,6 +69,7 @@ class Vocabulary:
     surnames: Set[str]  # folded
     no_surnames: Set[str]  # the spellings that are another word, as written
     supplement: Set[str]  # the words of `extra.txt`, small, without those the big list has as a small word
+    spoken: Set[str]  # those of `extra.txt` that stand there in small letters: "nich", "de"
 
 
 def _read(name: str) -> bytes:
@@ -104,7 +105,14 @@ def _load() -> Vocabulary:
         _lines(name)  # only checked here, `moss.privacy` reads it
     surnames = _entries("surnames.txt")
     no_surnames = frozenset().union(*surnames.values())
-    return Vocabulary(known, _entries("removed.txt", "cities.txt"), frozenset(surnames), no_surnames, supplement)
+    return Vocabulary(
+        known,
+        _entries("removed.txt", "cities.txt"),
+        frozenset(surnames),
+        no_surnames,
+        supplement,
+        frozenset(word for word in extra if word.islower()),
+    )
 
 
 def load() -> Vocabulary:
@@ -150,6 +158,11 @@ def is_in_supplement(word: str) -> bool:
 
     The filter hides it if a listed name is in it: "Laternenbasteln", but not "kochen" beside a Koch."""
     return unicodedata.normalize("NFC", word).lower() in load().supplement
+
+
+def is_spoken(word: str) -> bool:
+    """True for a short spoken form of `extra.txt`. Typed alone it is a word, but "de pression" is a torn one."""
+    return unicodedata.normalize("NFC", word).lower() in load().spoken
 
 
 def is_small_word(word: str) -> bool:

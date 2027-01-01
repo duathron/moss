@@ -329,6 +329,13 @@ def _in_supplement(word: str) -> bool:
     return words.is_in_supplement(word) is True
 
 
+def _is_spoken(word: str) -> bool:
+    """The one place that asks for the short spoken forms (`words.is_spoken`): they may be a piece of a torn word."""
+    from moss import words
+
+    return words.is_spoken(word) is True
+
+
 def _name_form(word: str) -> bool:
     """The one place that asks for small words whose noun is a name in our lists (`words.is_name_form`, part V1a)."""
     from moss import words
@@ -598,7 +605,9 @@ def _is_misspelt(word: str) -> bool:
     if any(_is_near(normal, sound, 1) for normal in harmless):
         return False  # "schlafanzgu"
     is_made = any(
-        _known(rest, True) and (_known(word[:cut], True) or _on_a_list(word[:cut]))
+        _known(rest, True)
+        and not (_is_spoken(rest) or _is_spoken(word[:cut]))
+        and (_known(word[:cut], True) or _on_a_list(word[:cut]))
         for cut in range(3, len(word) - 2)
         for rest in {word[cut:], word[cut + 1 :] if word[cut] in "sn" and len(word) - cut > 4 else word[cut:]}
     )
@@ -650,7 +659,9 @@ def _torn_words(text: str) -> Iterator[tuple[str, str]]:
         end = found.end()
         row = [*row[-2:], word] if word.isalpha() else []
         for parts in (row[at:] for at in range(len(row) - 1)):
-            if sum(map(len, parts)) <= _LONGEST_WORD and not all(_allowed_word(w, True) for w in parts):
+            if sum(map(len, parts)) <= _LONGEST_WORD and not all(
+                _allowed_word(w, True) and not _is_spoken(w) for w in parts
+            ):
                 yield _fold(parts[0]), "".join(map(_fold, parts[1:]))
 
 

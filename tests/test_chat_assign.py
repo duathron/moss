@@ -1242,7 +1242,7 @@ def test_two_times_in_one_sentence_are_no_single_reminder(home: Any) -> None:
 
 
 def test_no_question_about_a_word_below_a_request_to_write_it_again(home: Any, monkeypatch: Any) -> None:
-    shift, text = Reading("verschieben", None, None), "heute wars echt anstrengend"
+    shift, text = Reading("verschieben", None, None), "heute wirkts echt anstrengend"
     said = Talk(home(), shift, quoted("unklar")).say(text)
     assert said == chat_match.NOT_SURE_TEXT
     for answer, is_asked in (("Gut.", True), (chat_match.ONCE_MORE_TEXT.format(pieces="„heute“"), False)):

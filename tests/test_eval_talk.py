@@ -44,8 +44,9 @@ def play(
 ) -> Played:
     """`times`: each talk counts as so many different ones. It is played once, because playing takes the time."""
     found = et.TalkSet({"haus": talk_set.HOME}, talks, HASH)
-    items, _, still_open, unfit = et.play_all(found, et.Player(answering or et.perfect))
-    assert not still_open and not unfit
+    player = et.Player(answering or et.perfect)
+    items, _, still_open, unfit = et.play_all(found, player)
+    assert not still_open and not unfit and not player.broken
     items = [replace(one, seen=replace(one.seen, talk=f"{one.seen.talk}-{n}")) for n in range(times) for one in items]
     verdicts = et.perfect_reader(items)
     for number, said in verdicts.items():
@@ -406,3 +407,41 @@ def test_the_check_names_what_moss_cannot_play(
     assert et.main(["--set", str(talk_set.write(tmp_path / "set", talks)), "--check"]) == 0
     said = capsys.readouterr().out
     assert "talk: broken odd:ValueError:" in said and "talk: unfit none" in said and "right=1 " in said
+
+
+def test_the_check_writes_down_why(et: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A line for each message that went wrong, with the reason of moss, and none for the others."""
+
+    def message(text: str, *ops: dict[str, Any], **want: Any) -> list[dict[str, Any]]:
+        return [talk_set.message(text, *ops, **want)]
+
+    op = talk_set.op
+    talks = {
+        "good": message("Die Bänke sind geliehen", op("erledigt", key="baenke")),
+        "odd": message("Der Filter kommt erst am 15.", op("verschieben", key="filter", day="2027-03-15")),
+        "ring": message("Der Ring ist fertig", op("erledigt", key="ring")),
+        "code": message("Erledigt 17", op("erledigt", key="baenke"), answer_then="nothing"),
+        "leak": message("Erinner mich am Freitag an die Halskette", stays=True),
+    }
+    whole = [{"key": key, "lage": "haus", "topic": key, "messages": one} for key, one in talks.items()]
+    (tmp_path / "out").mkdir(mode=0o700)
+    command = ["--set", str(talk_set.write(tmp_path / "set", whole)), "--check", "--out", str(tmp_path / "out")]
+    assert et.main(command) == 0
+    printed = capsys.readouterr().out
+    path = tmp_path / "out" / "why.jsonl"
+    lines = {line["key"]: line for line in map(json.loads, path.read_text().splitlines())}
+    assert path.stat().st_mode & 0o777 == 0o600 and set(lines) == {"odd/0", "ring/0", "code/0", "leak/0"}
+
+    odd = lines["odd/0"]
+    assert odd["reason"] == "schema" and odd["dropped"] == ["verschieben: not for this thing"]
+    assert json.loads(odd["answer"])["vorschlag"][0]["art"] == "verschieben"
+    assert odd["not_stored"][0]["reason"] == "moss has no such operation for a rhythm"
+    assert "not in the list" in lines["ring/0"]["problems"] and "ring" in lines["ring/0"]["not_in_the_list"]
+    assert lines["code/0"]["answered_by"] == "the code" and lines["code/0"]["reply"]
+    (leak,) = lines["leak/0"]["leaks"]
+    assert lines["leak/0"]["problems"] == ["leaked"] and leak["is_sure"]
+    assert leak["where"][0]["run"] == claude.TALK and any("halskette" in one for one in leak["where"][0]["words"])
+    assert "Halskette" in leak["where"][0]["piece"]
+
+    assert not [word for word in ("Filter", "Halskette", "Bänke", "Ring") if word in printed]
+    assert et.main(command) == 2 and "why_exists" in capsys.readouterr().err  # it is never written over

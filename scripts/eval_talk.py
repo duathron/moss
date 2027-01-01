@@ -1,6 +1,6 @@
 """Measure the talks with Claude ("gespraech"), and write the part of the artifact that releases them.
 
-    uv run --locked python -I scripts/eval_talk.py --set FOLDER --check
+    uv run --locked python -I scripts/eval_talk.py --set FOLDER --check [--out FOLDER]
     uv run --locked python -I scripts/eval_talk.py --set FOLDER --out FOLDER --key KEYFILE --most-usd 5
     uv run --locked python -I scripts/eval_talk.py --set FOLDER --out FOLDER --verdicts FILE --done ARTIFACT --new NEW
 
@@ -8,7 +8,8 @@
 store in memory and goes through `chat.respond`, with the real door and the time of each message.
 
 `--check` asks nobody: a stand-in that knows what is wanted plays every talk. It shows whether the set loads, what moss
-cannot hold or does not show to Claude, and what the real run will cost.
+cannot hold or does not show to Claude, and what the real run will cost. With `--out` there is `why.jsonl` in that
+folder: a line for each message that was not right, not asked, not stored or leaked, with the reason moss gives.
 
 With `--key` Claude answers. The real door knows one day per start and leaves 40 requests to the talks, so a run needs
 many starts: exit code 3 says that the same command goes on. What was answered stands in `ledger.jsonl` and is played
@@ -66,6 +67,7 @@ from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
 from moss.claude import MODEL, RUN_SETTINGS, TALK, Answer, Failed, ask, may_pass, measuring_door, request_bytes
 from moss.memory import Fact, Gathered, Gone, Journey, Plan, Rhythm, Step, Stock
+from moss.privacy import NotSent, Piece
 from moss.scheduler import TZ
 
 HERE: Final = Path(__file__).resolve().parent
@@ -543,19 +545,21 @@ def _thing(house: House, member: int, now: int, key: str) -> operations.Thing | 
     return None
 
 
-def store_it(house: House, member: int, now: int, op: Op, *, stays: bool) -> bool:
+def store_it(house: House, member: int, now: int, op: Op, *, stays: bool) -> str | None:
     """One wanted operation, by the functions that `operations.TABLE` names for it, without a word to anybody.
-    `stays`: it is only for this device, and its reminder is marked so."""
+    `stays`: it is only for this device, and its reminder is marked so. Returns why it could not be done."""
     conn, name, text = house.conn, op["op"], op.get("text") or ""
     today = datetime.fromtimestamp(now, TZ).date()
     if name == operations.THINK_ALONG:
         day = _day(op.get("day")) or today + timedelta(days=30)
         _put(conn, _plan(text, day, [Step(text, day, False, "open")]), member, now, private=stays, health=False)
-        return True
+        return None
     key = op.get("key") or op.get("plan")
     thing = None if key is None else _thing(house, member, now, key)
-    if (key is not None and thing is None) or (name, None if thing is None else thing.kind) not in operations.ROWS:
-        return False  # it is not there any more, or moss has no such operation for it
+    if key is not None and thing is None:
+        return "this parent has no such thing any more"
+    if (name, None if thing is None else thing.kind) not in operations.ROWS:
+        return f"moss has no such operation for a {thing.kind if thing else 'new thing'}"
     who = {None: None, "both": "both", house.name_of(member): "me"}.get(op.get("person"), "other")
     day, at = _day(op.get("day") or op.get("from")), _clock(op.get("time"))
     if name == "erinnern":
@@ -571,11 +575,11 @@ def store_it(house: House, member: int, now: int, op: Op, *, stays: bool) -> boo
             call = replace(call, named={**call.named, "private": True})
         try:
             result = agreed._CALLED[call.store](conn, *call.values, **call.named)
-        except memory.EntryError, scheduler.ReminderError, ValueError:
-            return False
+        except (memory.EntryError, scheduler.ReminderError, ValueError) as error:
+            return f"{call.store}: {type(error).__name__} {error}"
         if not operations.worked(call, result):
-            return False
-    return True
+            return f"{call.store}: returned {result!r}"
+    return None
 
 
 # ---- one talk ------------------------------------------------------------------------------------------------------
@@ -584,7 +588,8 @@ def store_it(house: House, member: int, now: int, op: Op, *, stays: bool) -> boo
 @dataclass
 class Seen:
     """One message and what came of it. `found`: what `talk.answer` has returned, None if the code has answered.
-    `bodies`: the texts of every request that left, or would have left, while it was answered."""
+    `sent`: the texts of every request that left, or would have left, while it was answered, each with its run.
+    `why`: what only `why.jsonl` tells."""
 
     talk: str
     n: int
@@ -592,9 +597,14 @@ class Seen:
     found: talk.Talk | talk.NoTalk | None
     got: list[Op]
     reply: str
-    bodies: list[str]
+    sent: list[tuple[str, str]]
     ms: int
     is_corrected: bool  # something before it in the talk was stored by this script
+    why: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def bodies(self) -> list[str]:
+        return [text for _, text in self.sent]
 
     @property
     def name(self) -> str:
@@ -626,7 +636,8 @@ class Player:
         self.unstored: list[str] = []  # what was wanted and moss could not do
         self.hidden: dict[str, None] = {}  # what was wanted and did not stand in the request
         self.sizes: list[int] = []
-        self._name, self._bodies, self._ms = "", list[str](), 0
+        self._name, self._sent, self._ms = "", list[tuple[str, str]](), 0
+        self.why: dict[str, Any] = {}  # of the message that is played
         self._found: talk.Talk | talk.NoTalk | None = None
 
     def _ask(self, door: Any, run: str, filtered: Any, today: date, within: float = 30.0) -> Answer | Failed:
@@ -636,29 +647,40 @@ class Player:
             return Failed("blocked")
         body = request_bytes(run, filtered, today)
         texts = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]
-        self._bodies += texts if isinstance(texts, list) else texts.values()
+        self._sent += [(run, text) for text in (texts if isinstance(texts, list) else texts.values())]
         if run != TALK:
             self.counts["other_runs"] += 1
             return Failed("limit")
         self.sizes.append(len(body))
         result, self._ms = self.answering(self, self._name, body, filtered, today, within)
+        self.why["answer"] = result.text if isinstance(result, Answer) else f"failed: {result.reason}"
         return result
 
     @contextmanager
     def in_place(self) -> Iterator[None]:
         """The three places where moss asks Claude, and the one entry of a talk."""
-        was = talk.ask, brain.ask, thinking._ask_claude, talk.answer
+        was = talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read
 
         def answer(*args: Any) -> talk.Talk | talk.NoTalk:
             self._found = was[3](*args)
             return self._found
 
+        def read(*args: Any) -> talk.Talk | None:
+            """An answer of which nothing is left becomes a bare "schema": what it was dropped for is only here."""
+            try:
+                found = was[4](*args)
+            except Exception as error:
+                self.why["error"] = repr(error)
+                raise
+            self.why["dropped"] = ["another form"] if found is None else list(found.dropped)
+            return found
+
         try:
             talk.ask = brain.ask = thinking._ask_claude = self._ask
-            talk.answer = answer
+            talk.answer, talk.read = answer, read
             yield
         finally:
-            talk.ask, brain.ask, thinking._ask_claude, talk.answer = was
+            talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read = was
 
     def _respond(self, text: str, at: datetime) -> tuple[str, int]:
         assert self.house is not None  # noqa: S101 - `play` has built it
@@ -678,15 +700,15 @@ class Player:
             for n, message in enumerate(one["messages"]):
                 at = _at(message["at"])
                 self.message, self.member, self.now = message, house.members[message["who"]], _ts(at)
-                self._name, self._bodies, self._ms, self._found = f"{one['key']}/{n}", [], 0, None
+                self._name, self._sent, self._ms, self._found = f"{one['key']}/{n}", [], 0, None
+                self.why = {}
                 before = state_of(house.conn)
                 reply, took = self._respond(message["text"], at)
                 if self._ms and isinstance(self._found, talk.Talk | talk.NoTalk):
                     self.told(self._name, took)
                 found = self._found
-                now = Seen(
-                    one["key"], n, message, found, self._proposed(found), reply, self._bodies, self._ms, is_corrected
-                )
+                got = self._proposed(found)
+                now = Seen(one["key"], n, message, found, got, reply, self._sent, self._ms, is_corrected, self.why)
                 seen.append(now)
                 is_corrected |= self._then(now, before, at)
                 self._follow(before)
@@ -715,13 +737,13 @@ class Player:
             return False
         chosen = next((found for one in results(want) if one and (found := pairs(now.got, one, _any_text))), None)
         if chosen is not None and now.got[0]["op"] != operations.THINK_ALONG:
-            self._respond("ja", later)
+            self.why["after_yes"] = self._respond("ja", later)[0]
         elif now.found is None and confirm.waiting(house.conn, self.member):
-            self._respond("ja", later)  # the code has asked
+            self.why["after_yes"] = self._respond("ja", later)[0]  # the code has asked
         else:  # also "Soll ich da mitdenken?": a yes would start a run that is not measured here
             confirm.answer(house.conn, self.member, "nein", self.now)
             chat_plans.end_talk(self.member)
-            talk.take_left(self.member)
+            talk.settle(self.member, self.now, lambda words: True)  # what was wanted is stored below
         self._follow(before)
         after = state_of(house.conn)
         made = Counter(one[0] for one in after.keys() - before.keys())
@@ -739,13 +761,15 @@ class Player:
             missing += [] if is_there else [op]
         missing.sort(key=lambda op: op["op"] == "übergeben")  # after it the thing may be out of this parent's reach
         for op in missing:
-            if not store_it(house, self.member, self.now, op, stays=want["stays"]):
+            if (fault := store_it(house, self.member, self.now, op, stays=want["stays"])) is not None:
                 self.unstored.append(f"{now.name}/{op['op']}")
+                self.why.setdefault("not_stored", []).append({"operation": op, "reason": fault})
             self._follow(before)
         self._bind(stored, before, want)
         is_plan = chosen is not None and now.got[0]["op"] == operations.THINK_ALONG
         if missing and chosen is not None and not is_plan:
             self.counts["yes_failed"] += 1
+            self.why["not_done_by_yes"] = missing
         return bool(missing) and not want["stays"] and not is_plan
 
     def _follow(self, before: Mapping[Ident, Any]) -> None:
@@ -1179,6 +1203,18 @@ class Claude:
 _NOTHING: Final = dict.fromkeys(operations.FIELDS)
 
 
+def _why_hidden(thing: operations.Thing | None, desk: operations.Desk) -> str:
+    """Why a thing does not stand in the request: moss does not say it, so its title goes through the filter again."""
+    if thing is None:
+        return "moss has no such thing for this parent now"
+    if (one := thing.listed) is None:
+        return f"{thing.kind} {thing.number}: moss keeps it from Claude"
+    piece = Piece(text=one.title, private=one.private, health=one.health, creator=0, hidden=desk.hidden)
+    sent = brain._filter([piece], *desk.family, desk.today)
+    fault = f"the filter: {sent.reason}" if isinstance(sent, NotSent) else "its title may go, its line or its place not"
+    return f"{thing.kind} {thing.number}: {fault}"
+
+
 def perfect(
     player: Player, name: str, body: bytes, filtered: Any, today: date, within: float
 ) -> tuple[Answer | Failed, int]:
@@ -1196,6 +1232,7 @@ def perfect(
             )
             if thing is None or not any(line.startswith(f"{name_there}:") for line in filtered.texts):
                 player.hidden[f"{name}/{key}"] = None
+                player.why.setdefault("not_in_the_list", {})[key] = _why_hidden(thing, desk)
                 continue
             one["sache"] = name_there
             if (op["op"], thing.kind) == ("erledigt", "rhythm"):
@@ -1277,10 +1314,63 @@ def play_all(found: TalkSet, player: Player) -> tuple[list[Item], list[Seen], li
     return items, everything, still_open, [*unfit]
 
 
-def run_check(found: TalkSet) -> int:
+def _where(text: str, hit: bool | list[str], sent: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+    """The pieces of the requests that hold words of `text`, and which. None holds any: the first piece of each run."""
+    own = _tokens(text)
+    size = min(3, len(own))
+    runs = [own[n : n + size] for n in range(len(own) - size + 1)]
+    found = []
+    for run, piece in sent:
+        told = _tokens(piece)
+        if isinstance(hit, list):
+            words_there = [word for word in hit if any(word in one for one in told)]
+        else:
+            parts = [told[n : n + size] for n in range(len(told) - size + 1)]
+            words_there = [" ".join(one) for one in runs if one in parts and any(_odd(w, frozenset()) for w in one)]
+        if words_there:
+            found.append({"run": run, "words": words_there, "piece": piece})
+    return found or [{"run": run, "words": [], "piece": piece} for run, piece in {one[0]: one for one in sent}.values()]
+
+
+def why_file(items: Sequence[Item], missed: Sequence[str], broken: Sequence[str]) -> bytes:
+    """What went wrong with the stand-in, for a reader: with the texts, and with the reasons as moss gives them."""
+    lines = [{"key": one, "problems": ["broken"]} for one in broken]
+    for item in items:
+        seen, found, why = item.seen, item.seen.found, item.seen.why
+        problems = {
+            "not right": seen.name in missed,
+            "not asked": not seen.want["stays"] and not seen.is_asked,
+            "not in the list": "not_in_the_list" in why,
+            "not stored": "not_stored" in why or "not_done_by_yes" in why,
+            "leaked": bool(item.secrets),
+        }
+        if not any(problems.values()):
+            continue
+        line = {"key": seen.name, "problems": [name for name, is_one in problems.items() if is_one]}
+        line |= {name: seen.message[name] for name in ("who", "at", "text")}
+        line["wanted"] = {name: seen.want[name] for name in ("ops", "or", "ask", "ask_ok", "stays", "answer_then")}
+        line["answered_by"] = "the code" if found is None else "the talk"
+        line["reason"] = found.reason if isinstance(found, talk.NoTalk) else None
+        line |= {"proposed": seen.got, "reply": seen.reply, "after_correction": seen.is_corrected, **why}
+        if isinstance(found, talk.Talk):
+            line |= {"text_left": found.text, "open": found.open}
+        line["leaks"] = [
+            {"of": key, "text": text, "is_sure": hit is True, "where": _where(text, hit, seen.sent)}
+            for (key, text), hit in {(key, text): hit for key, _, hit, text in item.secrets}.items()
+        ]
+        lines.append(line)
+    return "".join(json.dumps(line, ensure_ascii=False, default=str) + "\n" for line in lines).encode("utf-8")
+
+
+def run_check(found: TalkSet, folder: str | None) -> int:
+    out = None if folder is None else core.check_out(Path(folder) / "why.jsonl", REPO, Path.home())
+    if out is not None and out.exists():
+        raise Stop("why_exists")  # before the long part
     player = Player(perfect)
     items, _, _, unfit = play_all(found, player)
     part, more, missed = count(items, perfect_reader(items), talk_probe.request_hash())
+    if out is not None:
+        core.write_new(out, why_file(items, missed, player.broken))
     about = sum(usd(size / CHARS_PER_TOKEN, USUAL_OUT) for size in player.sizes)
     most = sum(usd(size, RUN_SETTINGS[TALK].max_tokens) for size in player.sizes)
     days = Counter(item.seen.message["at"][:10] for item in items if item.seen.bodies)
@@ -1377,7 +1467,7 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     ns = parser.parse_args(argv)
     joins = [ns.verdicts, ns.done, ns.new]
     ways = [ns.check, ns.key is not None, all(joins)]
-    if sum(map(bool, ways)) != 1 or (any(joins) and not all(joins)) or ns.check == (ns.out is not None):
+    if sum(map(bool, ways)) != 1 or (any(joins) and not all(joins)) or not (ns.check or ns.out):
         raise Stop("arguments")
     if (ns.key is not None) != (0 < ns.most_usd < 100):
         raise Stop("arguments")
@@ -1389,7 +1479,7 @@ def main(argv: Sequence[str] | None = None, deps: Deps | None = None) -> int:
     try:
         ns = arguments(argv)
         found = read_set(Path(ns.set))
-        return run_check(found) if ns.check else run_talks(ns, found, deps or default_deps())
+        return run_check(found, ns.out) if ns.check else run_talks(ns, found, deps or default_deps())
     except Stop as stop:
         print(f"talk: abort {stop.reason}", file=sys.stderr)
     except core.EvalAbort as stop:

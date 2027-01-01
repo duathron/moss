@@ -21,6 +21,7 @@ from moss.memory import (
     Care,
     Covering,
     Entering,
+    Entry,
     EntryError,
     Fact,
     Gathered,
@@ -30,7 +31,9 @@ from moss.memory import (
     Gone,
     Journey,
     Option,
+    Plan,
     PutOff,
+    Step,
     Undo,
     Viewer,
 )
@@ -757,6 +760,52 @@ def drop_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int | None 
             {"n": entry_id, "calendar": calendar_id},
         )
         _drop_moved_marks(conn, entry_id)
+
+
+@dataclass(frozen=True, repr=False)
+class Extended:
+    """A plan, with its open steps."""
+
+    entry: Entry
+    plan: Plan
+    steps: tuple[Step, ...]
+
+
+def extended(conn: sqlite3.Connection, member_id: int, number: int) -> list[Extended]:
+    """The plan, and what extends it as far as this parent sees it and it is about the same day."""
+    found = list[Extended]()
+    for entry in (memory.entry(conn, member_id, number), *memory.entries(conn, member_id, "plan", "active")):
+        if entry is None or not isinstance(entry.content, Plan):
+            continue
+        plan = entry.content
+        if not found or (
+            memory.marker(conn, f"extends-{entry.id}") == str(number) and plan.target_on == found[0].plan.target_on
+        ):
+            found.append(Extended(entry, plan, tuple(step for step in plan.steps if step.status == "open")))
+    return found
+
+
+def take_plan(conn: sqlite3.Connection, actor: int, number: int, days: int, now: int) -> tuple[Step, ...] | None:
+    """The plan, and what extends it, is so many days later, and the steps that went along. None if it cannot move.
+    Deadlines, and every day a parent has named, stay. What would be over gets today. With it goes what the calendars
+    said about its day."""
+    today, by, taken = datetime.fromtimestamp(now, scheduler.TZ).date(), timedelta(days=days), list[Step]()
+    with memory._transaction(conn):
+        group = extended(conn, actor, number)
+        if not group or any(
+            one.entry.status != "active" or memory._is_past(memory.last_day(one.plan) + by, now) for one in group
+        ):
+            return None
+        for one in group:
+            if not memory.move_plan(conn, actor, one.entry.id, days, now):
+                raise RuntimeError("a plan that was there cannot move")
+            for step in one.steps:
+                if by and not step.due_fixed and step.id is not None:
+                    due = max(step.due_on + by, today)
+                    memory.change_step(conn, actor, step.id, "move", now, due_on=due, put_off=True)
+                    taken.append(replace(step, due_on=due))
+            drop_moved(conn, one.entry.id)
+    return tuple(taken)
 
 
 def _drop_moved_marks(conn: sqlite3.Connection, entry_id: int) -> None:

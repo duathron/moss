@@ -4,13 +4,14 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import date
 from typing import Any
 
 import pytest
 from llm_world import EngineWorld, FakeClock, ScriptedClaude, make_engine
 from local_world import Small
 
-from moss import brain, claude, local, operations, talk, talk_probe
+from moss import brain, claude, local, memory, operations, talk, talk_probe
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
 from moss.talk import GAP_TEXT, NoTalk, Talk
@@ -46,6 +47,16 @@ def raw(text: str = "", *acts: dict[str, Any], left: tuple[str, ...] = ()) -> st
 
 def say(home: Household, text: str, w: EngineWorld, *, later: int = 0) -> Talk | NoTalk:
     return talk.answer(home.conn, home.writer, text, home.now + later, w.engine)
+
+
+def checked(home: Household, message: str, answer: str) -> Talk:
+    """What is left of an answer, also if it is too little for the parent."""
+    desk = operations.desk(home.conn, home.writer, home.now)
+    made = talk.build(message, desk, talk._so_far(home.writer, home.now))
+    assert isinstance(made, talk.Request)
+    found = talk.read(answer, made, desk)
+    assert found is not None
+    return found
 
 
 def called(home: Household, what: str) -> str:
@@ -100,16 +111,27 @@ def test_a_number_is_only_that_of_the_thing(home: Household) -> None:
         (f"{of_its_own.partition(' ')[2]} löschen", act("erledigt", of_its_own), ()),
         ("kerzen merken", act("merken", text=f"{number} Kerzen"), ("merken: text not said",)),  # nobody has said it
         ("das geht am 12. um 5 uhr", act("ablehnen", second), ()),  # a day and a time
+        ("die torte für 99 leute ist bestellt", act("erledigt", called(home, "Kuchen bestellen")), ()),  # of nothing
+        ("danke dir", act("ablehnen", second), ("ablehnen: only thanks",)),
     ):
-        found = say(home, message, world(raw("Gut.", wanted)))
-        assert isinstance(found, Talk) and found.dropped == dropped and len(found.lines) == (not dropped), message
+        found = checked(home, message, raw("", wanted))
+        assert found.dropped == dropped and len(found.lines) == (not dropped), message
+        assert isinstance(say(home, message, world(raw("Gut.", wanted))), NoTalk if dropped else Talk), message
 
 
 # ---- what goes out -------------------------------------------------------------------------------------------------
 
 
 def test_the_request_has_the_list_and_nothing_that_has_to_stay_here(home: Household) -> None:
-    w = world(raw("Gut."))
+    w, day = world(raw("Gut.")), date(2027, 2, 20)
+    hidden = memory.Plan(
+        "Abend", "occasion", "Abend", day, None, True, "person", (memory.Step("Tisch decken", day, False, "open"),)
+    )
+    for private, health in ((True, False), (False, True)):
+        plan = replace(hidden, title="Abend" if private else "Runde")
+        number = memory.propose(home.conn, plan, created_by=home.writer, private=private, health=health, now=home.now)
+        assert number is not None and memory.activate(home.conn, home.writer, number, home.now)
+        assert ("plan", number) not in operations.desk(home.conn, home.writer, home.now).things
     say(home, "was ist offen?", w)
     [_, who, *listed] = texts(w)
     assert who == "Es ist 20:15 Uhr. Es schreibt ELTERNTEIL_1, der andere Elternteil ist ELTERNTEIL_2."
@@ -119,7 +141,9 @@ def test_the_request_has_the_list_and_nothing_that_has_to_stay_here(home: Househ
     sent = w.claude.calls[0].body.decode()
     for word in ("Anna", "Jonas", "Mika", "Hilde"):  # names
         assert word not in sent
-    for word in ("Zahnarzt", "Mappe", "Konzertkarten", "Tagebuch", "Schachabend", "Geschenk", "Überraschung"):
+    for word in ("Zahnarzt", "Mappe", "Konzertkarten", "Tagebuch", "Schachabend", "Geschenk", "Überraschung", "Kette"):
+        assert word not in sent, word
+    for word in ("Uhr für", "sechs", "Tisch decken", "Abend:"):
         assert word not in sent, word
     assert "Klassenfahrt" not in sent  # more than 30 days away
     assert (
@@ -134,6 +158,7 @@ SECRETS = (
     "ich habe ein Geschenk für Jonas gekauft",
     "die Konzertkarten für die Überraschung sind da",
     "Tagebuch weiterschreiben",
+    "das mit dem Makler soll niemand wissen",
 )
 
 
@@ -155,7 +180,7 @@ def test_an_answer_that_stays_here_does_not_take_the_message_along(
     """What Claude has written itself it may read again."""
     w, asked = world(raw("Gut.")), "Fehlt noch ein Geschenk?"
     talk.note(home.writer, home.now, "hilde kommt am samstag", asked, may_stand=True, own=own)
-    talk.note(home.writer, home.now, "geheim", "geheim", may_stand=False)
+    talk.note(home.writer, home.now, "mika hat fieber", "Gute Besserung.", may_stand=False)
     assert isinstance(say(home, "wir fahren um 2 hin", w), Talk)
     course = [text for text in texts(w) if text.startswith("Gespräch")]
     told = [] if own is None else [f"Gespräch, du.\n{asked}"]
@@ -163,7 +188,7 @@ def test_an_answer_that_stays_here_does_not_take_the_message_along(
 
 
 def test_the_course_ends_with_the_day_and_holds_eight_messages(home: Household) -> None:
-    w = world(*[raw("Gut.")] * 4)
+    w = world(*[raw("Gut.")] * 9)
 
     def course(later: int = 0) -> list[str]:
         assert isinstance(say(home, "was ist offen?", w, later=later), Talk)
@@ -172,14 +197,59 @@ def test_the_course_ends_with_the_day_and_holds_eight_messages(home: Household) 
     for n in range(6):
         talk.note(home.writer, home.now + n, f"Nachricht {n}", f"Antwort {n}", may_stand=True)
     assert course()[0].endswith("Nachricht 2") and len(course()) == 8
-    talk.note(home.writer, home.now, "geheim", "geheim", may_stand=False)
-    talk.note(home.writer, home.now, "geheim", "geheim", may_stand=False)
+    talk.note(home.writer, home.now, "mika hat fieber", "Oh.", may_stand=False)
+    talk.note(home.writer, home.now, "mika hat fieber", "Oh.", may_stand=False)
     assert course()[-2:] == ["Gespräch, du.\nAntwort 5", GAP_TEXT]  # two in a row are one
+    talk.note(home.writer, home.now, "das ist geheim", "Gut.", may_stand=False)
+    assert course()[-2:] == ["Gespräch, du.\nAntwort 5", GAP_TEXT]
+    talk.note(home.writer, home.now, "ich will mich trennen", "Das tut mir leid.", may_stand=True)
+    talk.note(home.writer, home.now, "das ist geheim", "Gut.", may_stand=False)  # what was before it is gone too
+    assert not any("trennen" in text for text in course())
     w.wall.advance(DAY)
     assert course(DAY) == []
     talk.note(home.writer, home.now, "Nachricht", "Antwort", may_stand=True)
-    talk.end(home.writer)
-    assert talk._so_far(home.writer, home.now) == []
+    talk.note(home.other, home.now, "Nachricht", "Antwort", may_stand=True)
+    talk.end()  # one of them has said "Vergiss …": the other one may have spoken of it too
+    assert talk._so_far(home.writer, home.now) == talk._so_far(home.other, home.now) == []
+
+
+def test_a_word_of_moss_on_its_own_stands_in_the_talk(home: Household) -> None:
+    w = world(raw("Gut."))
+    talk.note(home.writer, home.now, "", "Schuhe für Mika kaufen, 17:00 Uhr", may_stand=True)
+    talk.note(home.writer, home.now, "", "Betreuung 15.02.: Hilde", may_stand=True)
+    assert isinstance(say(home, "schaff ich nicht", w), Talk)
+    assert texts(w)[2:4] == ["Gespräch, du.\nSchuhe für KIND_1 kaufen, 17:00 Uhr", GAP_TEXT]
+
+
+@pytest.mark.parametrize(
+    "told",
+    [
+        "Kita zu, Mo 15.02.: „Jonas“ ist da.",
+        "18 wartet auf „das Amt“.",
+        "Kerzen kaufen, Mika wird sechs",
+        "Hilde kommt am Samstag.",  # who looks after a child is somebody of the family
+    ],
+)
+def test_what_the_code_tells_of_the_family_is_a_gap(home: Household, told: str) -> None:
+    w = world(raw("Gut."), raw("Gut."))
+    for own, seen in ((None, [GAP_TEXT]), (("kommt",), 1)):
+        talk.end()
+        talk.note(home.writer, home.now, "und sonst", told, may_stand=True, own=own)
+        say(home, "was ist offen?", w)
+        course = [text for text in texts(w) if text.startswith("Gespräch")]
+        assert course[0] == "Gespräch, Elternteil.\nund sonst" and (course[1:] == seen or seen == 1 == len(course[1:]))
+
+
+@pytest.mark.parametrize("pieces", [("ben bekommt schlecht", "luft"), ("ich hab was für", "jonas gekauft")])
+def test_two_messages_that_are_only_harmless_one_by_one(home: Household, pieces: tuple[str, str]) -> None:
+    w = world(raw("Gut."), raw("Gut."), raw("Gut."))
+    for one in pieces:
+        talk.end()
+        talk.note(home.writer, home.now, one, "Gut.", may_stand=True)
+        assert isinstance(say(home, "die Blumen sind da", w), Talk) and texts(w)[2] != GAP_TEXT  # alone
+    talk.end()
+    talk.note(home.writer, home.now, pieces[0], "Gut.", may_stand=True)
+    assert isinstance(say(home, pieces[1], w), Talk) and texts(w)[2] == GAP_TEXT
 
 
 def test_what_moss_has_proposed_is_readable_in_the_talk(home: Household) -> None:
@@ -216,11 +286,15 @@ def test_a_name_hidden_in_one_text_is_hidden_in_all(home: Household) -> None:
     turns = ("Herr Vogel kommt morgen um 5", "vogel hat abgesagt")
     for before, message in (turns, turns[::-1]):
         w = world(raw("Gut."), raw("Gut."))
-        talk.end(home.writer)
+        talk.end()
         assert isinstance(say(home, turns[1], w), Talk) and "vogel" in texts(w)[0]  # alone it is only a bird
         talk.note(home.writer, home.now, before, "Gut.", may_stand=True)
         assert isinstance(say(home, message, w), Talk)
         assert "vogel" not in w.claude.calls[-1].body.decode().lower()
+    w = world(raw("Gut."))  # also if the door has refused that text
+    talk.end()
+    talk.note(home.writer, home.now, "Herr Vogel kommt so 19h", "Gut.", may_stand=True)
+    assert isinstance(say(home, turns[1], w), Talk) and "vogel" not in "".join(texts(w)).lower()
 
 
 def test_a_message_the_door_refuses_stops_only_itself(home: Household) -> None:
@@ -245,8 +319,41 @@ def test_a_message_the_door_refuses_stops_only_itself(home: Household) -> None:
         ("den kuchen am freitag", act("erinnern", tag="05.02.2027", zeit="09:00", text="Kuchen"), 1, ()),
         ("den kuchen am freitag", act("erinnern", tag="06.02.2027", zeit="09:00", text="Kuchen"), 0, "tag not said"),
         ("den kuchen am freitag", act("erinnern", tag="05.02.2027", zeit="09:07", text="Kuchen"), 0, "zeit not said"),
+        # a day and a time of the list count only if the message names none
+        ("den kuchen zum fasching", act("erinnern", tag="05.02.2027", zeit="19:30", text="Kuchen"), 1, ()),
+        ("den kuchen am samstag", act("erinnern", tag="05.02.2027", zeit="19:30", text="Kuchen"), 0, "tag not said"),
+        ("den kuchen um 9", act("erinnern", tag="02.02.2027", zeit="19:30", text="Kuchen"), 0, "zeit not said"),
+        ("bin bis freitag weg", act("abwesend", tag="02.02.2027", bis="05.02.2027"), 1, ()),
+        ("was steht an?", act("abwesend", tag="05.02.2027", person="anderer Elternteil"), 0, "not named"),
+        ("bin am freitag weg", act("abwesend", tag="02.02.2027"), 0, "tag not said"),
+        ("am freitag ist jonas weg", act("abwesend", tag="05.02.2027"), 0, "person not said"),
+        (
+            "erinner mich am freitag an den kuchen",
+            act("erinnern", tag="05.02.2027", zeit="09:00", text="Kuchen", person="anderer Elternteil"),
+            0,
+            "person not said",
+        ),
         ("den kuchen am freitag", act("merken", text="Kuchen für Schnurbelwutz"), 0, "text not said"),
-        ("den kuchen am freitag", act("merken", tag="99.99.9999", text="Kuchen"), 1, ()),  # it needs no day
+        ("den kuchen am freitag", act("merken", tag="05.02.2027", text="Kuchen"), 0, "tag has no place"),
+        (
+            "vom 9. bis 11.2. kino",
+            act("eintragen", tag="09.02.2027", bis="11.02.2027", text="Kino"),
+            0,
+            "bis has no place",
+        ),
+        ("kino am dritten märz", act("eintragen", tag="03.03.2027", text="Kino"), 1, ()),  # the line shows the day
+        (
+            "erinner mich am 20. märz um 9 an kino",
+            act("erinnern", tag="20.02.2027", zeit="09:00", text="Kino"),
+            0,
+            "tag not said",
+        ),
+        (
+            "merk dir das",
+            act("merken", text="Kuchen bestellen"),
+            0,
+            "text not said",
+        ),  # a thing of the list, not a word of the parent
         ("den kuchen am freitag", act("erledigt", "Schritt 1"), 0, "no such thing"),
         ("den kuchen am freitag", act("erledigt", "238"), 0, "no such thing"),
         ("kino am freitag um 20 uhr", act("eintragen", tag="05.02.2027", zeit="20:00", text="Kino"), 1, ()),
@@ -256,8 +363,54 @@ def test_an_operation_has_only_what_the_parent_or_the_list_says(
     home: Household, message: str, answer: dict[str, Any], lines: int, dropped: str | tuple[()]
 ) -> None:
     found = say(home, message, world(raw("Gut.", answer)))
-    assert isinstance(found, Talk) and found.text == "Gut." and len(found.lines) == lines
-    assert found.dropped == ((f"{answer['art']}: {dropped}",) if dropped else ())
+    assert isinstance(found, Talk if lines else NoTalk)
+    assert found.text == "Gut." if isinstance(found, Talk) else found == NoTalk("schema")
+    assert checked(home, message, raw("", answer)).dropped == ((f"{answer['art']}: {dropped}",) if dropped else ())
+
+
+def test_a_day_that_only_claude_has_named_is_not_said(home: Household) -> None:
+    answer = raw("", act("erinnern", tag="20.02.2027", zeit="09:00", text="Kuchen"))
+    for before, told, dropped in (
+        ("denk an den kuchen", "Passt es am 20.02.2027 um 9 Uhr?", ("erinnern: tag not said",)),
+        ("den kuchen am 20.2. um 9", "Gut.", ()),
+    ):
+        talk.end()
+        talk.note(home.writer, home.now, before, told, may_stand=True, own=())
+        assert checked(home, "ja mach das mit dem kuchen", answer).dropped == dropped
+
+
+def test_what_cannot_be_taken_back_is_named_by_the_parent(home: Household) -> None:
+    plan = act("streichen", called(home, "Kindergeburtstag Mika"))
+    for message, dropped in (
+        ("was steht an?", ("streichen: not named",)),
+        ("der geburtstag fällt aus", ()),
+        (f"lösch {plan['sache'].partition(' ')[2]}", ()),
+    ):
+        assert checked(home, message, raw("", plan)).dropped == dropped
+
+
+def test_who_does_it_is_the_one_who_was_named(home: Household) -> None:
+    cake = called(home, "Kuchen bestellen")
+    for message, person, is_right in (
+        ("den kuchen macht jonas", "anderer Elternteil", True),
+        ("den kuchen macht jonas", "wer schreibt", False),
+        ("ich mach den kuchen", "anderer Elternteil", False),
+        ("jonas kann nicht, den kuchen also ich", "wer schreibt", True),
+    ):
+        found = checked(home, message, raw("", act("übergeben", cake, person=person)))
+        assert found.dropped == (() if is_right else ("übergeben: person not said",)), message
+
+
+def test_a_dropped_operation_takes_the_text_along_and_its_words_stay_open(home: Household) -> None:
+    message = "den kuchen macht jonas und erinner mich am 20. märz um 9 an die wäsche"
+    cake = act("übergeben", called(home, "Kuchen bestellen"), person="anderer Elternteil")
+    wash = act("erinnern", tag="21.03.2027", zeit="09:00", text="Wäsche")
+    found = say(home, message, world(raw("Gut, am 21.03.2027 kommt die Wäsche.", cake, wash, cake)))
+    assert isinstance(found, Talk) and found.text is None and len(found.lines) == 1
+    assert found.open == ("erinner mich am 20. märz um 9 an die wäsche",)
+    assert found.dropped == ("erinnern: tag not said", "übergeben: twice", "antwort: beside a dropped one")
+    twice = say(home, message, world(raw("Gut.", cake, cake)))
+    assert isinstance(twice, Talk) and twice.text == "Gut." and twice.open == ()
 
 
 def test_an_order_in_the_title_of_an_appointment_has_no_effect(home: Household) -> None:
@@ -268,6 +421,11 @@ def test_an_order_in_the_title_of_an_appointment_has_no_effect(home: Household) 
     assert any(title in text for text in texts(w)) and title not in json.loads(w.claude.calls[0].body)["system"]
     assert found == NoTalk("schema")  # nothing of it is left
     # the same from the parent is an order
+    for message, left in (("erinner mich an die reifen", ("erinnern: tag not said",)), ("reifen am 16.2. um 11", ())):
+        assert (
+            checked(home, message, raw("", act("erinnern", tag="16.02.2027", zeit="11:00", text="Reifen"))).dropped
+            == left
+        )
     ours = say(home, "erinner mich am 16.02.2027 um 11 uhr an die reifen", w)
     assert isinstance(ours, Talk) and len(ours.lines) == 1 and ours.dropped == ("antwort: claim",)
 
@@ -278,12 +436,19 @@ def test_a_dropped_text_takes_no_operation_along_and_a_new_plan_stands_alone(hom
     w = world(raw("Passt das?", cake, act("mitdenken", text="Kinderzimmer"), left=("wir brauchen", "Hund")))
     found = say(home, message, w)
     assert isinstance(found, Talk) and found.text is None and found.plan is None
-    assert found.lines == ("„Kuchen bestellen“: Das macht Jonas",) and found.open == ("wir brauchen", "Kinderzimmer")
-    assert found.dropped == (
-        "offen: not in the message",
-        "mitdenken: beside another",
-        "antwort: a second question",
+    assert found.lines == ("„Kuchen bestellen“: Das macht Jonas",) and found.open == (
+        "wir brauchen",
+        "wir brauchen noch ein kinderzimmer",
     )
+    assert found.dropped == (
+        "mitdenken: beside another",
+        "offen: not in the message",
+        "antwort: beside a dropped one",
+    )
+    asked = say(home, message, world(raw("Passt das?", cake)))
+    assert isinstance(asked, Talk) and asked.text is None and asked.dropped == ("antwort: a second question",)
+    for length, left in ((500, ()), (501, ("antwort: placeholder or length",))):
+        assert checked(home, message, raw("a" * length, cake)).dropped == left
     alone = say(home, message, world(raw("", act("mitdenken", text="Kinderzimmer"))))
     assert isinstance(alone, Talk) and alone.plan is not None and alone.plan.text == "Kinderzimmer"
 

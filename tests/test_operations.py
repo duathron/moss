@@ -10,8 +10,8 @@ from typing import Any, get_args
 import pytest
 from test_chat_plans_steps import MODULES, writers
 
-from moss import chat_plans, memory, operations, talk_probe
-from moss.assign_probe import Household
+from moss import chat_plans, keep, memory, operations, scheduler, talk_probe
+from moss.assign_probe import NOW, Household
 from moss.memory import Plan, Step
 from moss.operations import CHANGED, ROWS, TABLE, Act, Desk
 from moss.prompts import gespraech
@@ -44,7 +44,7 @@ LEFT_OUT = {
     },
     "part of an operation of the table": {
         *("memory.forget", "keep.set_done_on", "keep.set_stock", "keep.set_wait", "memory.note_undo"),
-        *("memory.end_undo", "memory.settle_questions"),
+        *("memory.end_undo", "memory.settle_questions", "memory.move_plan"),
     },
     "moss notes by itself what it has said, asked, thought or sent": {
         *("keep.absence_told", "keep.clear_later", "keep.drop_moved", "keep.drop_offered", "keep.drop_order"),
@@ -90,25 +90,6 @@ def test_everything_the_store_can_change_is_offered_or_left_out_with_a_reason() 
     assert changing(new) - offered - {*left_out} == {"keep.rename_plan"}
 
 
-def acts(desk: Desk) -> Iterator[Act]:
-    """Each row once for every thing it can be about."""
-    day = desk.today + timedelta(days=1)
-    values: dict[str, Any] = {
-        "tag": day,
-        "bis": day,
-        "zeit": time(17),
-        "ende": time(18),
-        "person": "other",
-        "text": "Kerzen kaufen",
-    }
-    for name, kind in ROWS:
-        for thing in [one for one in desk.things.values() if one.kind == kind] if kind else [None]:
-            who = "me" if thing is not None and thing.owner == "other" else "other"
-            act = operations.act_of(name, thing, values | {"person": who}, desk)
-            if isinstance(act, Act):
-                yield act
-
-
 def carry_out(home: Household, wanted: list[Act], desk: Desk) -> bool:
     """As the yes will do it: all in one transaction, or nothing."""
     found = operations.calls(wanted, desk)
@@ -130,27 +111,190 @@ def dump(home: Household) -> str:
     return "\n".join(home.conn.iterdump())
 
 
-def test_every_row_does_what_it_says_in_a_real_store() -> None:
+def view(home: Household) -> set[str]:
+    """What both parents have, as short lines: "A" sees all, of "J" the steps, the reminders and the reports."""
+    found = set()
+    for who, member in (("A", home.writer), ("J", home.other)):
+        waits = keep.waits(home.conn, member)
+        for one in operations.desk(home.conn, member, home.now).things.values():
+            if who == "J" and one.kind not in ("step", "alarm"):
+                continue
+            last = one.last if one.last != one.day else None
+            days = [f"{day:%d.%m.}" for day in (one.day, last) if day is not None]
+            until = f"wartet bis {waits[one.number].until:%d.%m.}" if one.is_waiting else ""
+            state = one.gone.state if one.gone else memory.marker(home.conn, f"stock-{one.number}") or ""
+            at = f"{one.at:%H:%M}" if one.at else ""
+            found.add(" ".join(filter(None, (who, one.kind, one.text, *days, at, one.owner or "", until, state))))
+        for told in keep.reports(home.conn, member):
+            found.add(f"{who} liest {told.what} {memory.find_step(home.conn, member, told.step_id)[2].text}")
+    return found
+
+
+HALL, CAKE, PARTY = "Turnhalle anfragen", "Kuchen für das Buffet backen", "Kindergeburtstag Mika"
+GONE = "lösche ich, zurück geht das nicht"
+HALL_ROWS = {"A step Turnhalle anfragen 08.02. other", "J step Turnhalle anfragen 08.02. me"}
+CAKE_ROWS = {f"{who} step {CAKE} 04.02." for who in "AJ"}
+PARTY_ROWS = HALL_ROWS | {
+    *("A step Einladungen verteilen 20.02. me", "J step Einladungen verteilen 20.02. other"),
+    *("A step Kuchen bestellen 08.03.", "J step Kuchen bestellen 08.03."),
+}
+LATER = {"08.02.": "15.02.", "20.02.": "27.02.", "08.03.": "15.03."}
+# For each row: the thing, the values, the line, what is gone then and what is new
+EXPECTED: list[tuple[str, str | None, dict[str, Any], str, set[str], set[str]]] = [
+    ("erledigt step", HALL, {}, f"„{HALL}“ ist erledigt", HALL_ROWS, {f"J liest done {HALL}"}),
+    ("erledigt alarm", "Fotos abholen", {}, "„Fotos abholen“ ist erledigt", {"A alarm Fotos abholen 26.03. 09:00"},
+     set()),
+    ("erledigt rhythm", "Papiertonne rausstellen", {"tag": date(2027, 2, 3)},
+     "„Papiertonne rausstellen“ ist erledigt, Mi 03.02.", {"A rhythm Papiertonne rausstellen 03.02."}, set()),
+    ("streichen step", CAKE, {}, f"„{CAKE}“ fällt weg", CAKE_ROWS, set()),
+    ("streichen alarm", "Fotos abholen", {}, "Die Erinnerung „Fotos abholen“ fällt weg",
+     {"A alarm Fotos abholen 26.03. 09:00"}, set()),
+    ("streichen plan", PARTY, {}, f"Den ganzen Plan „{PARTY}“ {GONE}", {f"A plan {PARTY} 13.03.", *PARTY_ROWS}, set()),
+    ("streichen stock", "Katzenfutter", {}, f"Den Vorrat „Katzenfutter“ {GONE}", {"A stock Katzenfutter"}, set()),
+    ("streichen rhythm", "Papiertonne rausstellen", {}, f"Das Regelmäßige „Papiertonne rausstellen“ {GONE}",
+     {"A rhythm Papiertonne rausstellen 03.02."}, set()),
+    ("streichen thought", None, {}, f"Den Gedanken „Schwimmkurs für den Sommer suchen“ {GONE}",
+     {"A thought Schwimmkurs für den Sommer suchen offered"}, set()),
+    ("streichen absence", None, {}, f"Den Eintrag „Jonas ist weg“ {GONE}", {"A absence Jonas ist weg 15.02. 19.02."},
+     set()),
+    ("streichen appointment", "Flötenstunde Mika", {},
+     "„Flötenstunde Mika“ am Do 04.02. fällt aus, im Kalender bitte selbst ändern",
+     {"A appointment Flötenstunde Mika 04.02. 17:00"}, set()),
+    ("verschieben appointment", "Flötenstunde Mika", {"tag": date(2027, 2, 9), "zeit": time(16)},
+     "„Flötenstunde Mika“ vom Do 04.02. ist jetzt am Di 09.02. um 16:00 Uhr, im Kalender bitte selbst ändern",
+     {"A appointment Flötenstunde Mika 04.02. 17:00"}, {"A appointment Flötenstunde Mika 09.02. 16:00"}),
+    ("verschieben step", HALL, {"tag": date(2027, 2, 12)}, f"„{HALL}“ ist dann am Fr 12.02. dran", HALL_ROWS,
+     {f"A step {HALL} 12.02. other", f"J step {HALL} 12.02. me", f"J liest moved {HALL}"}),
+    ("verschieben alarm", "Fotos abholen", {"zeit": time(17)}, "„Fotos abholen“ kommt am Fr 26.03. um 17:00 Uhr",
+     {"A alarm Fotos abholen 26.03. 09:00"}, {"A alarm Fotos abholen 26.03. 17:00"}),
+    ("verschieben plan", PARTY, {"tag": date(2027, 3, 20)},
+     f"Der Plan „{PARTY}“ ist dann am Sa 20.03., offene Schritte rücken mit, Fristen bleiben",
+     {f"A plan {PARTY} 13.03.", *PARTY_ROWS},
+     {f"A plan {PARTY} 20.03.", *(one.replace(day, LATER[day]) for one in PARTY_ROWS for day in LATER if day in one)}),
+    ("übergeben step", HALL, {"person": "me"}, f"„{HALL}“: Das machst du", HALL_ROWS,
+     {f"A step {HALL} 08.02. me", f"J step {HALL} 08.02. other", f"J liest assigned {HALL}"}),
+    ("übergeben step", CAKE, {"person": "other"}, f"„{CAKE}“: Das macht Jonas", CAKE_ROWS,
+     {f"A step {CAKE} 04.02. other", f"J step {CAKE} 04.02. me", f"J liest assigned {CAKE}"}),
+    ("übergeben step", CAKE, {"person": "both"}, f"„{CAKE}“: Das macht ihr beide", set(), {f"J liest assigned {CAKE}"}),
+    ("übergeben alarm", "Fotos abholen", {"person": "other"}, "Die Erinnerung „Fotos abholen“ geht an Jonas",
+     {"A alarm Fotos abholen 26.03. 09:00"}, {"J alarm Fotos abholen 26.03. 09:00"}),
+    ("warten step", CAKE, {}, f"„{CAKE}“ wartet, ich frage am Fr 05.02. nach", CAKE_ROWS,
+     {f"{one} wartet bis 05.02." for one in CAKE_ROWS}),
+    ("weiter step", "Reisepass beantragen", {}, "„Reisepass beantragen“ wartet nicht mehr",
+     {f"{who} step Reisepass beantragen 25.02. wartet bis 12.02." for who in "AJ"},
+     {f"{who} step Reisepass beantragen 25.02. wartet bis 01.02." for who in "AJ"}),
+    *(
+        (f"{name} stock", "Katzenfutter", {}, f"„Katzenfutter“ ist {name}", {"A stock Katzenfutter"},
+         {f"A stock Katzenfutter {state}-2027-02-02"})
+        for name, state in (("bestellt", 1), ("wieder da", 2), ("leer", 3))
+    ),
+    ("annehmen proposal", "Ostsee über Ostern", {}, "„Ostsee über Ostern“ ({n}) plane ich ein",
+     {"A proposal Ostsee über Ostern 27.03."},
+     {"A plan Ostsee über Ostern 27.03. 30.03.", *(f"{who} step Unterkunft suchen 20.02." for who in "AJ")}),
+    ("ablehnen proposal", "Ostsee über Ostern", {}, "„Ostsee über Ostern“ ({n}) fällt weg",
+     {"A proposal Ostsee über Ostern 27.03."}, set()),
+    ("behalten thought", None, {}, "Den Gedanken „Schwimmkurs für den Sommer suchen“ behalte ich",
+     {"A thought Schwimmkurs für den Sommer suchen offered"}, {"A thought Schwimmkurs für den Sommer suchen kept"}),
+    ("erinnern", None, {"tag": date(2027, 2, 4), "zeit": time(17), "text": "Eis", "person": "both"},
+     "Ich erinnere euch beide am Do 04.02. um 17:00 Uhr: „Eis“", set(),
+     {f"{who} alarm Eis 04.02. 17:00" for who in "AJ"}),
+    ("erinnern", None, {"tag": date(2027, 2, 4), "zeit": time(17), "text": "Eis", "person": "other"},
+     "Ich erinnere Jonas am Do 04.02. um 17:00 Uhr: „Eis“", set(), {"J alarm Eis 04.02. 17:00"}),
+    ("merken", None, {"text": "Eis"}, "Ich merke mir „Eis“", set(), set()),  # of one parent alone: it never goes out
+    ("abwesend", None, {"tag": date(2027, 2, 4), "bis": date(2027, 2, 7)}, "Du bist weg: Do 04.02. bis So 07.02.",
+     set(),
+     {"A absence Anna ist weg 04.02. 07.02."}),
+    ("abwesend", None, {"tag": date(2027, 2, 4), "person": "other"}, "Jonas ist weg: Do 04.02.", set(),
+     {"A absence Jonas ist weg 04.02."}),
+    ("eintragen", None, {"tag": date(2027, 2, 4), "zeit": time(20), "ende": time(22), "text": "Kino"},
+     "„Kino“ kommt in den Kalender: Do 04.02., 20:00 bis 22:00 Uhr", set(), {"A appointment Kino 04.02. 20:00"}),
+    ("ergänzen plan", PARTY, {"text": "Eis", "tag": date(2027, 2, 9), "person": "other"},
+     f"Neu bei „{PARTY}“: „Eis“, bis Di 09.02., das macht Jonas", set(),
+     {"A step Eis 09.02. other", "J step Eis 09.02. me"}),
+    ("mitdenken", None, {"text": "Umzug"}, "„Umzug“", set(), set()),
+]  # fmt: skip
+
+
+def act_for(desk: Desk, row: str, text: str | None, values: dict[str, Any]) -> Act:
+    name, _, kind = row.rpartition(" ") if row.split()[-1] in {kind for _, kind in ROWS} else (row, "", "")
+    found = [one for one in desk.things.values() if one.kind == kind and text in (None, one.text)]
+    act = operations.act_of(name, found[0] if kind else None, values, desk)
+    assert isinstance(act, Act), act
+    return act
+
+
+def test_every_row_does_what_its_line_says_and_nothing_else() -> None:
     options, gathered, done = set(), set(), set()
-    again = {"wieder da", "bestellt", "leer", "warten"}  # may be said twice
-    with talk_probe.household() as home:
-        wanted = list(acts(desk_of(home)))
-    for n in range(len(wanted)):
+    for name, text, values, line, gone, new in EXPECTED:
         with talk_probe.household() as home:
             desk = desk_of(home)
-            act = list(acts(desk))[n]
-            row, before = operations.row_of(act), dump(home)
+            act, before, was = act_for(desk, name, text, values), view(home), dump(home)
+            row = operations.row_of(act)
             for call in row.calls(act, desk):
                 options |= {one.action for one in call.values[1]} if call.store == "keep.carry_out_options" else set()
                 gathered |= {call.values[1].kind} if call.store == "keep.carry_out" else set()
-            assert carry_out(home, [act], desk), act.name
-            assert (dump(home) == before) is (act.name == operations.THINK_ALONG), act.name
+            number = "" if act.thing is None else act.thing.number
+            assert operations.line(act, desk) == line.format(n=number)
+            assert carry_out(home, [act], desk), name
+            after = view(home)
+            assert (before - after, after - before) == (gone, new), name
+            assert (dump(home) == was) is (act.name == operations.THINK_ALONG), name
             done.add((row.name, row.kind))
-            if act.thing is not None and row.ends:  # it is not there any more, or not as it was
-                assert operations.calls([act], desk_of(home)) == CHANGED or act.name in again
+            again = {"wieder da", "bestellt", "leer", "warten"}  # may be said twice
+            if act.thing is not None and row.ends and act.name not in again:
+                assert operations.calls([act], desk_of(home)) == CHANGED
     assert done == set(ROWS)
     assert options == {*get_args(memory.OptionAction)}
     assert gathered == {*get_args(memory.GatheredKind)} - {*GATHERED_LEFT_OUT}
+
+
+def thing(desk: Desk, text: str, kind: str = "step") -> operations.Thing:
+    return next(one for one in desk.things.values() if (one.text, one.kind) == (text, kind))
+
+
+def test_what_is_done_ends_the_reminder_about_it_too(home: Household) -> None:
+    for text in ("Turnhalle anfragen", "Katzenfutter bestellen", "Blumen bestellen"):
+        scheduler.add_reminder(home.conn, home.writer, text, NOW + timedelta(days=2))
+    desk = desk_of(home)
+    wanted = [Act("erledigt", thing(desk, HALL)), Act("bestellt", thing(desk, "Katzenfutter", "stock"))]
+    assert all(operations.line(act, desk).endswith(", die Erinnerung daran auch") for act in wanted)
+    assert carry_out(home, wanted, desk)
+    left = {one.text for one in desk_of(home).things.values() if one.kind == "alarm"}
+    assert "Blumen bestellen" in left and not left & {HALL, "Katzenfutter bestellen"}
+
+
+def test_a_line_tells_two_things_with_the_same_words_apart(home: Household) -> None:
+    desk = desk_of(home)
+    cake = thing(desk, "Kuchen bestellen")
+    scheduler.add_reminder(home.conn, home.writer, "Kuchen bestellen", NOW + timedelta(days=3))
+    memory.add_step(
+        home.conn, home.writer, thing(desk, "Fasching in der Kita", "plan").number, "Kuchen bestellen", home.now
+    )
+    now = desk_of(home)
+    assert operations.line(Act("erledigt", cake), desk) == "„Kuchen bestellen“ ist erledigt"
+    lines = {
+        operations.line(Act("erledigt", one), now).partition("“ ")[2]
+        for one in now.things.values()
+        if one.text == cake.text
+    }
+    assert lines == {
+        "(Kindergeburtstag Mika, Mo 08.03.) ist erledigt, die Erinnerung daran auch",
+        "(Fasching in der Kita, Fr 05.02.) ist erledigt, die Erinnerung daran auch",
+        "(Erinnerung, Fr 05.02., 20:15 Uhr) ist erledigt",
+    }
+
+
+def test_one_yes_works_in_every_order(home: Household) -> None:
+    """The last open step is done, and the plan gets a new one and another day: done first, the plan would be over."""
+    desk = desk_of(home)
+    plan, step = thing(desk, "Ausflug an den See", "plan"), thing(desk, "Picknick planen")
+    wanted = [Act("erledigt", step), Act("verschieben", plan, date(2027, 4, 16)), Act("ergänzen", plan, text="Eis")]
+    assert operations.misfit(wanted[0], wanted[1:]) is None and carry_out(home, wanted, desk)
+    now = desk_of(home)
+    assert thing(now, "Eis").day == thing(now, plan.text, "plan").day == date(2027, 4, 16)
+    whole = Act("streichen", plan)
+    assert operations.misfit(whole, [Act("erledigt", step)]) == operations.misfit(Act("erledigt", step), [whole])
+    assert operations.misfit(whole, [Act("erledigt", step)]) == "beside another"
 
 
 def test_one_yes_is_for_all_of_it_or_nothing(home: Household) -> None:
@@ -211,7 +355,7 @@ def test_a_new_step_has_the_day_of_its_plan_if_nobody_names_one(home: Household)
     desk = desk_of(home)
     plan = next(one for one in desk.things.values() if one.kind == "plan")
     named = plan.day - timedelta(days=1)
-    for day, text in ((None, "Blumen besorgen"), (named, "Karte schreiben")):
+    for day, text in ((None, "Blumen besorgen"), (named, "Torte abholen")):
         act = operations.act_of("ergänzen", plan, {"text": text, "tag": day}, desk)
         assert isinstance(act, Act) and carry_out(home, [act], desk)
         for member in (home.writer, home.other):
@@ -261,15 +405,14 @@ def test_the_appointments_both_parents_read_and_a_new_one_needs_a_calendar(home:
 
 
 def test_one_thing_gets_no_two_operations_that_exclude_each_other(home: Household) -> None:
-    desk = desk_of(home)
-    one, other = [thing for thing in desk.things.values() if thing.kind == "step"][:2]
-    given = Act("übergeben", one, who="other")
-    assert operations.fits(Act("verschieben", one, day=desk.today), [given])
-    assert operations.fits(Act("erledigt", other), [given])
-    plan = next(thing for thing in desk.things.values() if thing.kind == "plan")
-    new = Act("ergänzen", plan, text="Kerzen")
-    assert operations.fits(Act("ergänzen", plan, text="Karte"), [new]) and not operations.fits(new, [new])
-    assert not operations.fits(Act("erledigt", one), [given]) and not operations.fits(given, [given])
+    desk, misfit = desk_of(home), operations.misfit
+    one, other, plan = thing(desk, HALL), thing(desk, CAKE), thing(desk, PARTY, "plan")
+    given, new = Act("übergeben", one, who="other"), Act("ergänzen", plan, text="Kerzen")
+    assert misfit(Act("verschieben", one, day=desk.today), [given]) is misfit(Act("erledigt", other), [given]) is None
+    assert misfit(Act("ergänzen", plan, text="Karte"), [new]) is None and misfit(new, [new]) == "twice"
+    assert misfit(Act("erledigt", one), [given]) == misfit(Act("übergeben", one, who="me"), [given]) == "beside another"
+    mine = Act("erinnern", day=desk.today, at=time(21), text="Eis", who="me")
+    assert misfit(replace(mine, who="other"), [mine]) is None  # the same for the other parent
 
 
 def test_the_prompt_file_holds_the_table_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:

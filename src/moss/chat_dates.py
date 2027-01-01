@@ -15,14 +15,15 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from moss import brain, briefing, chat_facts, chat_known, chat_moved, chat_plans, confirm, keep, matching, memory
+from moss import brain, briefing, chat_facts, chat_known, chat_plans, confirm, keep, matching, memory
 from moss.briefing import Appointment
-from moss.chat_plans import NOTHING_CHANGED, Day, day_words, key
+from moss.chat_plans import NOTHING_CHANGED, day_words, key
 from moss.cli_text import BACK_HINT, quote
 from moss.keep import SaidDate
 from moss.memory import Fact, Option, Plan, Step
 from moss.scheduler import TZ
 from moss.structure import below
+from moss.when import days_meant
 
 MOST_CHARS: Final = 120
 CALENDAR_TEXT: Final = "Im Kalender bitte selbst ändern."
@@ -86,10 +87,6 @@ _FILL: Final = chat_plans._set(
 )
 _WHOSE: Final = chat_plans._set("von vom fuer")  # "Zahnarzt von Mia"
 _BEFORE_DAY: Final = _form(r"(?:(?:am|an|vom|von|auf|zum|f(?:ü|ue)r|de[nmr])\s+)+")
-_DAY_OF_MONTH: Final = _form(r"(?:am|vom|zum|auf|de[nm])(?: de[nm])? (\d{1,2})\.")
-_WEEK: Final = _form(r"(?:in der )?(?:(diese)|n(?:ä|ae)chste|kommende)[nr]? woche")
-
-
 _TIME: Final = _form(r"(?:(?:um|ab) )?(?P<h>\d{1,2})(?:[:.](?P<m>\d\d))?(?: ?uhr)?")
 _HOURS: Final = "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf".split()
 _HALF: Final = _form(rf"(?:(?:um|ab) )?halb (?P<h>1[0-2]|[1-9]|{'|'.join(_HOURS)})(?: uhr)?")
@@ -113,25 +110,12 @@ def _today(now: int) -> date:
     return datetime.fromtimestamp(now, TZ).date()
 
 
-def _named(words: str, now: int) -> Days:
-    """The days these words can mean: one, two for the weekday of today, seven for a week. () if they name none."""
-    today = _today(now)
-    if (week := _WEEK.fullmatch(words)) is not None:
-        monday = today - timedelta(days=today.weekday()) + timedelta(days=0 if week[1] else 7)
-        return tuple(day for n in range(7) if (day := monday + timedelta(days=n)) >= today)
-    if (alone := _DAY_OF_MONTH.fullmatch(words)) is not None:
-        days = (today + timedelta(days=n) for n in range(62))
-        return next(((day,) for day in days if day.day == int(alone[1])), ())
-    read = chat_plans.read_day(_BEFORE_DAY.sub("", words, count=1), now)
-    return (read.day,) if isinstance(read, Day) else read.options
-
-
 def _cut_day(text: str, now: int) -> tuple[list[str], Days]:
     """The words without the day in them, and that day. The longest one counts."""
     words = text.split()
     for length in range(len(words), 0, -1):
         for begin in range(len(words) - length + 1):
-            if days := _named(" ".join(words[begin : begin + length]), now):
+            if days := days_meant(" ".join(words[begin : begin + length]), now):
                 return words[:begin] + words[begin + length :], days
     return words, ()
 
@@ -155,7 +139,7 @@ def _new_day(text: str, now: int) -> tuple[Days, time | None] | None:
             day, at_words = " ".join(named), " ".join(clock)
             if _has_clock(day) or _has_clock(at_words) != bool(clock):
                 continue
-            days, at = _named(day, now), _clock(at_words) if clock else None
+            days, at = days_meant(day, now), _clock(at_words) if clock else None
             if bool(days) == bool(day) and (at is not None) == bool(clock) and (days or at):
                 return days, at
     return None
@@ -341,7 +325,7 @@ def _plan_off(conn: sqlite3.Connection, member_id: int, things: Sequence[_Thing]
 
 def _steps_too(conn: sqlite3.Connection, member_id: int, number: int, now: int) -> str | None:
     """Ask which open steps of this plan fall away. None: it has none."""
-    steps = [step for one in chat_moved._group(conn, member_id, number) for step in one.steps]
+    steps = [step for one in keep.extended(conn, member_id, number) for step in one.steps]
     if not steps:
         return None
     if len(steps) > confirm.MOST_OPTIONS:

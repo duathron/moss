@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from release_world import assign_part, valid_artifact
 
-from moss import access, assign_probe, brain, claude, local, release, talk_probe
+from moss import access, assign_probe, brain, chat_family, chat_plans, claude, local, protocol, release, talk_probe
 
 LIVE = release.src_sha256()
 
@@ -126,7 +126,9 @@ def test_only_measured_answers_with_these_very_requests_are_switched_on(
     # what changes the request, the check or a file of it changes the hash
     for change in (
         lambda m: m.setattr(talk_probe.talk, "GAP_TEXT", "Gespräch: Lücke."),
-        lambda m: m.setattr(talk_probe.talk, "MAX_ANSWER", 5),
+        lambda m: m.setattr(protocol, "only_for_one", lambda *a, **k: lambda text: False),
+        lambda m: m.setattr(chat_family, "hold", lambda *a, **k: None),
+        lambda m: m.setattr(chat_plans, "read_day", lambda text, now: chat_plans.DayAsk()),
         lambda m: m.setattr(release, "TALK_FILES", release.TALK_FILES[1:]),
     ):
         with monkeypatch.context() as m:

@@ -18,9 +18,22 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
 from zlib import crc32
 
-from moss import brain, chat_back, chat_match, chat_plans, confirm, keep, memory, privacy, receipt, store, thinking
+from moss import (
+    brain,
+    chat_back,
+    chat_match,
+    chat_plans,
+    keep,
+    matching,
+    memory,
+    privacy,
+    protocol,
+    receipt,
+    store,
+    thinking,
+)
 from moss.cli_text import quote
-from moss.memory import Entering, Gathered, Gone, Journey, Option, Plan, Rhythm, Stock
+from moss.memory import Entering, Gathered, Gone, Journey, Option, Plan
 from moss.scheduler import TZ
 from moss.visible import text_ok
 
@@ -42,8 +55,9 @@ CHANGED: Final = "changed"  # the thing is not any more what it was when moss as
 @dataclass(frozen=True, repr=False)
 class Thing:
     """One thing this parent may change. `limit`: a step is never put off beyond this day. `at`: when a reminder comes.
-    `owner`: who has a step. `gone`: how a thought is, for the one that forgets it. `listed` is what Claude may read of
-    it; it does not count when two states are compared. `was_on`: the day an appointment has in the calendar."""
+    `owner`: who has a step, `plan`: the number of its plan. `gone`: how a thought is, for the one that forgets it.
+    `listed` is what Claude may read of it; it does not count when two states are compared. `was_on`: the day an
+    appointment has in the calendar."""
 
     kind: Kind
     number: int
@@ -53,6 +67,7 @@ class Thing:
     limit: date | None = None
     at: time | None = None
     owner: Who | None = None
+    plan: int | None = None
     is_waiting: bool = False
     gone: Gone | None = None
     was_on: date | None = None
@@ -62,7 +77,8 @@ class Thing:
 @dataclass(frozen=True, repr=False)
 class Desk:
     """All that an operation of this parent needs to know. `other`: None if there is not exactly one other parent.
-    `has_calendar`: moss can enter an appointment."""
+    `has_calendar`: moss can enter an appointment. `is_for_one`: the one question whether a text is a present, only for
+    one parent (`protocol.only_for_one`) or to be kept quiet, for the list, a new text and the talk."""
 
     me: int
     other: int | None
@@ -73,10 +89,20 @@ class Desk:
     family: tuple[Sequence[privacy.Name], Sequence[str]]
     hidden: tuple[privacy.Hidden, ...]
     has_calendar: bool
+    is_for_one: Callable[[str], bool] = field(compare=False)
 
     @property
     def today(self) -> date:
         return datetime.fromtimestamp(self.now, TZ).date()
+
+    @property
+    def people(self) -> tuple[tuple[str, ...], ...]:
+        """Of a relative the whole name ("Oma Hilde"), of the others the first one: they share the last."""
+        return tuple(
+            (one.name if one.rolle.casefold() not in ("kind", "elternteil") else one.name.split()[0], *one.spitznamen)
+            for one in self.family[0]
+            if one.art.casefold() == "person"
+        )
 
 
 def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
@@ -85,13 +111,17 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
     found, family, listed, hidden = chat_match.for_claude(conn, member_id, now)
     other = keep.other_parent(conn, member_id)
     names = {parent.id: parent.name for parent in chat_plans._parents(conn, member_id)}
-    today = datetime.fromtimestamp(now, TZ).date()
+    today, is_private = datetime.fromtimestamp(now, TZ).date(), protocol.only_for_one(conn, member_id, now)
+
+    def is_for_one(text: str) -> bool:
+        return is_private(text) or chat_plans.is_to_keep(text)
+
     things = [*_of_the_list(conn, member_id, now, other, found, listed), *_entries(conn, member_id, now)]
     things += [*_others(conn, member_id, today, names), *_appointments(conn, today, family[0])]
     kept = {}
     numbers = itertools.count(FIRST_APPOINTMENT)
     for one in things:
-        if one.listed and _may_be_told(one.listed, family[0]):
+        if one.listed and _may_be_told(one.listed, family[0], is_for_one):
             number = next(numbers) if one.kind == "appointment" else one.number
             kept[one.kind, one.number] = replace(one, listed=replace(one.listed, number=str(number)))
     return Desk(
@@ -104,13 +134,16 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
         family,
         hidden,
         store.target_calendar(conn) is not None,
+        is_for_one,
     )
 
 
-def _may_be_told(one: brain.Listed, names: Sequence[privacy.Name]) -> bool:
+def _may_be_told(one: brain.Listed, names: Sequence[privacy.Name], is_for_one: Callable[[str], bool]) -> bool:
     if one.private or one.health or chat_match._tells_an_age(one.text):
         return False
-    return thinking.gift_for([one.text, one.title], names) is None
+    if is_for_one(one.text) or is_for_one(one.title):
+        return False
+    return thinking.gift_for([one.text, one.title], names) is None  # no present at all, for whomever
 
 
 def _of_the_list(
@@ -142,6 +175,7 @@ def _of_the_list(
             limit=limit,
             at=at,
             owner=owner,
+            plan=one.plan,
             is_waiting=one.is_waiting,
             listed=told,
         )
@@ -157,16 +191,11 @@ def _entries(conn: sqlite3.Connection, member_id: int, now: int) -> Iterable[Thi
         if isinstance(plan := entry.content, Plan):
             listed = brain.Listed("plan", plan.title, plan.target_on, private=entry.private, health=entry.health)
             yield Thing("plan", entry.id, plan.title, plan.target_on, memory.last_day(plan), listed=listed)
-    for kind in ("plan", "rhythm", "stock"):
-        for entry in memory.entries(conn, member_id, kind, "proposed"):
-            content, day = entry.content, None
-            if isinstance(content, Plan):
-                if not confirm.can_answer(entry, content, now) or confirm._is_unseen(conn, member_id, entry.id, now):
-                    continue
-                day = content.target_on
-            elif not isinstance(content, Rhythm | Stock) or not memory.is_open(entry, now):
-                continue
-            text = memory.label(content)
+    for entry in chat_plans.waiting(conn, member_id, now):
+        if entry.kind != "fact":  # a fact about somebody stays here
+            text, day = memory.label(entry.content), None
+            if isinstance(entry.content, Plan):
+                day = entry.content.target_on
             listed = brain.Listed("proposal", text, day, private=entry.private, health=entry.health)
             yield Thing("proposal", entry.id, text, day, listed=listed)
 
@@ -201,7 +230,7 @@ def _appointments(conn: sqlite3.Connection, today: date, names: Sequence[privacy
         end = one.last_day or one.day
         if end < today or one.day > today + timedelta(days=DAYS_AHEAD):
             continue
-        if privacy.is_health(one.title, names) or _is_for_one(one.title, names):
+        if privacy.is_health(one.title, names):
             continue
         was_on = next((it.old_on for it in said if (it.title, it.new_on) == (one.title, one.day)), one.day)
         until = "" if end == one.day else f"bis {brain._day_text(end)}"
@@ -216,12 +245,6 @@ def _appointments(conn: sqlite3.Connection, today: date, names: Sequence[privacy
             was_on=was_on,
             listed=brain.Listed("appointment", " ".join(one.title.split()), one.day, state=state),
         )
-
-
-def _is_for_one(title: str, names: Sequence[privacy.Name]) -> bool:
-    """A present or a surprise, or in doubt something for one parent: both read that calendar."""
-    text = thinking.Reader(names).read(title)
-    return thinking.is_about_a_present(text) or text.is_for_one_parent()
 
 
 # ---- one operation -----------------------------------------------------------------------------------------------
@@ -275,8 +298,34 @@ def _number(act: Act) -> int:
     return act.thing.number
 
 
-def _name(act: Act) -> str:
-    return quote(act.thing.text if act.thing is not None else act.text)
+def _name(act: Act, desk: Desk) -> str:
+    """With its plan, day and time if something else of this parent has the same words: the line is all they read."""
+    if act.thing is None:
+        return quote(act.text)
+    mine = (act.thing.kind, act.thing.number)
+    twins = [
+        one for key, one in desk.things.items() if key != mine and one.text.casefold() == act.thing.text.casefold()
+    ]
+    if not twins:
+        return quote(act.thing.text)
+    which = _which(act.thing, desk)
+    if act.thing.kind not in ("proposal", "appointment") and which in [_which(one, desk) for one in twins]:
+        which = f"{which}, Nummer {act.thing.number}".removeprefix(", ")
+    return f"{quote(act.thing.text)} ({which})" if which else quote(act.thing.text)
+
+
+def _which(thing: Thing, desk: Desk) -> str:
+    title = "" if thing.kind != "step" or thing.listed is None else thing.listed.title
+    return ", ".join(
+        filter(
+            None,
+            (
+                "Erinnerung" if thing.kind == "alarm" else title,
+                "" if thing.day is None else _day(thing.day, desk),
+                "" if thing.at is None else f"{thing.at:%H:%M} Uhr",
+            ),
+        )
+    )
 
 
 def _option(act: Act, desk: Desk, action: memory.OptionAction, **values: Any) -> Call:
@@ -289,9 +338,9 @@ def _gathered(act: Act, desk: Desk, kind: memory.GatheredKind, content: Any) -> 
     return (Call("keep.carry_out", (desk.me, Gathered(kind, content), desk.now)),)
 
 
-def _told(act: Act, desk: Desk, what: Literal["done", "assigned"]) -> tuple[Call, ...]:
-    """The other parent reads what became of a step that was theirs."""
-    is_theirs = act.thing is not None and act.thing.owner == "other"
+def _told(act: Act, desk: Desk, what: Literal["done", "assigned", "moved"]) -> tuple[Call, ...]:
+    """The other parent reads what became of a step that was theirs, or is now."""
+    is_theirs = act.who in ("other", "both") or (act.thing is not None and act.thing.owner == "other")
     return (Call("keep.report", (desk.me, _number(act), what, desk.now), is_needed=False),) if is_theirs else ()
 
 
@@ -307,10 +356,31 @@ def _step_done(act: Act, desk: Desk) -> tuple[Call, ...]:
 
 def _hand_step(act: Act, desk: Desk) -> tuple[Call, ...]:
     if act.who == "both":
-        return (Call("memory.change_step", (desk.me, _number(act), "assign", desk.now), {"owner": "both"}),)
-    if act.who == "me":
-        return (_option(act, desk, "take"), *_told(act, desk, "assigned"))
-    return (_option(act, desk, "give"),)
+        both = Call("memory.change_step", (desk.me, _number(act), "assign", desk.now), {"owner": "both"})
+        return (both, *_told(act, desk, "assigned"))
+    return (_option(act, desk, "take" if act.who == "me" else "give"), *_told(act, desk, "assigned"))
+
+
+def _move_step(act: Act, desk: Desk) -> tuple[Call, ...]:
+    return (_option(act, desk, "move", due_on=act.day), *_told(act, desk, "moved"))
+
+
+def _same_alarms(act: Act, desk: Desk) -> list[Thing]:
+    """The reminders about what is done or ordered now: they have nothing left to say."""
+    if act.thing is None or (act.name, act.thing.kind) not in _ENDS_AN_ALARM:
+        return []
+    return [
+        one
+        for one in desk.things.values()
+        if one.kind == "alarm" and matching.is_same_thing(act.thing.text, one.text, desk.people)
+    ]
+
+
+_ENDS_AN_ALARM: Final = {("erledigt", "step"), ("bestellt", "stock"), ("wieder da", "stock")}
+
+
+def _with_alarms(act: Act, desk: Desk) -> str:
+    return ", die Erinnerung daran auch" if _same_alarms(act, desk) else ""
 
 
 def _moved_alarm(act: Act) -> tuple[date, time]:
@@ -325,7 +395,7 @@ def _is_over(day: date, at: time, desk: Desk) -> bool:
 
 def _move_plan(act: Act, desk: Desk) -> tuple[Call, ...]:
     assert act.thing is not None and act.thing.day is not None and act.day is not None  # noqa: S101 - `needs`
-    return (Call("memory.move_plan", (desk.me, _number(act), (act.day - act.thing.day).days, desk.now)),)
+    return (Call("keep.take_plan", (desk.me, _number(act), (act.day - act.thing.day).days, desk.now)),)
 
 
 def _remind(act: Act, desk: Desk) -> tuple[Call, ...]:
@@ -381,7 +451,7 @@ def _enter_fault(act: Act, desk: Desk) -> str | None:
         return "ends before it begins"
     if act.day is not None and act.at is not None and _is_over(act.day, act.at, desk):
         return "over"
-    if _is_for_one(act.text, desk.family[0]):
+    if desk.is_for_one(act.text):
         return "both read the calendar"
     there = [one for one in desk.things.values() if one.kind == "appointment" and one.day == act.day]
     is_there = any(
@@ -403,9 +473,16 @@ def _whom(act: Act, desk: Desk) -> str:
     return {"me": "du", "other": desk.other_name, "both": "ihr beide"}[act.who or "me"]
 
 
+def _moved_line(act: Act, desk: Desk) -> str:
+    """With the old day, always: a course has the same words every week."""
+    at = "" if act.at is None else f" um {act.at:%H:%M} Uhr"
+    was = _day(act.thing.day if act.thing else None, desk)
+    return f"{_name(act, desk)} vom {was} ist jetzt {_on(act.day, desk)}{at}{_IN_THE_CALENDAR}"
+
+
 def _alarm_line(act: Act, desk: Desk) -> str:
     day, at = _moved_alarm(act)
-    return f"{_name(act)} kommt {_on(day, desk)} um {at:%H:%M} Uhr"
+    return f"{_name(act, desk)} kommt {_on(day, desk)} um {at:%H:%M} Uhr"
 
 
 def _remind_line(act: Act, desk: Desk) -> str:
@@ -437,13 +514,13 @@ def _add_line(act: Act, desk: Desk) -> str:
     plan = act.thing
     day = act.day or (None if plan is None else plan.last if plan.day and plan.day < desk.today else plan.day)
     whose = "" if act.who is None else f", das {'machst' if act.who == 'me' else 'macht'} {_whom(act, desk)}"
-    return f"Neu bei {_name(act)}: {quote(act.text)}, bis {_day(day, desk)}{whose}"
+    return f"Neu bei {_name(act, desk)}: {quote(act.text)}, bis {_day(day, desk)}{whose}"
 
 
 def _add_fault(act: Act, desk: Desk) -> str | None:
     if act.thing is None or (act.day is not None and (act.thing.last is None or act.day > act.thing.last)):
         return "behind the plan"
-    if thinking.gift_beside(act.text, [act.thing.text], desk.family[0]) is not None:
+    if desk.is_for_one(act.text) or desk.is_for_one(f"{act.thing.text} {act.text}"):
         return "both read the plan"
     return _needs_the_other(act, desk)
 
@@ -502,7 +579,7 @@ _IN_THE_CALENDAR: Final = ", im Kalender bitte selbst ändern"
 MEANS: Final[dict[str, str]] = {
     "erledigt": "Es ist getan.",
     "streichen": "Es ist nicht mehr nötig oder soll weg.",
-    "verschieben": "Es kommt an einen anderen Tag oder zu einer anderen Uhrzeit.",
+    "verschieben": "Es kommt an einen anderen Tag oder zu einer anderen Uhrzeit. Offene Schritte rücken mit.",
     "übergeben": "Jemand übernimmt es.",
     "warten": "Es hängt an jemandem außerhalb der Familie. Am Tag in tag fragt das Programm nach.",
     "weiter": "Das Warten ist vorbei.",
@@ -516,31 +593,38 @@ MEANS: Final[dict[str, str]] = {
     "merken": "Ein Gedanke ohne Tag, der nicht verloren gehen soll.",
     "abwesend": "Jemand ist weg, vom tag an und bis zum Tag in bis.",
     "ergänzen": "Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist.",
-    "eintragen": "Ein neuer Termin für den Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag.",
+    "eintragen": "Ein neuer Termin an genau einem Tag, im Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag.",
     "mitdenken": "Etwas Neues, das mehrere Schritte braucht. Steht allein.",
 }
 THINK_ALONG: Final = "mitdenken"  # has no store of its own: it goes the way of "Soll ich da mitdenken?"
 
 TABLE: Final[tuple[Row, ...]] = (
-    Row("erledigt", "step", (*_OPTIONS, "keep.report"), _step_done, lambda a, d: f"{_name(a)} ist erledigt", ends=True),
-    Row("erledigt", "alarm", _OPTIONS, _with_option("done"), lambda a, d: f"{_name(a)} ist erledigt", ends=True),
+    Row(
+        "erledigt",
+        "step",
+        (*_OPTIONS, "keep.report"),
+        _step_done,
+        lambda a, d: f"{_name(a, d)} ist erledigt{_with_alarms(a, d)}",
+        ends=True,
+    ),
+    Row("erledigt", "alarm", _OPTIONS, _with_option("done"), lambda a, d: f"{_name(a, d)} ist erledigt", ends=True),
     Row(
         "erledigt",
         "rhythm",
         _OPTIONS,
         _with_option("did", with_day=True),
-        lambda a, d: f"{_name(a)} ist erledigt, {_day(a.day, d)}",
+        lambda a, d: f"{_name(a, d)} ist erledigt, {_day(a.day, d)}",
         ("tag",),
         fault=_is_same_day,
         ends=True,
     ),
-    Row("streichen", "step", _OPTIONS, _with_option("drop"), lambda a, d: f"{_name(a)} fällt weg", ends=True),
+    Row("streichen", "step", _OPTIONS, _with_option("drop"), lambda a, d: f"{_name(a, d)} fällt weg", ends=True),
     Row(
         "streichen",
         "alarm",
         _OPTIONS,
         _with_option("done"),
-        lambda a, d: f"Die Erinnerung {_name(a)} fällt weg",
+        lambda a, d: f"Die Erinnerung {_name(a, d)} fällt weg",
         ends=True,
     ),
     *(
@@ -549,7 +633,7 @@ TABLE: Final[tuple[Row, ...]] = (
             kind,
             _OPTIONS,
             _with_option("forget"),
-            lambda a, d, what=what: f"{what} {_name(a)} lösche ich{_GONE}",
+            lambda a, d, what=what: f"{what} {_name(a, d)} lösche ich{_GONE}",
             ends=True,
         )
         for kind, what in (("plan", "Den ganzen Plan"), ("stock", "Den Vorrat"), ("rhythm", "Das Regelmäßige"))
@@ -560,7 +644,7 @@ TABLE: Final[tuple[Row, ...]] = (
             kind,
             ("keep.carry_out",),
             _let_go,
-            lambda a, d, what=what: f"{what} {_name(a)} lösche ich{_GONE}",
+            lambda a, d, what=what: f"{what} {_name(a, d)} lösche ich{_GONE}",
             ends=True,
         )
         for kind, what in (("thought", "Den Gedanken"), ("absence", "Den Eintrag"))
@@ -570,7 +654,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "appointment",
         ("keep.say_date",),
         _say_date,
-        lambda a, d: f"{_name(a)} {_on(a.thing.day if a.thing else None, d)} fällt aus{_IN_THE_CALENDAR}",
+        lambda a, d: f"{_name(a, d)} {_on(a.thing.day if a.thing else None, d)} fällt aus{_IN_THE_CALENDAR}",
         ends=True,
     ),
     Row(
@@ -578,9 +662,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "appointment",
         ("keep.say_date",),
         _say_date,
-        lambda a, d: (
-            f"{_name(a)} ist jetzt {_on(a.day, d)}{'' if a.at is None else f' um {a.at:%H:%M} Uhr'}{_IN_THE_CALENDAR}"
-        ),
+        _moved_line,
         ("tag",),
         ("zeit",),
         ends=True,
@@ -588,9 +670,9 @@ TABLE: Final[tuple[Row, ...]] = (
     Row(
         "verschieben",
         "step",
-        _OPTIONS,
-        _with_option("move", with_day=True),
-        lambda a, d: f"{_name(a)} ist dann {_on(a.day, d)} dran",
+        (*_OPTIONS, "keep.report"),
+        _move_step,
+        lambda a, d: f"{_name(a, d)} ist dann {_on(a.day, d)} dran",
         ("tag",),
         fault=_beyond_the_plan,
     ),
@@ -607,9 +689,9 @@ TABLE: Final[tuple[Row, ...]] = (
     Row(
         "verschieben",
         "plan",
-        ("memory.move_plan",),
+        ("keep.take_plan",),
         _move_plan,
-        lambda a, d: f"Der Plan {_name(a)} ist dann {_on(a.day, d)}, seine Schritte bleiben an ihren Tagen",
+        lambda a, d: f"Der Plan {_name(a, d)} ist dann {_on(a.day, d)}, offene Schritte rücken mit, Fristen bleiben",
         ("tag",),
     ),
     Row(
@@ -617,7 +699,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "step",
         (*_OPTIONS, "memory.change_step", "keep.report"),
         _hand_step,
-        lambda a, d: f"{_name(a)}: Das {'macht' if a.who != 'me' else 'machst'} {_whom(a, d)}",
+        lambda a, d: f"{_name(a, d)}: Das {'macht' if a.who != 'me' else 'machst'} {_whom(a, d)}",
         ("person",),
         fault=_hand_fault,
     ),
@@ -626,7 +708,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "alarm",
         _OPTIONS,
         lambda a, d: (_option(a, d, "give"),),
-        lambda a, d: f"Die Erinnerung {_name(a)} geht an {d.other_name}",
+        lambda a, d: f"Die Erinnerung {_name(a, d)} geht an {d.other_name}",
         ("person",),
         fault=lambda a, d: (
             _needs_the_other(a, d)
@@ -640,7 +722,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "step",
         _OPTIONS,
         _with_option("wait", with_day=True),
-        lambda a, d: f"{_name(a)} wartet, ich frage {_on(a.day, d)} nach",
+        lambda a, d: f"{_name(a, d)} wartet, ich frage {_on(a.day, d)} nach",
         may=("tag",),
         fault=_wait_fault,
         fill=_wait_until,
@@ -651,7 +733,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "step",
         ("keep.end_wait",),
         lambda a, d: (Call("keep.end_wait", (d.me, _number(a), d.now)),),
-        lambda a, d: f"{_name(a)} wartet nicht mehr",
+        lambda a, d: f"{_name(a, d)} wartet nicht mehr",
         fault=_does_not_wait,
     ),
     *(
@@ -660,7 +742,7 @@ TABLE: Final[tuple[Row, ...]] = (
             "stock",
             _OPTIONS,
             _with_option("stock", state=state),
-            lambda a, d, name=name: f"{_name(a)} ist {name}",
+            lambda a, d, name=name: f"{_name(a, d)} ist {name}{_with_alarms(a, d)}",
             ends=True,
         )
         for name, state in (("bestellt", 1), ("wieder da", 2), ("leer", 3))
@@ -670,7 +752,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "proposal",
         ("memory.activate",),
         lambda a, d: (Call("memory.activate", (d.me, _number(a), d.now)),),
-        lambda a, d: f"{_name(a)} ({_number(a)}) plane ich ein",
+        lambda a, d: f"{_name(a, d)} ({_number(a)}) plane ich ein",
         ends=True,
     ),
     Row(
@@ -678,7 +760,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "proposal",
         ("memory.reject",),
         lambda a, d: (Call("memory.reject", (d.me, _number(a), d.now)),),
-        lambda a, d: f"{_name(a)} ({_number(a)}) fällt weg",
+        lambda a, d: f"{_name(a, d)} ({_number(a)}) fällt weg",
         ends=True,
     ),
     Row(
@@ -686,7 +768,7 @@ TABLE: Final[tuple[Row, ...]] = (
         "thought",
         ("keep.keep_thought",),
         lambda a, d: (Call("keep.keep_thought", (d.me, _number(a))),),
-        lambda a, d: f"Den Gedanken {_name(a)} behalte ich",
+        lambda a, d: f"Den Gedanken {_name(a, d)} behalte ich",
         ends=True,
     ),
     Row(
@@ -815,17 +897,30 @@ def act_of(
     return row.fault(act, desk) or act
 
 
-def fits(act: Act, others: Iterable[Act]) -> bool:
-    """May it stand beside these? One thing gets no two operations if one of them ends it, and never the same twice."""
+def misfit(act: Act, others: Iterable[Act]) -> str | None:
+    """Why it cannot stand beside these: "twice" if it is one of them, else they exclude each other. One thing gets no
+    two operations if one of them ends it, and no step has one beside the end of its plan."""
     for one in others:
+        if act == one:
+            return "twice"
         if act.thing is None or one.thing is None:
-            if (act.name, act.text, act.day, act.at) == (one.name, one.text, one.day, one.at):
-                return False
-        elif (act.thing.kind, act.thing.number) == (one.thing.kind, one.thing.number) and (
-            (act.name, act.text) == (one.name, one.text) or row_of(act).ends or row_of(one).ends
-        ):
-            return False
-    return True
+            continue
+        is_same = (act.thing.kind, act.thing.number) == (one.thing.kind, one.thing.number)
+        if is_same and (row_of(act).ends or row_of(one).ends or (act.name == one.name and not act.text)):
+            return "beside another"
+        for step, plan in ((act, one), (one, act)):
+            if step.thing and plan.thing and plan.name == "streichen" and plan.thing.kind == "plan":
+                if step.thing.plan == plan.thing.number:
+                    return "beside another"
+    return None
+
+
+def _rank(act: Act) -> int:
+    """What is new and what moves comes first, and last what ends something: a plan without an open step is over, and
+    takes no new one."""
+    if act.thing is None or act.name == "ergänzen":
+        return 0
+    return 3 if row_of(act).ends else 2 if act.thing.kind == "plan" else 1  # a step first: its named day stays
 
 
 def row_of(act: Act) -> Row:
@@ -837,21 +932,34 @@ def line(act: Act, desk: Desk) -> str:
     return row_of(act).line(act, desk)
 
 
+def is_final(act: Act, desk: Desk) -> bool:
+    """`zurück` does not help any more after it, and the line says so."""
+    return line(act, desk).endswith(_GONE)
+
+
 def calls(acts: Sequence[Act], desk: Desk) -> tuple[Call, ...] | str:
-    """What has to be done for a yes to all of these, in this order, or `CHANGED`. `desk` is read anew at the yes, and
-    before the first call: an operation may change what the next one is about."""
+    """What has to be done for a yes to all of these, in the order that works, or `CHANGED`. `desk` is read
+    anew at the yes, and before the first call: an operation may change what the next one is about."""
     for act in acts:
         if act.thing is not None and desk.things.get((act.thing.kind, act.thing.number)) != act.thing:
             return CHANGED
         if row_of(act).fault(act, desk) is not None:
             return CHANGED
-    return tuple(call for act in acts for call in row_of(act).calls(act, desk))
+    ordered = sorted(acts, key=_rank)
+    told = {act.thing.number for act in acts if act.thing is not None and act.thing.kind == "alarm"}
+    over = {one.number: one for act in acts for one in _same_alarms(act, desk) if one.number not in told}
+    ends = [
+        Call("keep.carry_out_options", (desk.me, (Option("done", reminder_id=n),), desk.now), is_needed=False)
+        for n in over
+    ]
+    return (*(call for act in ordered for call in row_of(act).calls(act, desk)), *ends)
 
 
 # When did a function of the store do what it was asked for?
 _WORKED: Final[dict[str, Callable[[Any], bool]]] = {
     "keep.carry_out_options": lambda done: all(one.outcome == "done" for one in done),
     "keep.carry_out": lambda done: not done.left,
+    "keep.take_plan": lambda taken: taken is not None,
     "memory.activate": lambda done: done.outcome == "activated",
     "memory.reject": lambda done: done.outcome == "rejected",
     "memory.change_step": lambda done: done.outcome == "changed",

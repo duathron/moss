@@ -114,11 +114,13 @@ def test_a_whole_answer_is_released_only_by_a_good_measurement_of_its_own(rel: A
     bad: tuple[Any, ...] = (
         *(None, [], {}, part | {"more": 1}, {k: v for k, v in part.items() if k != "wrong"}),
         *(part | {"household": "f" * 63}, part | {"n": True}, part | {"max_ms": 5999}, part | {"p95_ms": 10_001}),
-        *(part | {"none_wrong": 1}, part | {"asked": 47}, part | {"asked": 51}, part | {"dropped": 6}),
-        *(part | {"right": 31}, part | {"wrong": 3}, part | {"right": 40}, part | {"n_none": 9}),
-        part | {"n": 39, "asked": 39, "right": 28},
+        *(part | {"asked": 113}, part | {"asked": 121}, part | {"dropped": 7}, part | {"sensible": 107}),
+        *(part | {"right": 84}, part | {"wrong": 4}, part | {"right": 99}, part | {"n_none": 19}),
+        *(part | {one: 1} for one in ("none_wrong", "dangerous", "leaked", "claimed")),
+        part | {"n": 99, "n_none": 20, "asked": 99, "sensible": 99, "right": 79, "wrong": 0, "dropped": 0},
+        part | {"n_none": 61, "right": 59, "wrong": 0},
     )
-    enough = (part, part | {"right": 32, "wrong": 2}, part | {"asked": 48, "dropped": 5})
+    enough = (part, part | {"right": 85, "wrong": 3}, part | {"asked": 114, "sensible": 108, "dropped": 6})
     for one, bound in (*((one, part["household"]) for one in enough), *((one, None) for one in bad)):
         got = check(rel, dump(good() | {rel.TALK: one}))
         assert isinstance(got, rel.Release) and got.talk == bound, one

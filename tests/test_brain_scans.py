@@ -333,14 +333,20 @@ def calls_in(source: str) -> frozenset[tuple[str, str]]:
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
-    "parse_when": {("brain.py", "_time"), ("brain.py", "with_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
+    "parse_when": {
+        ("brain.py", "_time"),
+        ("brain.py", "with_time"),
+        ("parse.py", "parse"),
+        ("chat_plans.py", "_date"),
+        ("when.py", "from_now"),
+    },
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     # those of `family` send nothing
     "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary"), ("family.py", "_unknown")},
     "ask": {("brain.py", "_ask_claude"), ("brain.py", "_ask_which"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }
-S3_HOMES["ask"] |= {("talk.py", "_answer")}  # a whole answer (part W13-1)
+S3_HOMES["ask"] |= {("talk.py", "send")}  # a whole answer (part W13-1)
 S3_HOMES["text_ok"] |= {("operations.py", "act_of")}
 S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
 S3_HOMES["outgoing"] |= {("assign_probe.py", "_hiding")}  # of invented words, for a hash: nothing is sent

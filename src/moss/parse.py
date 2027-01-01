@@ -100,7 +100,8 @@ _REL: Final = re.compile(
 
 # A weekday with the week it is in, in both orders: "Freitag in zwei Wochen", "nächste Woche am Freitag"
 _WEEKS: Final = (
-    r"(?:in ([0-9]{1,2}|eine[rm]|" + "|".join(_NUMBER_OF) + r") wochen?|(?:nächste|naechste|kommende) woche)"
+    r"(?:in ([0-9]{1,2}|eine[rm]|" + "|".join(_NUMBER_OF) + r") wochen?"
+    r"|(?:(?:in )?der )?(über|ueber)?(?:nächste|naechste|kommende)[rn]? woche)"
 )
 _WEEKDAY_FAR: Final = re.compile(
     rf"\b(?:(?:am )?({'|'.join(_WEEKDAYS)}),? {_WEEKS}|{_WEEKS},? (?:am )?({'|'.join(_WEEKDAYS)}))\b", re.IGNORECASE
@@ -391,8 +392,14 @@ def weekday_far(text: str, today: date) -> tuple[date, ...]:
     found = _WEEKDAY_FAR.fullmatch(text)
     if found is None:
         return ()
-    count, name = found[2] or found[3], found[1] or found[4]
-    weeks = 1 if count is None else int(count) if count.isdecimal() else _NUMBER_OF.get(count.lower(), 1)
+    count, name = found[2] or found[4], found[1] or found[6]
+    weeks = (
+        (2 if found[3] or found[5] else 1)
+        if count is None
+        else int(count)
+        if count.isdecimal()
+        else _NUMBER_OF.get(count.lower(), 1)
+    )
     away = _WEEKDAYS.index(name.lower()) - today.weekday()
     if weeks < 1:
         return ()

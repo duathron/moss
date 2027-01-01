@@ -26,6 +26,7 @@ from moss.parse import Proposal
 from moss.scheduler import TZ
 from moss.structure import below
 from moss.thinking import entry_title
+from moss.when import _CLOCK, _HOURS, _PART, _SPAN, _UNTIL, NIGHT_ENDS, _in_the_day, _time_of, days_meant, spans
 
 if TYPE_CHECKING:
     from moss.late import Knew
@@ -34,7 +35,6 @@ MOST_CHARS: Final = 200
 MOST_WORDS: Final = 8  # in the title of an appointment that nobody has called one
 AN_HOUR: Final = 60
 EARLY: Final = time(9)  # what begins before it is told on the morning before
-NIGHT_ENDS: Final = time(6)  # as in `calendar`: an evening may last so long
 LATE: Final = 600  # seconds: after that Google should have it
 FLAG: Final = "eintragen"  # beside the database: tells the service of the calendar that something waits
 
@@ -106,27 +106,6 @@ _ONLY_FOR_ME: Final = _form(
 
 # ---- the time ----
 
-_HOURS: Final = "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf".split()
-_PART: Final = r"(?:morgens|früh|frueh|vormittags?|mittags?|nachmittags?|abends?|nachts?)"
-_BEFORE: Final = r"(?:(?:für|fuer|um|ab|gegen|von|so|circa|ca\.?)\s+)*"
-_DIGITS: Final = r"\d{1,2}(?:[:.]\d\d)?"
-_IN_WORDS: Final = rf"(?:\d{{1,2}}|{'|'.join(_HOURS)}|ein)"
-_CLOCK: Final = _form(
-    rf"\b{_BEFORE}(?:(?P<half>halb|dreiviertel|viertel(?:\s+(?:vor|nach))?)\s+(?P<hour>{_IN_WORDS})(?:\s+uhr)?"
-    rf"|(?P<few>\d{{1,2}}|fünf|zehn|zwanzig)\s+(?P<way>vor|nach)\s+(?P<hour2>{_IN_WORDS})(?:\s+uhr)?"
-    r"|(?P<h>\d{1,2}):(?P<m>[0-5]\d)(?:\s*(?:uhr|h))?"
-    r"|(?P<h2>\d{1,2})\.(?P<m2>[0-5]\d)\s*uhr"
-    r"|(?<=\bum\s)(?P<h5>\d{1,2})\.(?P<m5>[0-5]\d)(?![.\d])"
-    r"|(?P<h3>\d{1,2})\s*(?:uhr|h)(?:\s+(?P<m3>[0-5]\d)(?![.\d]))?"
-    rf"|(?:(?<=\bum\s)|(?<=\bab\s)|(?<=\bgegen\s))(?:(?P<h4>\d{{1,2}})(?![.:]?\d|\.\s?(?:{chat_plans._MONTH_WORD})|\.\S)"
-    rf"|(?P<word>{'|'.join(_HOURS)})(?:\s+uhr)?))"
-    rf"(?!\w)(?:\s+(?P<part>{_PART})\b)?"
-)
-_SPAN: Final = _form(
-    rf"\b(?P<front>{_BEFORE}|zwischen\s+)(?P<a>{_DIGITS})(?![.\d])(?P<uhr>\s*uhr)?[\s,]*"
-    rf"(?:bis|-|–|(?<=\s)und(?=\s))\s*(?:um\s+)?(?P<b>{_DIGITS})(?![.\d])(?P<end>\s*uhr)?"
-)
-_UNTIL: Final = _form(rf"[\s,]*\bbis\s+(?:um\s+)?(?P<b>{_DIGITS})(?![.\d])(?:\s*uhr)?")
 _PART_ALONE: Final = _form(rf"\b(?:am\s+)?(?P<part>{_PART})\b")
 _LONG: Final = _form(
     r"[\s,(]*\b(?:f(?:ü|ue)r|dauert|dauer:?)\s+(?:(?:ca\.?|circa|etwa|ungef(?:ä|ae)hr)\s+)?"
@@ -252,65 +231,10 @@ _halves: dict[int, _Half] = {}  # as in `chat_family`: gone after a start, and t
 # ---- reading -----------------------------------------------------------------------------------------------------
 
 
-def _hour(words: str) -> int:
-    return int(words) if words.isdecimal() else 1 if words.lower() == "ein" else _HOURS.index(words.lower()) + 1
-
-
-def _in_the_day(hour: int, minute: int, part: str, title: str) -> time | None:
-    """ "um 3" is in the afternoon, "halb acht" in the morning unless something says evening. The question shows it."""
-    if hour > 23:
-        return None
-    part = key(part)
-    is_late = part.startswith(("nachmittag", "abend")) or (not part and "abend" in key(title) and hour >= 5)
-    if (hour < 12 and is_late) or (0 < hour < 7 and (not part or part.startswith("mittag"))):
-        hour += 12
-    return time(hour, minute)
-
-
-def _before_or_after(hour: int, minutes: int, part: str, title: str) -> time | None:
-    """So many minutes from this hour. "halb eins" is after noon, unless something says night."""
-    at = (hour * 60 + minutes) % (24 * 60)
-    if hour == 1 and at < 60 and not key(part).startswith(("nacht", "morgens", "frueh")):
-        at += 12 * 60
-    return _in_the_day(at // 60, at % 60, part, title)
-
-
-def _time_of(found: re.Match[str], part: str, title: str) -> time | None:
-    part = found["part"] or part
-    if found["half"] is not None:
-        hour, word = _hour(found["hour"]), " ".join(key(found["half"]).split())
-        before = {"halb": 30, "dreiviertel": 15, "viertel": 45, "viertel vor": 15, "viertel nach": -15}[word]
-        if not 1 <= hour <= 12 and word != "viertel vor" and word != "viertel nach":
-            return None
-        return _before_or_after(hour, -before, part, title)
-    if found["few"] is not None:
-        few = {"fünf": 5, "zehn": 10, "zwanzig": 20}.get(found["few"].lower()) or int(found["few"])
-        few = few if found["way"].lower() == "nach" else -few
-        return _before_or_after(_hour(found["hour2"]), few, part, title) if abs(few) < 60 else None
-    if found["word"] is not None:
-        return _in_the_day(_hour(found["word"]), 0, part, title)
-    hour, minute = next(
-        (h, m) for h, m in (("h", "m"), ("h2", "m2"), ("h5", "m5"), ("h3", "m3"), ("h4", "h4")) if found[h] is not None
-    )
-    minutes = 0 if hour == minute else int(found[minute] or 0)
-    # "03:00" and "6:20" stand for themselves, "3:30" is in the afternoon like "um 3"
-    if not part and hour in ("h", "h2", "h5") and (len(found[hour]) == 2 or int(found[hour]) >= NIGHT_ENDS.hour):
-        return None if int(found[hour]) > 23 else time(int(found[hour]), minutes)
-    return _in_the_day(int(found[hour]), minutes, part, title)
-
-
 def _cut_time(text: str) -> tuple[str, time | None, int | None, bool]:
     """The words without a time, the time, how long it takes, and whether something of it is not clear."""
     minutes_to = None
-    span = next(
-        (
-            one
-            for one in _SPAN.finditer(text)
-            if (one["front"].lower().startswith("zwischen") or " und " not in one[0].lower())
-            and (one["uhr"] or one["end"] or ":" in one[0] or re.search(r"\b(?:von|um|ab)\b", one["front"], re.I))
-        ),
-        None,
-    )
+    span = next(spans(text), None)
     if span is not None:
         minutes_to = span["b"]
         text = f"{text[: span.start()]} um {span['a'].replace('.', ':')} Uhr {text[span.end() :]}"
@@ -347,7 +271,7 @@ def _cut_time(text: str) -> tuple[str, time | None, int | None, bool]:
 def _cut_day(text: str, now: int) -> tuple[str, Wanted]:
     today = datetime.fromtimestamp(now, TZ).date()
     text = _FOR_DAY.sub("", text)
-    if (alone := _ALONE.search(text)) is not None and (days := chat_dates._named(alone[0].strip(), now)):
+    if (alone := _ALONE.search(text)) is not None and (days := days_meant(alone[0].strip(), now)):
         return f"{text[: alone.start()]} {text[alone.end() :]}", Wanted(day=days[0])
     cut = chat_plans._cut_day(" ".join(text.split()), now)
     if isinstance(cut.day, Day):

@@ -916,7 +916,11 @@ def _is_safe(
             return False
         confirmed = _confirmed(plain_words, names)
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
-        is_in_order = isinstance(texts, list) if run == TALK else list(texts) == [str(n + 1) for n in range(len(texts))]
+        is_in_order = (
+            isinstance(texts, list)
+            if run == TALK
+            else isinstance(texts, dict) and list(texts) == [str(n + 1) for n in range(len(texts))]
+        )
         texts = texts if isinstance(texts, list) else list(texts.values())
         placeholders = {found for text in texts for found in _PLACEHOLDER.findall(text)}
         here = [(*names, *more) for more in hidden or [()] * len(texts)]

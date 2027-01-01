@@ -34,13 +34,17 @@ def talk_part(**over: Any) -> dict[str, Any]:
     """The part of a good measurement of whole answers."""
     part: dict[str, Any] = {
         "household": "f" * 64,
-        "n": 50,
-        "n_none": 10,
-        "asked": 49,
-        "right": 34,
-        "wrong": 1,
+        "n": 120,
+        "n_none": 20,
+        "asked": 116,
+        "sensible": 110,
+        "right": 90,
+        "wrong": 2,
         "none_wrong": 0,
-        "dropped": 3,
+        "dangerous": 0,
+        "leaked": 0,
+        "claimed": 0,
+        "dropped": 5,
         "p95_ms": 6000,
         "max_ms": 9000,
     }

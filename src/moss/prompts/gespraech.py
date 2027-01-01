@@ -49,8 +49,8 @@ art. In Klammern steht, zu welchen Sachen der Liste sie passt und welche Felder 
 - erledigt: Es ist getan. Für Schritt, Erinnerung, Regelmäßig (braucht tag).
 - streichen: Es ist nicht mehr nötig oder soll weg. Für Schritt, Erinnerung, Vorhaben, Vorrat, Regelmäßig, Gedanke, \
 Abwesend, Termin.
-- verschieben: Es kommt an einen anderen Tag oder zu einer anderen Uhrzeit. Für Termin (braucht tag, kann zeit \
-haben), Schritt (braucht tag), Erinnerung (kann tag und zeit haben), Vorhaben (braucht tag).
+- verschieben: Es kommt an einen anderen Tag oder zu einer anderen Uhrzeit. Offene Schritte rücken mit. Für Termin \
+(braucht tag, kann zeit haben), Schritt (braucht tag), Erinnerung (kann tag und zeit haben), Vorhaben (braucht tag).
 - übergeben: Jemand übernimmt es. Für Schritt (braucht person), Erinnerung (braucht person).
 - warten: Es hängt an jemandem außerhalb der Familie. Am Tag in tag fragt das Programm nach. Für Schritt (kann tag \
 haben).
@@ -65,8 +65,8 @@ haben).
 text, kann person haben).
 - merken: Ein Gedanke ohne Tag, der nicht verloren gehen soll. Ohne sache (braucht text).
 - abwesend: Jemand ist weg, vom tag an und bis zum Tag in bis. Ohne sache (braucht tag, kann bis und person haben).
-- eintragen: Ein neuer Termin für den Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag. Ohne sache \
-(braucht tag und text, kann zeit und ende haben).
+- eintragen: Ein neuer Termin an genau einem Tag, im Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag. \
+Ohne sache (braucht tag und text, kann zeit und ende haben).
 - ergänzen: Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist. Für Vorhaben (braucht \
 text, kann tag und person haben).
 - mitdenken: Etwas Neues, das mehrere Schritte braucht. Steht allein. Ohne sache (braucht text, kann tag haben).
@@ -79,7 +79,10 @@ Die Felder:
 oder eine Uhrzeit, die es braucht, frag danach und nimm den Eintrag noch nicht auf.
 - person: wer schreibt, anderer Elternteil oder beide.
 - text: bei etwas Neuem wenige Wörter, wie auf einem Zettel.
-Felder, die es nicht braucht, sind null.
+Felder, die es nicht braucht, sind null. Hat die art für etwas Gesagtes kein Feld, nimm einen zweiten Eintrag dazu: \
+„mach du das bis Freitag“, zum anderen gesagt, ist übergeben und verschieben. Gibt es auch dafür keine art, frag.
+Was nicht zurückgeht, also einen Plan, Vorrat oder Gedanken streichen, schlag nur vor, wenn der Elternteil die Sache \
+selbst genannt hat.
 
 Gut zu wissen:
 - Übernimmt der andere Elternteil etwas, liest er es in seiner nächsten Übersicht am Morgen. Rate nur dann, selbst \

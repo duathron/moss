@@ -1185,9 +1185,11 @@ _DATE_AT_END: Final = re.compile(r"(?<!\d)\d{1,2}\. ?\d{1,2}(?:\.(?:\d{4})?)?\W*
 
 
 _MONTH_WORD: Final = "|".join(sorted(map(re.escape, parse._MONTH_NUMBER), key=len, reverse=True))
-_HOW_MANY: Final = {**parse._NUMBER_OF, "einer": 1}
+_HOW_MANY: Final = {**parse._NUMBER_OF, "einer": 1, "vierzehn": 14}
 _SPELLINGS: Final = (  # what `parse` does not read, in the form it does; every rule leaves its own result alone
+    (re.compile(r"\bheut\b", re.IGNORECASE), "heute"),
     (re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b"), r"\3.\2.\1"),
+    (re.compile(r"\b(\d{1,2}) ?uhr (\d{2})(?=\s*(?:$|[,;\n]))", re.IGNORECASE), r"\1:\2 Uhr"),
     (re.compile(r"\b(\d{1,2}(?::\d{2})?)h\b", re.IGNORECASE), r"\1 Uhr"),
     (re.compile(rf"(?<=\d)(\.? ?(?:{_MONTH_WORD})\.?) (\d{{2}})(?=\s*(?:$|[:;,\n]))", re.IGNORECASE), r"\1 20\2"),
     (re.compile(r"\b(\d{1,2})\.(\d{2})(?= ?uhr\b)", re.IGNORECASE), r"\1:\2"),
@@ -1203,15 +1205,17 @@ _SPELLINGS: Final = (  # what `parse` does not read, in the form it does; every 
     (re.compile(rf"\b({'|'.join(parse._PARTS)}) (?:des|vom|am) (\d{{1,2}}\.(?:\d{{1,2}}\.(?:\d{{4}})?| \w+))",
                 re.IGNORECASE), r"\2 \1"),
 )  # fmt: skip
-_IN_WEEKS: Final = re.compile(rf"\bin (\d{{1,2}}|{'|'.join(_HOW_MANY)}) (wochen?|tagen)\b", re.IGNORECASE)
+_IN_WEEKS: Final = re.compile(
+    rf"\b(?:(heute|(?:über|ueber)?morgen) )?in (\d{{1,2}}|{'|'.join(_HOW_MANY)}) (wochen?|tagen)\b", re.IGNORECASE
+)
 
 
 def _spelled(text: str, today: date) -> str:
     """The days in this text as `parse` reads them: "14 märz", "24.8.27", "19.30 Uhr", "in 3 Wochen"."""
 
     def later(m: re.Match[str]) -> str:
-        count = int(m[1]) if m[1].isdecimal() else _HOW_MANY[m[1].lower()]
-        days = count if key(m[2]) == "tagen" else 7 * count
+        count = int(m[2]) if m[2].isdecimal() else _HOW_MANY[m[2].lower()]
+        days = (count if key(m[3]) == "tagen" else 7 * count) + parse._DAY_OFFSET[(m[1] or "heute").lower()]
         return f"{today + timedelta(days=days):%d.%m.%Y}" if count else m[0]
 
     for form, instead in _SPELLINGS:

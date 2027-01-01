@@ -20,9 +20,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from functools import cache
+from itertools import pairwise
 from typing import Final
 
-from moss import brain, chat_family, local, operations, privacy, protocol, talk_check
+from moss import (
+    brain,
+    chat_family,
+    chat_match,
+    chat_plans,
+    local,
+    matching,
+    operations,
+    privacy,
+    talk_check,
+    words,
+)
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
@@ -41,8 +53,9 @@ GAP_TEXT: Final = "Gespräch: Hier fehlt eine Nachricht."
 
 @dataclass(frozen=True, repr=False)
 class Turn:
-    """A message and the answer of moss, None if only that has to stay here. `own`: the words in it that Claude wrote
-    itself, None if no text of Claude stands in it."""
+    """A message and the answer of moss, None if only that has to stay here. Without a message moss has spoken by
+    itself: a reminder, a question. `own`: the words in it that Claude wrote itself, None if no text of Claude stands
+    in it."""
 
     text: str
     reply: str | None
@@ -59,17 +72,21 @@ def note(
     keep it here. `own`: `Talk.own`, if the answer is that of a `Talk`, its text and its lines as they were."""
     turns = _so_far(member_id, now)
     if may_stand:
-        turns.append(Turn(_cut(text), _cut(_as_read(reply)), own))
-    elif not turns or turns[-1] is not None:
-        turns.append(None)
+        turns.append(Turn(text, _as_read(reply), own))
+    else:
+        is_about_the_last = chat_plans.is_to_keep(text)
+        if turns and is_about_the_last:  # "das ist geheim"
+            del turns[-1]
+        if not turns or turns[-1] is not None:
+            turns.append(None)
     while sum(1 if one is None else 2 for one in turns) > MOST_TEXTS:
         del turns[0]
     _turns[member_id] = (_day(now), turns)
 
 
-def end(member_id: int) -> None:
-    """After `Vergiss` and `Protokoll aus`."""
-    _turns.pop(member_id, None)
+def end() -> None:
+    """After `Vergiss` and `Protokoll aus`. Of both parents: the other one can have spoken of the same thing."""
+    _turns.clear()
 
 
 def _so_far(member_id: int, now: int) -> list[Turn | None]:
@@ -102,7 +119,7 @@ def _cut(text: str) -> str:
 @dataclass(frozen=True, repr=False)
 class Request:
     """`listed`: each line of the list as it goes out, and its thing. `parent`: what this parent has written, as typed,
-    the new message first; `others`: what moss has."""
+    the new message first and then the latest; `others`: what moss has."""
 
     filtered: Filtered
     listed: tuple[tuple[str, operations.Thing], ...]
@@ -115,10 +132,15 @@ class Request:
 
 
 def build(
-    text: str, desk: Desk, turns: Sequence[Turn | None], may_go: Callable[..., bool] | None = None
+    text: str,
+    desk: Desk,
+    turns: Sequence[Turn | None],
+    may_go: Callable[..., bool] | None = None,
+    withheld: Sequence[str] = (),
 ) -> Request | NotSent:
     """The request, or why there is none: then the message itself may not leave. `may_go`: whether the small model on
-    this device has seen a text of the list and has nothing against it.
+    this device has seen a text of the list and has nothing against it. `withheld`: messages that are a gap already. A
+    name in them is hidden in the others too.
 
     Each thing and each message goes through the filter and the last check of the door alone first, so one that has to
     stay here takes nothing along: a thing is left out then, a message of the talk is a gap and takes
@@ -138,15 +160,19 @@ def build(
         return alone
     head = [(_who_writes(desk), ())]
     told: list[Turn] = []
+    withheld = list(withheld)
     for one in turns:
         gap = [(GAP_TEXT, ())] if head[-1][0] != GAP_TEXT else []  # two in a row are one
-        if one is None or not seen(one.text):
+        if one is None or (one.text and not seen(one.text)):
             head += gap
+            withheld += [] if one is None else [one.text]
             continue
         reply = one.reply if one.reply is not None and (not one.reply or seen(one.reply, own=one.own or ())) else None
         told.append(replace(one, reply=reply))
-        head.append((f"Gespräch, Elternteil.\n{one.text}", ()))
-        head += [(GAP_TEXT, ())] if reply is None else [(f"Gespräch, du.\n{reply}", one.own or ())] if reply else []
+        if one.text:
+            head.append((f"Gespräch, Elternteil.\n{_cut(one.text)}", ()))
+            gap = [(GAP_TEXT, ())]
+        head += gap if reply is None else [(f"Gespräch, du.\n{_cut(reply)}", one.own or ())] if reply else []
     listed = _list(desk, seen, may_go)
     lines = [(text, ()), *head, *((line, ()) for line, _ in listed)]
 
@@ -160,8 +186,15 @@ def build(
     if isinstance(first, NotSent):
         return first
     # a name that is hidden in one text is hidden in all: "Herr Vogel kommt" and later "vogel hat abgesagt"
-    everything = "\n".join(line for line, _ in lines)
-    sent = filtered(tuple(sorted({*hidden, *privacy.hidden_in(first, [everything], (), everything)})))
+    alone = [(brain._filter([brain._message(one, hidden)], names, plain_words, desk.today), one) for one in withheld]
+    found = [(first, "\n".join(line for line, _ in lines)), *alone]
+    more = {
+        note
+        for made, all_of_it in found
+        if isinstance(made, Filtered)
+        for note in privacy.hidden_in(made, [all_of_it], (), all_of_it)
+    }
+    sent = filtered(tuple(sorted({*hidden, *more})))
     if isinstance(sent, NotSent):
         return sent
     if len(sent.texts) != len(lines):
@@ -170,8 +203,8 @@ def build(
     return Request(
         sent,
         tuple(zip(sent.texts[len(head) + 1 :], (thing for _, thing in listed), strict=True)),
-        (text, *(one.text for one in told)),
-        tuple(one.reply or "" for one in told),
+        (text, *(_cut(one.text) for one in reversed(told) if one.text)),
+        tuple(_cut(one.reply or "") for one in told),
     )
 
 
@@ -205,12 +238,9 @@ def _list(
     return [(line, thing) for *_, line, thing in sorted(found, key=lambda one: one[:2])]
 
 
-def request(text: str, desk: Desk, turns: Sequence[Turn | None] = ()) -> bytes:
-    """The finished request, as `answer` would send it. Nothing is sent (`talk_probe`)."""
-    made = build(text, desk, turns)
-    if isinstance(made, NotSent):
-        raise RuntimeError("a probe was held back")
-    return request_bytes(TALK, made.filtered, desk.today)
+def request(filtered: Filtered, today: date) -> bytes:
+    """The finished request, as it is sent. Nothing is sent here (`talk_probe`)."""
+    return request_bytes(TALK, filtered, today)
 
 
 # ---- what comes back ---------------------------------------------------------------------------------------------
@@ -251,26 +281,34 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     known = talk_check.known(made.parent, own, (*made.others, *lines, _who_writes(desk)), desk.now)
     dropped: list[str] = []
     acts: list[Act] = []
-    for one in data["vorschlag"][:MOST_ACTS]:
+    lost: list[str] = []  # the words of the parent for what was dropped
+    wanted = data["vorschlag"]
+    for one in wanted[:MOST_ACTS]:
         act = _act(one, made, desk, known)
-        if isinstance(act, Act) and not operations.fits(act, acts):
-            act = "twice"
-        if isinstance(act, Act):
+        why = act if isinstance(act, str) else operations.misfit(act, acts)
+        if isinstance(act, Act) and why is None:
             acts.append(act)
-        else:
-            dropped.append(f"{one['art']}: {act}")
-    dropped += ["vorschlag: too many"] if len(data["vorschlag"]) > MOST_ACTS else []
-    view = brain._View(made.filtered.texts[0])
-    pieces = [brain._copied(piece, made.filtered, view) for piece in data["offen"]]
-    dropped += ["offen: not in the message"] * pieces.count(None)
-    left = [piece for piece in pieces if piece]
+            continue
+        dropped.append(f"{one['art']}: {why}")
+        lost += [] if why == "twice" else [_words_for(one, made)]
+    if len(wanted) > MOST_ACTS:
+        dropped.append("vorschlag: too many")
+        lost.append(made.parent[0])
     plans = [act for act in acts if act.name == operations.THINK_ALONG]
     acts = [act for act in acts if act.name != operations.THINK_ALONG]
     plan = plans[0] if plans and not acts else None
     for act in plans if plan is None else plans[1:]:
         dropped.append(f"{act.name}: beside another")
-        left.append(act.text)  # so that it is not lost
-    text, fault = _text(data["antwort"], made, desk, known, acts, plan)
+        lost.append(_clause(made.parent[0], [act.text]))
+    view = brain._View(made.filtered.texts[0])
+    pieces = [brain._copied(piece, made.filtered, view) for piece in data["offen"]]
+    dropped += ["offen: not in the message"] * pieces.count(None)
+    left = [*(piece for piece in pieces if piece), *lost]
+    if lost:  # the text may speak of it as if it were there
+        text, fault = None, "beside a dropped one" if data["antwort"].strip() else None
+        left = left if acts or plan else []
+    else:
+        text, fault = _text(data["antwort"], made, desk, known, acts, plan)
     dropped += [f"antwort: {fault}"] if fault else []
     return Talk(
         text,
@@ -282,6 +320,23 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
         () if text is None else tuple(sorted(privacy.own_words(made.filtered, data["antwort"]))),
         desk,
     )
+
+
+def _words_for(one: dict, made: Request) -> str:
+    """What the parent has written about an operation that is dropped. Never a word of Claude or of a title."""
+    back = privacy.restore(made.filtered, [(one["text"] or "", operations.MAX_NEW)])
+    thing = made.thing(one["sache"])
+    return _clause(made.parent[0], [*(back or ()), *(() if thing is None else (thing.text, _title(thing)))])
+
+
+def _clause(message: str, texts: Sequence[str]) -> str:
+    """The part of the message that names one of these, else all of it."""
+    found = (part.strip() for part in matching._CLAUSE.split(message) if talk_check.names_it(part, texts))
+    return next(found, message.strip())
+
+
+def _title(thing: operations.Thing) -> str:
+    return "" if thing.listed is None else thing.listed.title
 
 
 def _without_title(line: str, thing: operations.Thing) -> str:
@@ -325,50 +380,117 @@ def _act(one: dict, made: Request, desk: Desk, known: talk_check.Known) -> Act |
         thing = made.thing(one["sache"])
         if thing is None:
             return "no such thing"
-        if not _is_meant(thing, made):
-            return "another number"
+    if chat_plans.key(made.parent[0]).startswith("danke") and all(map(words.is_small_word, _letters(made.parent[0]))):
+        return "only thanks"
     row = operations.ROWS.get((one["art"], None if thing is None else thing.kind))
     if row is None:
         return "not for this thing"
-    one = one | dict.fromkeys(set(operations.FIELDS) - {*row.needs, *row.may})  # what it has no use for
+    if thing is not None and not _is_meant(thing, made, known):
+        return "another number"
     values: dict[str, object] = {"person": operations.WHO.get(one["person"])}
     for name in ("tag", "bis"):
         if one[name]:
-            day = _read_day(one[name], made.filtered, desk)
-            if day is None or day not in known.days:
+            day = values[name] = _read_day(one[name], made.filtered, desk)
+            begins_today = name == "tag" and day == desk.today and bool(one["bis"])  # "bis freitag"
+            if day is None or not (begins_today or name not in (*row.needs, *row.may) or known.has_day(day)):
                 return f"{name} not said"
-            values[name] = day
     for name in ("zeit", "ende"):
         if one[name]:
             at = time.fromisoformat(one[name]) if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", one[name]) else None
-            if at is None or at not in known.times:
-                return f"{name} not said"
             values[name] = at
-    if one["text"]:
+            if at is None or not (name not in (*row.needs, *row.may) or known.has_time(at)):
+                return f"{name} not said"
+    if one["text"] and "text" in row.needs:
         back = privacy.restore(made.filtered, [(one["text"], operations.MAX_NEW)])
         if back is None:
             return "text"
         said = _short_names(" ".join(back[0].split()).rstrip(".!"), desk)
-        if not talk_check.is_own(said, known):
+        if not talk_check.is_own(said, known, [name for names in desk.people for name in names]):
             return "text not said"
         values["text"] = said
-    return operations.act_of(one["art"], thing, values, desk)
+    if lost := _without_use(row, thing, values, desk):
+        return f"{lost} has no place"
+    who = values["person"] or ("me" if row.name == "abwesend" else None)
+    is_right = who is None or "person" not in (*row.needs, *row.may) or _is_whose(who, made.parent[0], desk)
+    # "Erinnerung: Jonas anrufen" is for whoever writes
+    if not is_right and (row.name, who) != ("erinnern", "me"):
+        return "person not said"
+    if row.name == "abwesend" and not known.is_day_named:  # it has no words that could be compared
+        return "not named"
+    act = operations.act_of(one["art"], thing, values, desk)
+    if isinstance(act, Act) and operations.is_final(act, desk) and not (thing and _is_named(thing, made, known)):
+        return "not named"
+    return act
 
 
-def _is_meant(thing: operations.Thing, made: Request) -> bool:
-    """If the message holds a number, nothing else is changed unless the parent has named it too, by its number or by a
-    word, now or before in the talk: "38 löschen" says nothing about 33."""
-    if not any(talk_check.numbers_in(made.parent[0])):
+def _without_use(
+    row: operations.Row, thing: operations.Thing | None, values: dict[str, object], desk: Desk
+) -> str | None:
+    """A value this operation has no field for. It must not vanish: "vom 9. bis 11." is not one day. Nothing is lost if
+    it only says again what the thing is, or when and by whom it was done."""
+    is_done = row.name == "erledigt"
+    same: dict[str, set[object]] = {"person": {"me"}, "tag": {desk.today}, "bis": {values.get("tag")}}
+    if thing is not None:
+        days = {thing.day, thing.last}
+        same = {"person": {"me", thing.owner}, "tag": days | {desk.today}, "bis": days, "zeit": {thing.at}}
+    for name in ("tag", "bis", "zeit", "ende", "person"):
+        value = values.get(name)
+        if value is None or name in (*row.needs, *row.may) or value in same.get(name, ()):
+            continue
+        if name == "person" and (row.ends or thing is None):
+            continue
+        if not is_done or (isinstance(value, date) and value > desk.today):
+            return name
+    return None
+
+
+def _letters(text: str) -> list[str]:
+    return re.findall(r"[^\W\d_]+", text)
+
+
+_ME: Final = frozenset("ich mir mich mein meine".split())
+
+
+def _is_whose(who: object, message: str, desk: Desk) -> bool:
+    """False if the message names only one of the parents, and it is another one: "den kuchen macht jonas" is not "du".
+    Whoever does not do it may be named too."""
+    said = {word.casefold() for word in _letters(message)}
+    if said & {
+        "nicht",
+        "kein",
+        "keine",
+        "beide",
+        "wir",
+        "uns",
+        "er",
+        "sie",
+        "ihm",
+        "ihr",
+    } or desk.other_name.startswith("dem "):
         return True
+    mine = _ME | {(desk.my_name or "ich").split()[0].casefold()}
+    is_other, is_me = desk.other_name.split()[0].casefold() in said, bool(said & mine)
+    return is_other == is_me or who == ("other" if is_other else "me")
+
+
+def _is_meant(thing: operations.Thing, made: Request, known: talk_check.Known) -> bool:
+    """If the message holds the number of a thing of the list, nothing else is changed unless the parent has named it
+    too, now or before in the talk: "38 löschen" says nothing about 33."""
+    numbers, of_a_reminder = known.numbers[0]
+    listed = {one.number for _, one in made.listed if one.kind != "appointment"}
+    return not (numbers | of_a_reminder) & listed or _is_named(thing, made, known)
+
+
+def _is_named(thing: operations.Thing, made: Request, known: talk_check.Known) -> bool:
+    """Has the parent named it in this talk, by its number or by a word of it?"""
     is_alarm = thing.kind == "alarm"
     is_taken = any(one.number == thing.number and one.kind != "alarm" for _, one in made.listed)
-    for said in made.parent:
-        numbers, of_a_reminder = talk_check.numbers_in(said)
+    for said, (numbers, of_a_reminder) in zip(known.typed, known.numbers, strict=True):
         if thing.number in (of_a_reminder if is_alarm else numbers):
             return True
         if is_alarm and not is_taken and thing.number in numbers:
             return True
-        if talk_check.names_it(said, (thing.text, "" if thing.listed is None else thing.listed.title)):
+        if talk_check.names_it(said, (thing.text, _title(thing))):
             return True
     return False
 
@@ -435,36 +557,99 @@ def _answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, engin
         return NoTalk("long")
     if engine.health.paused():
         return NoTalk("pause")
+
+    def send(filtered: Filtered, today: date) -> str | NoTalk:
+        result = ask(engine.door, TALK, filtered, today)
+        found = NoTalk(result.reason) if isinstance(result, Failed) else result.text
+        engine.health.heard(found.reason if isinstance(found, NoTalk) else "asked")
+        return found
+
+    return through(conn, member_id, text, now, engine.here, send)
+
+
+def through(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    here: brain.Here | None,
+    send: Callable[[Filtered, date], str | NoTalk],
+) -> Talk | NoTalk:
+    """All of `answer` that decides what goes out and what comes back. `send`: the way to Claude, and back comes the
+    text. The release is bound to what this does with an invented household, and there `send` only keeps the request
+    (`talk_probe`)."""
     try:
         desk = operations.desk(conn, member_id, now)
-        is_for_one = protocol.only_for_one(conn, member_id, now)
     except ValueError, TypeError, brain.Damaged:
         return NoTalk("family")
-    if is_for_one(text):
+    if desk.is_for_one(text):
         return NoTalk("private")
-
-    # what was harmless when it was written may be private by now, or the small model has looked at it since
-    def may_go_now(one: Turn) -> Turn | None:
-        may_hold_a_name = chat_family.hold(conn, member_id, one.text, now, is_message=False) is not None
-        if may_hold_a_name or is_for_one(one.text) or local.here().holds(one.text):
-            return None
-        # what Claude wrote it knows: "Fehlt noch ein Geschenk?" tells nothing, and without it the talk has no thread
-        is_ours = one.own is None and is_for_one(one.reply or "")
-        return replace(one, reply=None) if is_ours or local.here().holds(one.reply or "") else one
-
-    turns = [None if one is None else may_go_now(one) for one in _so_far(member_id, now)]
-    may_go = None if engine.here is None else engine.here.may_go
-    made = build(text, desk, turns, may_go)
+    so_far = _so_far(member_id, now)
+    turns = _still_harmless(conn, member_id, text, now, desk, so_far)
+    withheld = [one.text for one, left in zip(so_far, turns, strict=True) if one is not None and left is None]
+    made = build(text, desk, turns, None if here is None else here.may_go, withheld)
     if isinstance(made, NotSent):
         return NoTalk(made.reason)
-    if engine.here is not None and engine.here.health(text):
+    if here is not None and here.health(text):
         return NoTalk("health")
-    result = ask(engine.door, TALK, made.filtered, desk.today)
-    reason = result.reason if isinstance(result, Failed) else "asked"
-    found = None if isinstance(result, Failed) else read(result.text, made, desk)
-    reason = "schema" if reason == "asked" and (found is None or _is_empty(found)) else reason
-    engine.health.heard(reason)
-    return found if found is not None and reason == "asked" else NoTalk(reason)
+    raw = send(made.filtered, desk.today)
+    if isinstance(raw, NoTalk):
+        return raw
+    found = read(raw, made, desk)
+    return NoTalk("schema") if found is None or _is_empty(found) else found
+
+
+# What the code says of who looks after a child, of the family, and of what a step waits for
+_TELLS: Final = re.compile(
+    r"Betreuung|Schließzeit|Da ist: |“ ist da\b|\bwartet auf |\bgeboren am\b|\bist (?:euer|dein) Kind\b|\bverwandt\b"
+    r"|\bgeht hin\b|\bbringt hin\b|\bbei den Kindern\b|\bWeißt du über\b",
+    re.IGNORECASE,
+)
+
+
+def _still_harmless(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, desk: Desk, turns: Sequence[Turn | None]
+) -> list[Turn | None]:
+    """The talk so far, and a gap for what was harmless when it was written and is private by now, or the small model
+    has looked at it since. Two messages of the parent in a row may be harmless only one by one: "ben bekommt schlecht",
+    "luft"."""
+    names = desk.family[0]
+    relatives = [one for one in names if one.art.casefold() == "person" and one.rolle.casefold() not in _AT_HOME]
+
+    def tells(reply: str) -> bool:
+        if desk.is_for_one(reply) or chat_match._tells_an_age(reply) or _TELLS.search(reply):
+            return True
+        return any(talk_check.names_it(reply, [one.name, *one.spitznamen]) for one in relatives)
+
+    left = list[Turn | None]()
+    for one in turns:
+        is_gap = one is None or (
+            one.text
+            and (
+                chat_family.hold(conn, member_id, one.text, now, is_message=False) is not None  # it may hold a name
+                or desk.is_for_one(one.text)
+                or privacy.is_health(one.text, names)
+                or local.here().holds(one.text)
+            )
+        )
+        if one is None or is_gap:
+            left.append(None)
+            continue
+        # what Claude wrote it knows: "Fehlt noch ein Geschenk?" tells nothing, and without it the talk has no thread
+        is_ours = one.own is None and tells(one.reply or "")
+        left.append(replace(one, reply=None) if is_ours or local.here().holds(one.reply or "") else one)
+    said = [(n, one.text) for n, one in enumerate(left) if one is not None and one.text]
+    said.append((len(left), text))
+    for (n, first), (behind, second) in pairwise(said):
+        joined = f"{first} {second}"
+        if None not in left[n:behind] and (desk.is_for_one(joined) or privacy.is_health(joined, names)):
+            left[n] = None
+            if behind < len(left):
+                left[behind] = None
+    return left
+
+
+_AT_HOME: Final = ("kind", "elternteil")
 
 
 def _is_empty(found: Talk) -> bool:

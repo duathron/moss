@@ -657,7 +657,7 @@ MEANS: Final[dict[str, str]] = {
     "abwesend": "Jemand ist weg, vom tag an und bis zum Tag in bis.",
     "ergänzen": "Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist.",
     "eintragen": "Ein neuer Termin an genau einem Tag, im Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag.",
-    "mitdenken": "Etwas Neues, das mehrere Schritte braucht. Steht allein.",
+    "mitdenken": "Etwas Neues, das mehrere Schritte braucht. Steht allein. Fehlt der Tag, fragt das Programm danach.",
 }
 THINK_ALONG: Final = "mitdenken"  # has no store of its own: it goes the way of "Soll ich da mitdenken?"
 

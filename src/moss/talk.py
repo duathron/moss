@@ -445,9 +445,9 @@ def request(filtered: Filtered, today: date) -> bytes:
 class Talk:
     """`text`: what Claude says, None if it was dropped or there is none. `acts`: what one yes would do, all of it or
     nothing, and `lines` what the parent reads of it, one each. `plan`: something new that needs steps; it goes the way
-    of "Soll ich da mitdenken?" and never stands beside `acts`. `open`: words of this message that nobody has dealt
-    with. `dropped`: what was thrown away and why, without a word of the parent. `own`: as in `Turn`, None if `text` is
-    a sentence of the code."""
+    of "Soll ich da mitdenken?", without a day moss asks for that first. It never stands beside `acts`. `open`: words
+    of this message that nobody has dealt with. `dropped`: what was thrown away and why, without a word of the parent.
+    `own`: as in `Turn`, None if `text` is a sentence of the code."""
 
     text: str | None
     acts: tuple[Act, ...]
@@ -535,8 +535,10 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
         if dropped == [_NO_TIME] and not left:
             text = WHAT_HOUR_TEXT
     else:
-        text, fault = _text(data["antwort"], made, desk, known, acts, plan)
+        text, fault = _text(data["antwort"], made, desk, known, asks=bool(acts or (plan and plan.day)), acts=acts)
     dropped += [f"antwort: {fault}"] if fault else []
+    if plan is not None and plan.day is None:  # found again when the day comes
+        left.append(_clause(made.parent[0], [plan.text]))
     if text is None and not (acts or plan or lost):
         left += unasked
     own_words = () if text is None else tuple(sorted(privacy.own_words(made.filtered, data["antwort"])))
@@ -880,15 +882,16 @@ def _read_day(written: str, filtered: Filtered, desk: Desk) -> date | None:
 
 
 def _text(
-    raw: str, made: Request, desk: Desk, known: talk_check.Known, acts: Sequence[Act], plan: Act | None
+    raw: str, made: Request, desk: Desk, known: talk_check.Known, *, asks: bool, acts: Sequence[Act]
 ) -> tuple[str | None, str | None]:
-    """The text with the names, or why it is dropped. An operation beside it never falls with it."""
+    """The text with the names, or why it is dropped. An operation beside it never falls with it. `asks`: moss asks for
+    a yes below it. An unknown day or time takes only its sentence along and what follows: then both are there."""
     if not raw.strip():
         return None, None
     back = privacy.restore(made.filtered, [(raw.strip(), MAX_ANSWER)])
     if back is None:
         return None, "placeholder or length"
-    if "?" in raw and (acts or plan):
+    if "?" in raw and asks:
         return None, "a second question"
     days = [day for act in acts for day in (act.day, act.last) if day is not None]
     times = [act.at for act in acts if act.at is not None]
@@ -898,7 +901,14 @@ def _text(
 
     is_reminded = any(act.name == "erinnern" for act in acts)
     things = [(thing.text, thing.day) for _, thing in made.listed]
-    fault = talk_check.fault_of(raw, known, days, times, reminds=is_reminded, written=written, things=things)
+
+    def fault_of(said: str) -> str | None:
+        return talk_check.fault_of(said, known, days, times, reminds=is_reminded, written=written, things=things)
+
+    if (fault := fault_of(raw)) in ("date", "time"):
+        front = talk_check.in_front(raw.strip(), lambda said: fault_of(said) is None)
+        back = privacy.restore(made.filtered, [(front, MAX_ANSWER)]) if front else None
+        return (None, fault) if back is None else (_short_names(back[0], desk), f"{fault}, cut from there on")
     return (None, fault) if fault else (_short_names(back[0], desk), None)
 
 

@@ -36,7 +36,7 @@ _CALLED: Final[dict[str, Callable[..., Any]]] = {
 
 FITS_TEXT: Final = "Passt das?"
 ALL_FIT_TEXT: Final = "Passt das so?"
-DELETE_TEXT: Final = "Soll ich das löschen? Dann sag ja."
+DELETE_TEXT: Final = "Soll ich {what} löschen? Zurück geht das nicht. Sag ja, wenn es weg soll."
 ALL_DELETE_TEXT: Final = "Soll ich das so machen? Dann sag ja."
 WAY_BACK_TEXT: Final = "Doch nicht? Schreib: {way}"
 WAYS_BACK_TEXT: Final = "Doch nicht? Das geht einzeln: {what}."
@@ -53,9 +53,15 @@ def ask(conn: sqlite3.Connection, member_id: int, acts: Sequence[Act], desk: Des
     content = Proposed(operations.pack(acts), lines, is_final)
     if not confirm.gather(conn, member_id, memory.Gathered("talk", content), now):
         return None
+    if len(lines) == 1 and is_final:
+        what = lines[0].removesuffix(_DELETED)
+        return DELETE_TEXT.format(what=what[0].lower() + what[1:])
     if len(lines) == 1:
-        return f"{_ended(lines[0])} {DELETE_TEXT if is_final else FITS_TEXT}"
+        return f"{_ended(lines[0])} {FITS_TEXT}"
     return "\n".join([*map(_bullet, lines), ALL_DELETE_TEXT if is_final else ALL_FIT_TEXT])
+
+
+_DELETED: Final = f" lösche ich{operations._GONE}"
 
 
 def _ended(line: str) -> str:
@@ -140,7 +146,7 @@ def _way_out(act: Act, call: operations.Call, result: Any) -> list[str]:
 
 def _after(line: str) -> str:
     """The same line once it is done."""
-    return line.replace(f" lösche ich{operations._GONE}", " habe ich gelöscht").removesuffix(operations._STAYS)
+    return line.replace(_DELETED, " habe ich gelöscht").removesuffix(operations._STAYS)
 
 
 def _is_gone(conn: sqlite3.Connection, act: Act, desk: Desk) -> str:

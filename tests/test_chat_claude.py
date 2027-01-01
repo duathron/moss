@@ -286,11 +286,28 @@ def test_a_new_appointment_goes_to_the_calendar(home: Household) -> None:
     assert "Friseur" in say(home, "Was ist am 18.2.?", None, 2, who=home.other)
 
 
+def test_something_new_without_a_day_is_found_again_when_the_day_comes(home: Household) -> None:
+    told, asks = "Räume sind oft früh vergeben.", "An welchem Tag ist das?"
+    new = act("mitdenken", text="Runder Tisch im Garten")
+    w = world(raw(told, new), raw("", {**new, "tag": "05.03.2027"}))
+    said = say(home, "im garten wollen wir einen runden tisch machen", w)
+    assert said.startswith(f"{told}\n") and asks in said and "Schreib: plane" not in said
+    said = say(home, "am 5.3.", w, 1)
+    assert f"{talk.NOT_STORED}im garten wollen wir einen runden tisch machen" in texts(w)
+    assert said.startswith("„Runder Tisch im Garten“, ") and said.endswith("Soll ich da mitdenken?")
+    restart()
+    w = world(raw("Wann soll das sein?", new))
+    assert say(home, "im garten wollen wir einen runden tisch machen", w, 2) == "Wann soll das sein?"
+
+
 def test_something_deleted_for_good_needs_a_plain_yes_and_ends_the_talk(home: Household) -> None:
     thing = called(home, "Schwimmkurs für den Sommer suchen")
     w = world(raw("", act("streichen", thing)))
     before = stored(home)
-    assert say(home, "den schwimmkurs brauchen wir nicht mehr", w).endswith(agreed.DELETE_TEXT)
+    assert say(home, "den schwimmkurs brauchen wir nicht mehr", w) == (
+        "Soll ich den Gedanken „Schwimmkurs für den Sommer suchen“ löschen? Zurück geht das nicht. "
+        "Sag ja, wenn es weg soll."
+    )
     for unclear in ("ok", "lösch das"):
         assert "sag ja" in say(home, unclear, w, 1)
     assert stored(home) == before and talk._turns
@@ -1131,8 +1148,8 @@ def test_silence_or_another_message_keeps_nothing(home: Household, small: Small)
 def test_no_sentence_denies_what_claude_has_read(home: Household, small: Small) -> None:
     small.ill = ("ferkel", "Ferkel")
     denies = "nicht an Claude"
-    w = guarded(raw("", act("mitdenken", text="Ferkel")))
-    assert denies in say(home, PIG, w, 1)
+    w = guarded(raw("", act("mitdenken", text="Ferkel", tag="05.03.2027")))
+    assert denies in say(home, f"{PIG} am 5.3.", w, 1)
     assert "mitdenken?" in say(home, "ja", w, 2)
     said = say(home, "ja", w, 3)
     assert "Dazu frage ich Claude jetzt nicht." in said and denies not in said and w.claude.reads == 1

@@ -517,6 +517,20 @@ def test_no_guess_for_what_may_be_a_name_or_stays_here(home: Household, small: S
     assert talk_check.guess("kisten", ["Kasten", "Kosten"]) is None and talk_check.guess("kisten", ["Kasten"])
 
 
+def test_an_unknown_day_takes_only_its_sentence_along_and_what_follows(home: Household) -> None:
+    good, more = "Die Torte ist noch offen, z. B. Kuchen von Oma.", "Der 21.02. ist der Sonntag danach. Und dann?"
+    for text, left, dropped in (
+        (f"{good} {more}", good, ("antwort: date, cut from there on",)),
+        (f"{good}\nDas geht um 23:15 Uhr. Gut.", good, ("antwort: time, cut from there on",)),
+        (more, None, ("antwort: date",)),
+        ("Die Torte ist offen, z. B. Kuchen am 21.02.2027.", None, ("antwort: date",)),
+        (f"{good} {more} Ich erinnere dich daran.", None, ("antwort: claim",)),
+        (f"{good} {more} Ruf an: 0171 2345678.", None, ("antwort: contact",)),
+    ):
+        found = checked(home, "was ist mit der torte", raw(text))
+        assert (found.text, found.dropped) == (left, dropped), text
+
+
 def test_who_is_away_goes_with_the_days_and_nothing_else(home: Household, small: Small) -> None:
     """The small model is not asked about a line that the program makes, and a private "Dienstag" holds back no day."""
     small.ill = ("weg",)
@@ -893,6 +907,7 @@ def test_a_dropped_text_takes_no_operation_along_and_a_new_plan_stands_alone(hom
         assert checked(home, message, raw("a" * length, cake)).dropped == left
     alone = say(home, message, world(raw("", act("mitdenken", text="Kinderzimmer"))))
     assert isinstance(alone, Talk) and alone.plan is not None and alone.plan.text == "Kinderzimmer"
+    assert alone.open == ("wir brauchen noch ein kinderzimmer",)  # until the day comes
 
 
 def test_the_names_come_back(home: Household) -> None:

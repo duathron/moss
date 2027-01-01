@@ -569,7 +569,7 @@ def _talked(conn: sqlite3.Connection, member_id: int, text: str, found: talk.Tal
     if found.acts:
         asked = agreed.ask(conn, member_id, found.acts, found.desk, now)
     elif found.plan is not None:
-        asked = _shall_think(member_id, found.plan, now)
+        asked = _shall_think(member_id, found.plan, now) if found.plan.day else _for_the_day(found.plan, found.text)
     elif found.text is None and found.open:
         asked, turn.is_unread = agreed.ask_for_the_rest(conn, member_id, found.open, now), True
     turn.proposed = found.lines
@@ -578,9 +578,20 @@ def _talked(conn: sqlite3.Connection, member_id: int, text: str, found: talk.Tal
     turn.own = None if found.own is None else (*found.own, *found.lines)
     turn.asks = asked is not None or "?" in (found.text or "")
     turn.does = tuple(act.name for act in wanted)
-    if asked is None:
+    if asked is None or (found.plan is not None and found.plan.day is None):
         turn.said = receipt.LastText("info", now, about="talk" if turn.asks else "")
     return turn.free
+
+
+_A_QUESTION_FOR_THE_DAY: Final = re.compile(r"\b(?:wann|tag|datum|termin)\b[^.!?\n]*\?", re.IGNORECASE)
+
+
+def _for_the_day(plan: Act, said: str | None) -> str | None:
+    """Without a day nothing can be thought through. What the parent has written waits as a mark on this turn, and
+    Claude reads it beside the answer. None: Claude has asked for the day itself."""
+    if said and _A_QUESTION_FOR_THE_DAY.search(said):
+        return None
+    return f"{quote(plan.text)}: {chat_talk.WHICH_DAY_TEXT}"
 
 
 def _shall_think(member_id: int, plan: Act, now: int) -> str:
@@ -1722,7 +1733,7 @@ def respond(
             for gone in (ended := talk.end_releases(member_id, now_ts)):
                 protocol.leave_out(member_id, now_ts, gone, by_model=True)
         asked = confirm.asks_about_a_talk(conn, member_id)
-        # "lösch das" is no no to "Soll ich das löschen?"
+        # "lösch das" is no no to "Soll ich den Gedanken „…“ löschen?"
         if asked is not None and released is None and chat_talk.is_no_more(msg.text):
             msg = replace(msg, text="ok" if asked.is_final and chat_talk.is_forget_that(msg.text) else "nein")
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)

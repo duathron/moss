@@ -73,7 +73,8 @@ sache (braucht tag und text, kann zeit und person haben).
 Ohne sache (braucht tag und text, kann zeit und ende haben).
 - ergänzen: Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist. Für Vorhaben (braucht \
 text, kann tag und person haben).
-- mitdenken: Etwas Neues, das mehrere Schritte braucht. Steht allein. Ohne sache (braucht text, kann tag haben).
+- mitdenken: Etwas Neues, das mehrere Schritte braucht. Steht allein. Fehlt der Tag, fragt das Programm danach. Ohne \
+sache (braucht text, kann tag haben).
 
 Die Felder:
 - sache: was in der Liste vor dem Doppelpunkt steht, zum Beispiel „Vorschlag 33“. Bei etwas Neuem null.

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from moss import chat_plans, parse, when, words
+from moss import chat_plans, parse, privacy, when, words
 from moss.scheduler import TZ
 
 _MONTH: Final = "|".join(sorted(map(re.escape, parse._MONTH_NUMBER), key=len, reverse=True))
@@ -263,6 +263,21 @@ def claims(text: str, said: Iterable[str], *, reminds: bool, things: Iterable[Li
     return False
 
 
+_NEXT_SENTENCE: Final = re.compile(
+    r"(?:(?<=[^\W\d_]{3})\.|(?<=[“\")])\.|[!?])[“\")]*\s+(?=[A-ZÄÖÜ„])|\n+"
+)  # not behind "08.05." and not behind "z. B."
+
+
+def in_front(text: str, is_fine: Callable[[str], bool]) -> str:
+    """The sentences in front of the first one that is not fine, "" if there are none."""
+    ends = [
+        m.end()
+        for m in _NEXT_SENTENCE.finditer(text)
+        if not text[: m.start()].casefold().endswith(tuple(f" {one}" for one in privacy._ABBREVIATIONS))
+    ]
+    return next((text[:end].strip() for end in reversed(ends) if is_fine(text[:end])), "")
+
+
 _ENDS_AS_A_QUESTION: Final = re.compile(r"(?:[^.!?\n]|\.(?=\d))*\?")
 
 # Where somebody can be reached: as the filter calls it, or a number that it has let pass
@@ -288,6 +303,9 @@ def fault_of(
     for one in _CONTACT.findall(text):
         if not any(one in own or written(one) in own for own in known.own):
             return "contact"
+    # before the days: what is only an unknown day can be cut out (`in_front`)
+    if claims(text, known.said, reminds=reminds, things=things, now=known.now):
+        return "claim"
     said_days = {day for one in known.said for some in written_days(one, known.today) for day in some}
     said_days |= {*days, *known.days, known.today}
     beside = {day + timedelta(days=n) for day in said_days for n in (-1, 1)}
@@ -297,7 +315,7 @@ def fault_of(
     said_times = {at for one in known.said for some in times_in(one) for at in some} | {*times, *known.times}
     if not known.is_time_open and any(not some & said_times for some in times_in(text)):
         return "time"
-    return "claim" if claims(text, known.said, reminds=reminds, things=things, now=known.now) else None
+    return None
 
 
 def is_own(text: str, known: Known, people: Iterable[str] = (), about: Iterable[str] = ()) -> bool:
@@ -312,8 +330,10 @@ def is_own(text: str, known: Known, people: Iterable[str] = (), about: Iterable[
     if any(number not in re.findall(r"\d+", said) for number in re.findall(r"\d+", text)):
         return False
     heard = {word for word in re.findall(r"[^\W\d_]{4,}", said)}
-    for word in re.findall(r"[^\W\d_]+", text):
+    for n, word in enumerate(re.findall(r"[^\W\d_]+", text)):
         small = word.lower()
+        if n == 0 and words.is_small_word(small):  # "Runder Geburtstag": a capital only because it begins the text
+            continue
         if word[0].isupper() and not words.is_known(word, False) and small not in said:
             if not any(_is_like(one, small) for one in heard):
                 return False

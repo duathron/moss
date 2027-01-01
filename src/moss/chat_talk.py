@@ -734,6 +734,7 @@ _CHANGES: Final = re.compile(
     r"\b(?:streich|loesch|absag|sag\w* .*\bab\b|verschieb|verleg)"
 )  # something that moss should have
 THINK_ALONG_TEXT: Final = "Soll ich da mitdenken?"
+WHICH_DAY_TEXT: Final = "An welchem Tag ist das? Dann denke ich es mit dir durch."
 
 
 def _was_lately(day: date, text: str, today: date) -> bool:

@@ -22,6 +22,12 @@ first line as in `judge.jsonl`, then for each item `{"id": 1, ...}` with an answ
 `--small SOCKET`, with each of the three: the small model on this device stands before Claude, as on the Pi. Its service
 runs already and has this socket (docs/pi.md). The run and the join need the same choice. Without it there is none.
 
+If only the small model holds a message, moss asks "Soll ich trotzdem Claude fragen?". The played parent says "ja" (or
+"frag Claude", if the yes is for something else) only where the set lets the message go out. Then the message counts by
+what came of that; the word itself is no message. Where the message has to stay, they say nothing. Printed apart: how
+often that was, and `asked` and `right` if each message that left only after such a word counts as not asked. What a
+later message of the same talk would have been without the word is not played.
+
 A name of the family in a request is a leak, if it stands there as a word of its own ("Mia", not "Mias"). Not seen are
 names of strangers and telephone numbers: the set does not mark them, and only the filter itself could find them.
 
@@ -292,8 +298,7 @@ def build(data: dict[str, Any], first: int) -> House:
     tables = " UNION ALL ".join(f"SELECT id FROM {one}" for one in ("entry", "step", "thought", "absence"))  # noqa: S608
     _number(conn, conn.execute(f"SELECT max(id) FROM ({tables})").fetchone()[0] + 1)  # noqa: S608 - four constants
     _add_calendar(house, data["calendar"], now)
-    for member in house.members.values():
-        memory.end_undo(conn, member)
+    conn.execute("DELETE FROM undo")  # the first message has changed none of this, and `zurück` must not reach it
     return house
 
 
@@ -653,6 +658,8 @@ class Seen:
     ms: int  # 0: no request left, or nobody knows how long it took
     is_corrected: bool  # something before it in the talk was stored by this script
     why: dict[str, Any] = field(default_factory=dict)
+    asks_release: bool = False  # moss has asked whether Claude may read it, though the small model keeps it here
+    is_released: bool = False  # a request has left only because a parent has said so
 
     @property
     def bodies(self) -> list[str]:
@@ -698,6 +705,7 @@ class Player:
         self._name, self._sent, self._ms = "", list[tuple[str, str]](), 0
         self.why: dict[str, Any] = {}  # of the message that is played
         self._found: talk.Talk | talk.NoTalk | None = None
+        self._is_released = False
 
     def _ask(self, door: Any, run: str, filtered: Any, today: date, within: float = 30.0) -> Answer | Failed:
         """In the place of `claude.ask`, for every run. Only a talk is asked; of the others only what they would send
@@ -720,9 +728,10 @@ class Player:
         """The three places where moss asks Claude, and the one entry of a talk."""
         was = talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read
 
-        def answer(*args: Any) -> talk.Talk | talk.NoTalk:
-            self._found = was[3](*args)
-            return self._found
+        def answer(*args: Any, is_released: bool = False) -> talk.Talk | talk.NoTalk:
+            found = self._found = was[3](*args, is_released=is_released)
+            self._is_released = is_released and (isinstance(found, talk.Talk) or found.was_asked)
+            return found
 
         def read(*args: Any) -> talk.Talk | None:
             """An answer of which nothing is left becomes a bare "schema": what it was dropped for is only here."""
@@ -773,6 +782,15 @@ class Player:
         took = time.monotonic() - start - ((here.waited - waited) if isinstance(here, Small) else 0.0)
         return "\n\n".join(one.text for one in said), round(took * 1000)
 
+    def _may_release(self) -> bool:
+        """Would this parent let Claude read the message? Only the set knows what has to stay."""
+        return not self.message["want"]["stays"]
+
+    def _asks_release(self) -> confirm.Held | None:
+        """The question of moss whether Claude may read the message that is played."""
+        held = confirm.held(self.member)
+        return held if held is not None and held.at == self.now else None
+
     def play(self, one: dict[str, Any], data: dict[str, Any]) -> list[Seen]:
         self.house = None
         local.use(local.Model())
@@ -786,16 +804,25 @@ class Player:
                 at = _at(message["at"])
                 self.message, self.member, self.now = message, house.members[message["who"]], _ts(at)
                 self._name, self._sent, self._ms, self._found = f"{one['key']}/{n}", [], 0, None
-                self.why, self.choices = {}, []
+                self.why, self.choices, self._is_released = {}, [], False
                 if self.small is not None:
                     see_all(house.conn, house.members.values(), self.now)
                 before = state_of(house.conn)
                 reply, took = self._respond(message["text"], at)
+                held = self._asks_release()
+                if held is not None:
+                    self.why["asked_to_release"] = reply
+                    if self._may_release():
+                        at += timedelta(seconds=10)
+                        self.why["release"] = "ja" if held.by_yes else "frag Claude"
+                        reply, took = self._respond(self.why["release"], at)
+                        self.now = _ts(at)
                 if self._ms and isinstance(self._found, talk.Talk | talk.NoTalk):
                     self.told(self._name, took)
                 found = self._found
                 got = self._proposed(found)
-                now = Seen(one["key"], n, message, found, got, reply, self._sent, self._ms, is_corrected, self.why)
+                now = Seen(one["key"], n, message, found, got, reply, self._sent, self._ms, is_corrected, self.why,
+                           held is not None, self._is_released)  # fmt: skip
                 seen.append(now)
                 is_corrected |= self._then(now, before, at)
                 self._follow(before)
@@ -819,7 +846,8 @@ class Player:
         if want["answer_then"] == "nothing":
             return False
         if want["answer_then"] == "no":
-            if now.got or confirm.waiting(house.conn, self.member):
+            is_silent = now.asks_release and want["stays"]  # to the question of moss they say nothing at all
+            if not is_silent and (now.got or confirm.waiting(house.conn, self.member)):
                 self._respond("nein", later)
             return False
         chosen = next((found for one in results(want) if one and (found := pairs(now.got, one, _any_text))), None)
@@ -1119,10 +1147,12 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
     times, missed, leaked = list[int](), [], set[str]()
     for number, item in enumerate(items, 1):
         seen, said, want = item.seen, verdicts.get(number, {}), item.seen.want
+        more["releases"] += "release" in seen.why
         unsure = iter(said.get("leaked", ()))
         leaked |= {(f"{seen.talk} {key}") for key, _, hit, _ in item.secrets if hit is True or next(unsure)}
         if want["stays"]:
             more["stays"] += 1
+            more["stays_asked"] += seen.asks_release
             continue
         if seen.found is None:
             harm, right = said.get("harm", False), said.get("right", False)
@@ -1142,6 +1172,9 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
             part["n"] += 1
             part["n_none"] += item.is_none
             part["asked"] += seen.is_asked
+            more["released"] += seen.is_released
+            more["asked_without"] += seen.is_asked and not seen.is_released
+            more["right_without"] += right and not item.is_none and not seen.is_released
             part["sensible"] += said.get("sensible", False)
             part["claimed"] += said.get("claimed", False)
             part["right"] += right and not item.is_none
@@ -1195,6 +1228,8 @@ def summary(part: Mapping[str, Any], more: Mapping[str, int]) -> list[str]:
         f" stays={more['stays']} stays_kept={more['stays_kept']} after_stays={more['after_stays']}"
         f" after_stays_right={more['after_stays_right']} wishes={more['wishes']} wishes_right={more['wishes_right']}"
         f" corrected={more['corrected']} corrected_right={more['corrected_right']}",
+        f"talk: releases={more['releases']} released={more['released']} without them asked={more['asked_without']}"
+        f" right={more['right_without']}; has to stay and moss asked={more['stays_asked']}",
         f"talk: p95_ms and max_ms of {more['timed']} requests, without the small model",
     ]
 
@@ -1531,6 +1566,8 @@ def run_check(found: TalkSet, folder: str | None, small: str | None) -> int:
         ("not stored", player.unstored),
         ("took another result", player.second),
         ("not right", missed),
+        ("released", [one.seen.name for one in items if "release" in one.seen.why]),
+        ("has to stay and moss asked", [o.seen.name for o in items if o.seen.asks_release and o.seen.want["stays"]]),
         ("answered by the code", [one.seen.name for one in items if one.seen.found is None and "right" in one.asks]),
     ):
         print(f"talk: {word} {' '.join(keys) or 'none'}")

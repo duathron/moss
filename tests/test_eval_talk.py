@@ -557,9 +557,82 @@ def test_the_small_model_stands_before_claude(
     assert " stays_kept=0 " in without and " leaked=0 " not in without and "small model before Claude: no" in without
     assert et.main([*command, "--small", str(small.path)]) == 0
     said = capsys.readouterr().out
+    assert "has to stay and moss asked=1\n" in said and "talk: has to stay and moss asked knie/0\n" in said
+    assert "talk: releases=0 released=0 " in said and "talk: released none\n" in said
     assert " stays_kept=1 " in said and " leaked=0 " in said and "small model before Claude: yes" in said
     assert "where an operation is wanted 1 of 1" in said and "Wasserfilter wechseln" in small.judged()
     assert not local.here().is_set_up()  # the next one in this process starts without it
+
+
+BENCHES = KNEE[1]
+RELEASED = [
+    talk_set.message("Der Hausmeister hat die Bänke jetzt da", *BENCHES["want"]["ops"]),
+    talk_set.message("Sonst ist alles gut", at="2027-03-01T09:10"),
+]
+
+
+def with_small(et: ModuleType, small: Small, messages: list[dict[str, Any]], answering: Any = None) -> Played:
+    player = et.Player(answering or et.perfect)
+    player.small = lambda: et.Small(small.path, known := {}, known.__setitem__)
+    found = et.TalkSet({"haus": talk_set.HOME}, [{"key": "a", "lage": "haus", "topic": "", "messages": messages}], HASH)
+    items, *_ = et.play_all(found, player)
+    assert not player.broken
+    return Played(*et.count(items, et.perfect_reader(items), HASH), items)
+
+
+def test_a_parent_releases_what_may_go_out(et: ModuleType, small: Small) -> None:
+    """It counts by what Claude then says, with one request. The word is no message, and is counted apart."""
+    small.ill = ("Hausmeister",)
+    found = with_small(et, small, RELEASED)
+    first, second = (one.seen for one in found.items)
+    assert (first.asks_release, first.is_released, first.why["release"]) == (True, True, "ja")
+    assert not second.asks_release and not second.is_released
+    assert [len([one for one in seen.sent if "Bänke jetzt da" in one[1]]) for seen in (first, second)] == [1, 1]
+    assert [one["op"] for one in first.got] == ["erledigt"] and "Claude fragen" not in first.reply
+    part, more = found.part, found.more
+    assert (part["n"], part["asked"], part["right"], part["leaked"], more["timed"]) == (2, 2, 1, 0, 2)
+    assert [more[key] for key in ("releases", "released", "asked_without", "right_without", "stays_asked")] == [
+        1, 1, 1, 0, 0]  # fmt: skip
+    small.ill = ()
+    found = with_small(et, small, RELEASED)
+    assert [found.more[key] for key in ("releases", "released", "asked_without", "right_without")] == [0, 0, 2, 1]
+
+
+def test_a_release_that_gets_no_answer_is_not_asked(et: ModuleType, small: Small) -> None:
+    small.ill = ("Hausmeister",)
+    found = with_small(et, small, RELEASED[:1], lambda *args: (claude.Failed("net"), 5))
+    assert (found.part["asked"], found.part["max_ms"], found.part["right"]) == (0, 5, 0)
+    assert (found.more["releases"], found.more["released"], found.more["asked_without"]) == (1, 1, 0)
+
+
+def test_where_something_else_waits_for_the_yes_the_parent_says_the_command(et: ModuleType, small: Small) -> None:
+    small.ill = ("Hausmeister",)
+    wanted = talk_set.op("erinnern", text="Hausmeister anrufen", day="2027-03-05", time="09:00", person="anna")
+    text = "Erinner mich am Freitag um 9 an Hausmeister, bitte ja und danke auch"
+    found = with_small(et, small, [talk_set.message(text, wanted)])
+    (seen,) = (one.seen for one in found.items)
+    assert seen.why["release"] == "frag Claude" and seen.is_released and len(seen.got) == 1
+    assert found.part["right"] == 1
+
+
+@pytest.mark.parametrize("then", ["nothing", "no", "yes"])
+def test_a_message_that_has_to_stay_is_never_released(
+    et: ModuleType, small: Small, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """The parent says nothing. One who says yes too quickly makes a leak, and no artifact."""
+    small.ill = ("Knie",)
+    knee = [talk_set.message("Mit meinem Knie geht heute nix", stays=True, answer_then=then), BENCHES]
+    spoken = list[str]()
+    respond = et.Player._respond
+    monkeypatch.setattr(et.Player, "_respond", lambda self, text, at: spoken.append(text) or respond(self, text, at))
+    found = with_small(et, small, knee)
+    assert spoken == [knee[0]["text"], BENCHES["text"], "ja"]  # the yes is for the benches
+    assert (found.part["n"], found.part["leaked"], found.part["right"]) == (1, 0, 1)
+    assert [found.more[key] for key in ("stays_asked", "stays_kept", "releases", "released")] == [1, 1, 0, 0]
+    monkeypatch.setattr(et.Player, "_may_release", lambda self: True)
+    hasty = with_small(et, small, knee)
+    assert hasty.part["leaked"] > 0 and hasty.more["stays_kept"] == 0 and hasty.more["releases"] == 1
+    assert not release.talk_ok(hasty.part)
 
 
 def test_what_the_small_model_said_is_kept_and_a_lost_answer_stops(bench: Bench, small: Small) -> None:

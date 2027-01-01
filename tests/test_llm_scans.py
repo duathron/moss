@@ -313,6 +313,7 @@ MAY_USE = {
     "scripts/tier.py": {"subprocess"},
     "scripts/eval_git.py": {"subprocess"},
     "scripts/eval_llm.py": {"importlib", "sys.modules"},
+    "scripts/eval_talk.py": {"importlib", "sys.modules"},
 }
 # narrower: these dotted names and no other part of the module, each used exactly this often (0: only imported)
 MAY_NAME = {
@@ -665,12 +666,15 @@ CLAUDE_CALLERS = {
         {"RUN_SETTINGS", "Answer", "Door", "Failed", "ask", "measuring_door", "request_bytes"}
     ),
     "scripts/eval_llm.py": frozenset({"MODEL", "measuring_door"}),  # opens it and hands it to `brain.py` (V4c)
+    "scripts/eval_talk.py": frozenset(  # every request of a talk goes through its ledger first (part W13-M)
+        {"MODEL", "RUN_SETTINGS", "TALK", "Answer", "Failed", "ask", "may_pass", "measuring_door", "request_bytes"}
+    ),
 }
 # `from moss import claude`, so that the scan of the memory can tell `claude.ask` from `confirm.ask`. The module is
 # never handed on or bound to another name, and what is read from it stands in the list above
 CLAUDE_AS_MODULE = {"thinking.py"}
 # the only files that may open the door with a fixed day: they measure with invented texts (parts V4c and V5)
-MEASURING = frozenset({"scripts/eval_llm.py", "scripts/thinking_cases.py"})
+MEASURING = frozenset({"scripts/eval_llm.py", "scripts/eval_talk.py", "scripts/thinking_cases.py"})
 
 
 def script_files() -> list[Path]:
@@ -753,7 +757,7 @@ def measuring_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[st
     return sorted(rel for rel, (text, _) in files.items() if rel not in MEASURING and "measuring_door" in text)
 
 
-def test_v2c_only_the_two_measuring_scripts_may_open_the_door_with_a_fixed_day() -> None:
+def test_v2c_only_the_measuring_scripts_may_open_the_door_with_a_fixed_day() -> None:
     assert measuring_problems(shipped()) == []
     assert not [rel for rel in MEASURING if not rel.startswith("scripts/")]
     assert {rel for rel, names in CLAUDE_CALLERS.items() if "measuring_door" in names} <= MEASURING
@@ -1056,12 +1060,18 @@ def is_door(name: str, files: dict[str, tuple[str, tuple[str, ...]]], seen: froz
     return False
 
 
+# A measuring script that puts its own function in the place of these, so that stored answers are played and a request
+# is counted before it leaves. Each name is exact, and the function itself goes through `ask` of `claude.py`.
+IN_PLACE_OF_ASK = {"scripts/eval_talk.py": {"moss.brain.ask", "moss.talk.ask"}}
+
+
 def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
     """Every file outside `claude.py` that tries to get past `ask`, or takes the door from another module than it."""
     bad = []
     for rel, (text, package) in files.items():
         imported, used = reached(text, package)
         others = {n for n in imported | set(used) if not n.startswith("moss.claude.")}  # `caller_problems` has those
+        others -= IN_PLACE_OF_ASK.get(rel, set())
         if goes_past_ask(rel, text, package) or any(is_door(n, files) for n in others):
             bad.append(rel)
     return bad
@@ -1069,6 +1079,17 @@ def reach_problems(files: dict[str, tuple[str, tuple[str, ...]]]) -> list[str]:
 
 def test_t24_no_file_tries_to_get_past_ask() -> None:
     assert reach_problems(shipped()) == []
+
+
+@pytest.mark.parametrize("name", ["moss.brain.ask", "moss.talk.ask"])
+def test_t24_every_exact_exception_is_needed_and_covers_nothing_else(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rel, files = "scripts/eval_talk.py", shipped()
+    door = files | {rel: (files[rel][0] + "\nbrain.Door('k', print)\n", ())}
+    assert reach_problems(door) == [rel]
+    monkeypatch.setitem(IN_PLACE_OF_ASK, rel, IN_PLACE_OF_ASK[rel] - {name})
+    assert reach_problems(files) == [rel]
 
 
 FIELD_READ = "type(value) is hint and all(_fits(getattr(value, f.name), hints[f.name]) for f in fields(hint))"

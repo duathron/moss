@@ -93,7 +93,8 @@ class ScriptedClaude:
         return {"requests": len(self.calls), "input_tokens": 0, "output_tokens": 0, "statuses": {}}
 
     def send(self, body: bytes, deadline: float, most: int = 2) -> Answer | Failed:
-        text = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]["1"]
+        text = json.loads(json.loads(body)["messages"][0]["content"])["Texte"]
+        text = text[0] if isinstance(text, list) else text["1"]
         self.calls.append(Sent(text, body, None if self.conn is None else self.conn.in_transaction))
         if self.mono is not None:
             self.mono.advance(self.cost)

@@ -429,6 +429,7 @@ GOLD = {
 
 
 GOLD_TEXT = '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"KIND_1 hat morgen Schwimmen"}}'
+GOLD_TALK = '{"Heute":"Dienstag, 22.12.2026","Texte":["KIND_1 hat morgen Schwimmen"]}'  # no numbers there
 
 
 def test_t23_the_whole_request_of_every_run(world: World) -> None:
@@ -451,7 +452,7 @@ def test_t23_the_whole_request_of_every_run(world: World) -> None:
             "max_tokens": tokens,
             "inference_geo": "us",
             "system": settings.system,
-            "messages": [{"role": "user", "content": GOLD_TEXT}],
+            "messages": [{"role": "user", "content": GOLD_TALK if run == claude.TALK else GOLD_TEXT}],
             "output_config": {
                 "effort": effort,
                 "format": {"type": "json_schema", "schema": json.loads(settings.schema)},

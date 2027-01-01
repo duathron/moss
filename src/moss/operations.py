@@ -10,6 +10,7 @@ Nothing is changed here, and nothing here refers to a function that changes some
 returns the names with their arguments. Whoever has the yes carries them out, all of them in one transaction or none.
 """
 
+import itertools
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,7 @@ from moss.scheduler import TZ
 from moss.visible import text_ok
 
 DAYS_AHEAD: Final = 30  # so far the list has the appointments of the calendar
+FIRST_APPOINTMENT: Final = 901  # parents see no number of an appointment; the filter takes letters for a name
 AN_HOUR: Final = 60  # minutes of a new appointment if nobody has said how long
 MAX_NEW: Final = 200  # characters of a reminder or a thought that Claude has written
 
@@ -86,7 +88,12 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
     today = datetime.fromtimestamp(now, TZ).date()
     things = [*_of_the_list(conn, member_id, now, other, found, listed), *_entries(conn, member_id, now)]
     things += [*_others(conn, member_id, today, names), *_appointments(conn, today, family[0])]
-    kept = {(one.kind, one.number): one for one in things if one.listed and _may_be_told(one.listed, family[0])}
+    kept = {}
+    numbers = itertools.count(FIRST_APPOINTMENT)
+    for one in things:
+        if one.listed and _may_be_told(one.listed, family[0]):
+            number = next(numbers) if one.kind == "appointment" else one.number
+            kept[one.kind, one.number] = replace(one, listed=replace(one.listed, number=str(number)))
     return Desk(
         member_id,
         other,
@@ -160,9 +167,7 @@ def _entries(conn: sqlite3.Connection, member_id: int, now: int) -> Iterable[Thi
             elif not isinstance(content, Rhythm | Stock) or not memory.is_open(entry, now):
                 continue
             text = memory.label(content)
-            # the number stands first: "an die Ostsee über Ostern, Nummer 33" is an address for the filter
-            told = f"Nummer {entry.id}, {text}"
-            listed = brain.Listed("proposal", told, day, private=entry.private, health=entry.health)
+            listed = brain.Listed("proposal", text, day, private=entry.private, health=entry.health)
             yield Thing("proposal", entry.id, text, day, listed=listed)
 
 
@@ -419,6 +424,30 @@ def _beyond_the_plan(act: Act, desk: Desk) -> str | None:
     return "behind the plan" if limit is None or act.day is None or act.day > limit else None
 
 
+def _add_step(act: Act, desk: Desk) -> tuple[Call, ...]:
+    """Without a day it gets that of the plan, as a suggestion: the store holds no step without one."""
+    assert act.thing is not None  # noqa: S101 - the row has a kind
+    who = {"me": ("member", desk.me), "other": ("member", desk.other), "both": ("both", None), None: ("open", None)}
+    owner, assignee = who[act.who]
+    named = {"due_on": act.day, "owner": owner, "assignee": assignee}
+    return (Call("memory.add_step", (desk.me, _number(act), act.text, desk.now), named),)
+
+
+def _add_line(act: Act, desk: Desk) -> str:
+    plan = act.thing
+    day = act.day or (None if plan is None else plan.last if plan.day and plan.day < desk.today else plan.day)
+    whose = "" if act.who is None else f", das {'machst' if act.who == 'me' else 'macht'} {_whom(act, desk)}"
+    return f"Neu bei {_name(act)}: {quote(act.text)}, bis {_day(day, desk)}{whose}"
+
+
+def _add_fault(act: Act, desk: Desk) -> str | None:
+    if act.thing is None or (act.day is not None and (act.thing.last is None or act.day > act.thing.last)):
+        return "behind the plan"
+    if thinking.gift_beside(act.text, [act.thing.text], desk.family[0]) is not None:
+        return "both read the plan"
+    return _needs_the_other(act, desk)
+
+
 def _needs_the_other(act: Act, desk: Desk) -> str | None:
     return "nobody else" if act.who in ("other", "both") and desk.other is None else None
 
@@ -486,6 +515,7 @@ MEANS: Final[dict[str, str]] = {
     "erinnern": "Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt.",
     "merken": "Ein Gedanke ohne Tag, der nicht verloren gehen soll.",
     "abwesend": "Jemand ist weg, vom tag an und bis zum Tag in bis.",
+    "ergänzen": "Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist.",
     "eintragen": "Ein neuer Termin für den Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag.",
     "mitdenken": "Etwas Neues, das mehrere Schritte braucht. Steht allein.",
 }
@@ -697,6 +727,16 @@ TABLE: Final[tuple[Row, ...]] = (
         ("zeit", "ende"),
         _enter_fault,
     ),
+    Row(
+        "ergänzen",
+        "plan",
+        ("memory.add_step",),
+        _add_step,
+        _add_line,
+        ("text",),
+        ("tag", "person"),
+        _add_fault,
+    ),
     Row(THINK_ALONG, None, (), lambda a, d: (), lambda a, d: quote(a.text), ("text",), ("tag",)),
 )
 ROWS: Final = {(row.name, row.kind): row for row in TABLE}
@@ -710,7 +750,7 @@ def schema() -> dict[str, Any]:
     """The form of one answer. Strict: every field is there, and null if it is not needed."""
     text = {"type": "string"}
     maybe = {"type": ["string", "null"]}
-    fields: dict[str, Any] = {"art": {"type": "string", "enum": list(NAMES)}, "nummer": {"type": ["integer", "null"]}}
+    fields: dict[str, Any] = {"art": {"type": "string", "enum": list(NAMES)}, "sache": maybe}
     fields |= dict.fromkeys(FIELDS, maybe)
     # the API refuses an enum beside a list of types
     fields["person"] = {"anyOf": [{"type": "string", "enum": list(WHO)}, {"type": "null"}]}
@@ -732,7 +772,7 @@ def instruction() -> str:
     lines = []
     for name in NAMES:
         rows = [row for row in TABLE if row.name == name]
-        about = [(f"Für {brain._LABELS[row.kind]}" if row.kind else "Ohne nummer") + _with_fields(row) for row in rows]
+        about = [(f"Für {brain._LABELS[row.kind]}" if row.kind else "Ohne sache") + _with_fields(row) for row in rows]
         lines.append(f"- {name}: {MEANS[name]} {', '.join(about).replace(', Für', ',')}.")
     return "\n".join(lines)
 
@@ -782,7 +822,7 @@ def fits(act: Act, others: Iterable[Act]) -> bool:
             if (act.name, act.text, act.day, act.at) == (one.name, one.text, one.day, one.at):
                 return False
         elif (act.thing.kind, act.thing.number) == (one.thing.kind, one.thing.number) and (
-            act.name == one.name or row_of(act).ends or row_of(one).ends
+            (act.name, act.text) == (one.name, one.text) or row_of(act).ends or row_of(one).ends
         ):
             return False
     return True

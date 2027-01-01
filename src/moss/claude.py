@@ -10,9 +10,10 @@ are constants in `moss.prompts`. The door alone puts the user text together, one
      "Geburtstag": "03.04."}
 
 The texts keep their order and are numbered without a gap: text n is the piece `filtered.kept[n - 1]`. A gap would tell
-Claude that an entry was held back. "Alter" (full years) and "Geburtstag" (day and month) stand there only if the
-filtered value has them. "Heute" does not go through the filter: a stored birthday of today would hide it. So the door
-takes only the day of its own clock or the day before.
+Claude that an entry was held back. In a talk (`TALK`) they are a list without numbers: parents write
+numbers there, and none may be taken for the place of a text. "Alter" (full years) and "Geburtstag" (day and month)
+stand there only if the filtered value has them. "Heute" does not go through the filter: a stored birthday of today
+would hide it. So the door takes only the day of its own clock or the day before.
 
 Right before the send `_is_safe` reads the finished bytes: the fixed part must be the one built when this file was
 loaded, the rest is judged text by text. It has rules of its own but for `privacy.tells_a_name`, the one rule for a
@@ -915,7 +916,9 @@ def _is_safe(
             return False
         confirmed = _confirmed(plain_words, names)
         today, texts, ages, birthday = (user.pop(label, None) for label in FIELDS)
-        placeholders = {found for text in texts.values() for found in _PLACEHOLDER.findall(text)}
+        is_in_order = isinstance(texts, list) if run == TALK else list(texts) == [str(n + 1) for n in range(len(texts))]
+        texts = texts if isinstance(texts, list) else list(texts.values())
+        placeholders = {found for text in texts for found in _PLACEHOLDER.findall(text)}
         here = [(*names, *more) for more in hidden or [()] * len(texts)]
         forms = {all_here: _name_forms(all_here) for all_here in here}
         index = {all_here: _Index(all_here) for all_here in forms}
@@ -927,10 +930,10 @@ def _is_safe(
         return (
             user == {}
             and today in {_day_text(day) for day in _todays(now)}
-            and list(texts) == [str(n) for n in range(1, len(texts) + 1)]
+            and is_in_order
             and all(
                 _is_safe_text(text, forms[all_here], births[all_here], confirmed | free, now, index[all_here])
-                for text, all_here, free in zip(texts.values(), here, mine, strict=True)
+                for text, all_here, free in zip(texts, here, mine, strict=True)
             )
             and _are_numbered(placeholders)
             and (ages is None or (set(ages) <= placeholders and all(map(_is_age, ages.values()))))
@@ -1170,7 +1173,7 @@ def request_bytes(run: str, filtered: Filtered, today: date) -> bytes:
     settings = RUN_SETTINGS.get(run)
     if settings is None or filtered.run != settings.filtered_as:
         raise ValueError("unknown run, or filtered for another one")
-    texts = {str(n): text for n, text in enumerate(filtered.texts, 1)}
+    texts = [*filtered.texts] if run == TALK else {str(n): text for n, text in enumerate(filtered.texts, 1)}
     values = (_day_text(today), texts, dict(filtered.ages), filtered.birthday)
     user = {label: value for label, value in zip(FIELDS, values, strict=True) if value}  # no empty label
     return _body(settings, _compact(user))

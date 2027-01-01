@@ -89,10 +89,9 @@ def _show(home: Household, number: int | None) -> None:
 
 def answers(made: talk.Request) -> Iterator[str]:
     """Every operation for every thing of the list, one at a time, with all fields filled in, and some texts."""
-    numbers = {(thing.kind, n) for n, thing in made.places.items()}
     for name, kind in operations.ROWS:
-        for number in sorted(n for one, n in numbers if one == kind) or [None]:
-            act = {"art": name, "nummer": number, **_NOTHING, **_VALUES, "text": "Kuchen backen"}
+        for one in [line.partition(":")[0] for line, thing in made.listed if thing.kind == kind] or [None]:
+            act = {"art": name, "sache": one, **_NOTHING, **_VALUES, "text": "Kuchen backen"}
             yield _raw("", [act])
     for text in TEXTS:
         yield _raw(text, [])

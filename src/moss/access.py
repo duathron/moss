@@ -3,8 +3,7 @@
 Thinking runs need only the door. Understanding also needs a valid release: a measured run with this model, these
 requests and these source files. Without it moss understands with the code alone. The second look at a message needs a
 measurement of its own in the same file, and so does a whole answer; an old or incomplete one switches on understanding
-alone. Nothing here stops
-moss: reminders never depend on Claude.
+alone. Nothing here stops moss: reminders never depend on Claude.
 
 Everything is read once, at the start. The source is hashed before the rest of moss is loaded and again afterwards, and
 both must be what was measured. A file that changes under a running moss changes nothing for it, neither its code nor

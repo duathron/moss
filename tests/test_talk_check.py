@@ -29,6 +29,26 @@ def test_the_days_and_times_a_parent_names(text: str, days: set[str], times: set
     assert {at for some in talk_check.times_in(text) for at in some} == {time(hour) for hour in times}
 
 
+@pytest.mark.parametrize(
+    ("text", "numbers", "reminders"),
+    [
+        ("38 löschen, ja 55", {38, 55}, set()),
+        ("erledigt 12.", {12}, set()),
+        ("vergiss erinnerung 12 und 14", {14}, {12}),
+        ("am 12. um 5, bis 18 uhr, oder am 20.2., 19:30", set(), set()),
+        ("in 2 wochen, 3 x 20 euro", set(), set()),
+    ],
+)
+def test_the_numbers_of_things_in_the_words_of_a_parent(text: str, numbers: set[int], reminders: set[int]) -> None:
+    assert talk_check.numbers_in(text) == (numbers, reminders)
+
+
+def test_a_word_of_a_thing_names_it_and_a_common_one_does_not() -> None:
+    thing = ("Ostsee über Ostern buchen", "Urlaub")
+    assert talk_check.names_it("das mit der ostsee", thing) and talk_check.names_it("unser urlaub", thing)
+    assert not talk_check.names_it("lass uns über das buchen reden", thing)
+
+
 SAID = ("den kuchen macht jonas, am freitag um 9", "Schritt: Punsch kaufen, erledigt, Montag, 15.02.2027")
 KNOWN = talk_check.known(SAID[:1], SAID[1:], ("Um 11 Uhr passt es, am 20.02.2027.",), NOW)
 

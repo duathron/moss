@@ -786,19 +786,25 @@ def _insert_plan(
     for step in plan.steps:
         if step.status != "open" or not _may_own(conn, step.owner, step.member_id, private, created_by):
             raise EntryError from None
-        conn.execute(
-            "INSERT INTO step (id, entry_id, text, due_on, due_fixed, owner, member_id, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
-            (
-                _next_number(conn),
-                number,
-                _text(step.text, 200),
-                _day(step.due_on),
-                step.due_fixed,
-                step.owner,
-                step.member_id,
-            ),
-        )
+        _insert_step(conn, number, step)
+
+
+def _insert_step(conn: sqlite3.Connection, entry_id: int, step: Step) -> int:
+    number = _next_number(conn)
+    conn.execute(
+        "INSERT INTO step (id, entry_id, text, due_on, due_fixed, owner, member_id, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
+        (
+            number,
+            entry_id,
+            _text(step.text, 200),
+            _day(step.due_on),
+            step.due_fixed,
+            step.owner,
+            step.member_id,
+        ),
+    )
+    return number
 
 
 def _check_source(conn: sqlite3.Connection, word: Word, created_by: int | None, private: bool) -> None:
@@ -1651,6 +1657,39 @@ def move_plan(conn: sqlite3.Connection, actor: int, entry_id: int, days: int, no
             _note_changed(conn, actor, step.id)
         end_undo(conn, actor)
         return True
+
+
+def add_step(
+    conn: sqlite3.Connection,
+    actor: int,
+    entry_id: int,
+    text: str,
+    now: int,
+    *,
+    due_on: date | None = None,
+    owner: Owner = "open",
+    assignee: int | None = None,
+) -> int | None:
+    """One more step in a running plan, for whoever may see that plan. Its number, or None if there is no such plan, no
+    room, or the day is over or behind the plan.
+
+    Every step has a day. If nobody has named one it is that of the plan, and only a suggestion (`due_fixed`). `zurück`
+    does not take the step back (the table `undo` has no kind for it) and reaches nothing before it: it can fall away
+    like any other.
+    """
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.status != "active" or not isinstance(found.content, Plan):
+            return None
+        plan = found.content
+        day = due_on or (last_day(plan) if _is_past(plan.target_on, now) else plan.target_on)
+        if len(plan.steps) >= MAX_STEPS or _is_past(day, now) or day > last_day(plan):
+            return None
+        if not _may_own(conn, owner, assignee, found.private, found.created_by):
+            return None
+        number = _insert_step(conn, entry_id, Step(text, day, due_on is not None, owner, assignee))
+        end_undo(conn, actor)
+        return number
 
 
 def rules(conn: sqlite3.Connection, viewer: Viewer) -> frozenset[int]:

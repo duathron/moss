@@ -154,6 +154,36 @@ def _both(minutes: int) -> frozenset[time]:
     return frozenset(time(one // 60 % 24, one % 60) for one in halves)
 
 
+# ---- which thing -------------------------------------------------------------------------------------------------
+
+_AMOUNT: Final = re.compile(
+    r"\b\d+(?:[.,]\d+)? ?(?:%|€|x\b|mal\b|euro\b|cent\b|stück|kilo|kg\b|liter|tage?n?\b|wochen?\b"
+    r"|monate?n?\b|jahre?n?\b|stunden?\b|minuten?\b|min\b)",
+    re.IGNORECASE,
+)
+_OF_A_REMINDER: Final = re.compile(r"\berinnerung(?: nummer| nr\.?)? (\d+)", re.IGNORECASE)
+_BARE: Final = re.compile(r"(?<![\w.,:])\d+(?![\w:]|[.,]\d)")
+_WORD: Final = re.compile(r"[^\W\d_]{4,}")
+
+
+def numbers_in(text: str) -> tuple[frozenset[int], frozenset[int]]:
+    """The numbers in the words of a parent that are no day, no time and no amount: those that moss has given to
+    anything, and those of a reminder ("Erinnerung 12"), which have a row of their own."""
+    for form in (_WRITTEN, _ONLY_A_DAY, _CLOCK, _HALF, _HOUR, _AMOUNT):
+        text = form.sub(" | ", text)
+    of_a_reminder = frozenset(int(m[1]) for m in _OF_A_REMINDER.finditer(text))
+    return frozenset(map(int, _BARE.findall(_OF_A_REMINDER.sub(" | ", text)))), of_a_reminder
+
+
+def names_it(said: str, texts: Iterable[str]) -> bool:
+    """Does a parent name this thing by a word of it or of its plan? "über" and "kaufen" name nothing."""
+    heard = {word.casefold() for word in _WORD.findall(said)}
+    own = {word for text in texts for word in _WORD.findall(text)}
+    nouns = {word for word in own if word[0].isupper()}  # of a text all in small letters what is no everyday word
+    own = {word.casefold() for word in nouns or own if nouns or not (words.is_small_word(word) or words.is_verb(word))}
+    return any(one in two or two in one for one in heard for two in own)
+
+
 # ---- what is known -----------------------------------------------------------------------------------------------
 
 

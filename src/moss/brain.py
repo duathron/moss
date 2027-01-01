@@ -818,8 +818,8 @@ _WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "
 @dataclass(frozen=True, repr=False)
 class Listed:
     """One open thing for the list. `title` and `span` are those of its plan, `state` is "offen", "überfällig" or
-    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. The caller leaves out
-    what tells an age."""
+    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. `number`: the one
+    parents call it by, only in a talk. The caller leaves out what tells an age."""
 
     kind: ListedKind
     text: str
@@ -831,6 +831,7 @@ class Listed:
     who: str = ""
     private: bool = False
     health: bool = False
+    number: str = ""
 
 
 @dataclass(frozen=True, repr=False)
@@ -971,7 +972,7 @@ def _line(one: Listed, seen: Callable[[str, Listed], str | None]) -> str | None:
 
 
 def _joined(one: Listed, title: str, named: str, day: str) -> str:
-    about = f"{_LABELS[one.kind]}: {one.text}" + (f" ({title})" if title else "")
+    about = f"{_LABELS[one.kind]} {one.number}".rstrip() + f": {one.text}" + (f" ({title})" if title else "")
     return ", ".join(filter(None, (about, one.state, one.who, named, day)))
 
 

@@ -434,6 +434,7 @@ WRITES: dict[str, Write] = {
     "drop_notes": lambda c: memory.drop_notes(c, M2, [1, 2]),
     "notes_asked": lambda c: memory.notes_asked(c, M2, 1),
     "move_plan": lambda c: memory.move_plan(c, M1, 1, 7, NOW),
+    "add_step": lambda c: memory.add_step(c, M1, 1, "Kerzen", NOW),
     "note_undo": lambda c: memory.note_undo(c, M1, memory.Undo("receipt", reminder_id=1), NOW),
     "end_undo": lambda c: said_something_else(c),
     "clear_passing": lambda c: memory.clear_passing(c, NOW + memory.UNDO_SECONDS + 1),

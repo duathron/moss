@@ -10,8 +10,9 @@ from typing import Any, get_args
 import pytest
 from test_chat_plans_steps import MODULES, writers
 
-from moss import memory, operations, talk_probe
+from moss import chat_plans, memory, operations, talk_probe
 from moss.assign_probe import Household
+from moss.memory import Plan, Step
 from moss.operations import CHANGED, ROWS, TABLE, Act, Desk
 from moss.prompts import gespraech
 
@@ -25,7 +26,10 @@ LEFT_OUT = {
     },
     "who looks after or goes with whom never goes out": {"keep.set_goes"},
     "settings": {"scheduler.set_morning"},
-    "no function for one step: a plan is stored as a whole (`mitdenken`)": {"memory.propose", "memory.propose_change"},
+    "a new plan is stored as a whole, and only as a proposal (`mitdenken`)": {
+        "memory.propose",
+        "memory.propose_change",
+    },
     "the list shows only what is open, and `zurück` is a command of its own": {
         *("keep.reopen", "keep.take_back", "keep.forget_said"),
     },
@@ -189,6 +193,8 @@ def test_what_a_parent_may_change_is_what_this_parent_sees(home: Household) -> N
         ("übergeben", "Turnhalle anfragen", {"person": "other"}, "theirs already"),
         ("eintragen", None, {"text": "Kino", "tag": date(2027, 2, 9), "ende": time(20)}, "ends before it begins"),
         ("eintragen", None, {"text": "Geschenk für Jonas holen", "tag": date(2027, 2, 9)}, "both read the calendar"),
+        ("ergänzen", "Fasching in der Kita", {"text": "Kerzen", "tag": date(2028, 1, 1)}, "behind the plan"),
+        ("ergänzen", "Fasching in der Kita", {"text": "Überraschung für Jonas"}, "both read the plan"),
         ("eintragen", None, {"text": "schulkonferenz", "tag": date(2027, 2, 11)}, "there already"),
     ],
 )
@@ -198,6 +204,39 @@ def test_what_cannot_be_done_says_why(
     desk = desk_of(home)
     thing = next((one for one in desk.things.values() if one.text == text), None)
     assert operations.act_of(name, thing, values, desk) == why
+
+
+def test_a_new_step_has_the_day_of_its_plan_if_nobody_names_one(home: Household) -> None:
+    """The store holds no step without a day. It is a suggestion then, and both parents see the step."""
+    desk = desk_of(home)
+    plan = next(one for one in desk.things.values() if one.kind == "plan")
+    named = plan.day - timedelta(days=1)
+    for day, text in ((None, "Blumen besorgen"), (named, "Karte schreiben")):
+        act = operations.act_of("ergänzen", plan, {"text": text, "tag": day}, desk)
+        assert isinstance(act, Act) and carry_out(home, [act], desk)
+        for member in (home.writer, home.other):
+            content = memory.entry(home.conn, member, plan.number).content
+            [step] = [one for one in content.steps if one.text == text]
+            assert (step.due_on, step.due_fixed, step.owner) == (day or plan.day, day is not None, "open")
+        assert chat_plans.day_words(step.due_on, desk.today) in operations.line(act, desk)
+
+
+def test_no_step_comes_into_a_plan_that_is_over_full_or_of_the_other_parent(home: Household) -> None:
+    def add(number: int, **named: Any) -> int | None:
+        return memory.add_step(home.conn, home.writer, number, "Kerzen", home.now, **named)
+
+    def plan(title: str, by: int, *, private: bool) -> int:
+        steps = (Step("Saal suchen", date(2027, 2, 20), False, "open"),)
+        new = Plan(title, "occasion", title, date(2027, 2, 21), None, True, "person", steps)
+        number = memory.propose(home.conn, new, created_by=by, private=private, health=False, now=home.now)
+        assert number is not None and add(number) is None  # nobody has said yes to it
+        memory.activate(home.conn, by, number, home.now)
+        return number
+
+    theirs, ours = plan("Klassentreffen", home.other, private=True), plan("Feier", home.writer, private=False)
+    assert add(theirs) is None and add(99999) is None
+    assert add(ours, due_on=date(2027, 2, 22)) is None and add(ours, due_on=date(2027, 1, 2)) is None
+    assert [add(ours) is not None for _ in range(memory.MAX_STEPS)] == [True] * (memory.MAX_STEPS - 1) + [False]
 
 
 def test_the_appointments_both_parents_read_and_a_new_one_needs_a_calendar(home: Household) -> None:
@@ -227,6 +266,9 @@ def test_one_thing_gets_no_two_operations_that_exclude_each_other(home: Househol
     given = Act("übergeben", one, who="other")
     assert operations.fits(Act("verschieben", one, day=desk.today), [given])
     assert operations.fits(Act("erledigt", other), [given])
+    plan = next(thing for thing in desk.things.values() if thing.kind == "plan")
+    new = Act("ergänzen", plan, text="Kerzen")
+    assert operations.fits(Act("ergänzen", plan, text="Karte"), [new]) and not operations.fits(new, [new])
     assert not operations.fits(Act("erledigt", one), [given]) and not operations.fits(given, [given])
 
 

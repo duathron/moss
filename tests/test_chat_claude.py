@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from moss import (
     chat_facts,
     chat_plans,
     confirm,
+    keep,
     memory,
     more,
     operations,
@@ -45,7 +46,7 @@ from moss.cli_text import (
     NOT_CHANGED_TEXT,
     UNDONE_TEXTS,
 )
-from moss.late import Knew
+from moss.late import Knew, Spoken
 from moss.scheduler import TZ
 
 MINUTE = 60
@@ -71,7 +72,7 @@ def home(tmp_path: Path) -> Iterator[Household]:
 
 def restart() -> None:
     """All that moss has in memory only."""
-    for memory_only in (talk._turns, talk._left, receipt._texts, chat_plans._states):
+    for memory_only in (talk._turns, receipt._texts, chat_plans._states):
         memory_only.clear()
 
 
@@ -152,6 +153,7 @@ def test_the_same_words_in_a_sentence_are_for_claude(home: Household, text: str)
         *("Kopf leren: Seife, Steuer", "Kopf leeren: Seife, Steuer", "Feedback: Seife fehlt", "Protokoll aus"),
         *("das ist privat: Seife besorgen", "die Seife für Jonas, erzähl jonas nichts davon"),
         *("Geschenk für Jonas: Seife", "Mika hat Fieber, Seife kaufen", "Betreuung 7.5.: Seife"),
+        *("18 wartet auf Seife, bis 20.2.", "die flötenstunde macht jonas", "die Seife steht für jonas im keller"),
     ],
 )
 def test_what_stays_here_goes_nowhere_also_not_with_the_next_message(home: Household, text: str) -> None:
@@ -175,7 +177,8 @@ def test_one_yes_carries_out_all_of_it_and_nothing_before(home: Household) -> No
     assert asked.endswith(agreed.ALL_FIT_TEXT) and stored(home) == before
     restart()  # the question is in the store
     done = say(home, "ja", w, 1)
-    assert all(f"• {line}" in done for line in lines) and BACK_HINT in done and "Vergiss Erinnerung" in done
+    assert not any(line in done for line in lines) and "Jonas liest es im nächsten Briefing." in done
+    assert BACK_HINT in done and "„Bücherei“ (Vergiss Erinnerung" in done
     after = stored(home)
     assert after.count("Bücherei") > before.count("Bücherei") and after != before
     assert "für dich" in say(home, "was ist offen?", None, 2, who=home.other)
@@ -249,22 +252,22 @@ def test_only_the_yes_calls_the_functions_of_the_table() -> None:
 def test_the_reply_says_what_cannot_be_taken_back(home: Household) -> None:
     first, second = (called(home, one) for one in OSTSEE)
     w = world(raw("", act("ablehnen", first), act("annehmen", second)), raw("", REMIND))
-    say(home, "nimm die fahrt, die andere ostsee kann weg", w)
+    assert "fällt weg, zurücknehmen kann ich das nicht" in say(home, "nimm die fahrt, die andere ostsee kann weg", w)
     told = say(home, "ja", w, 1)
-    assert agreed.NO_WAY_BACK_TEXT in told and BACK_HINT not in told
+    assert "Schreib: Vergiss" in told and BACK_HINT not in told and "Wer kümmert sich um" in told
     before = stored(home)
     say(home, "zurück", w, 2)
     assert stored(home) == before  # and nothing older is taken back instead
     say(home, "erinner mich am freitag um 9 an die bücherei, und zwar", w, 3)
-    assert agreed.NO_WAY_BACK_TEXT not in say(home, "ja", w, 4)
+    assert "Doch nicht? Schreib: Vergiss Erinnerung" in say(home, "ja", w, 4)
     assert "Vergiss Erinnerung" in say(home, "zurück", w, 5)
 
 
 def test_a_new_appointment_goes_to_the_calendar(home: Household) -> None:
     w = world(raw("", act("eintragen", tag="18.02.2027", zeit="15:30", text="Friseur")))
-    say(home, "am 18.2. um halb vier friseur", w)
+    assert "ihr seht es beide" in say(home, "am 18.2. um halb vier friseur", w)
     told = say(home, "ja mach", w, 1)
-    assert agreed.NO_WAY_BACK_TEXT not in told and "Google" in say(home, "zurück", None, 1)
+    assert "Doch nicht" not in told and "Google" in say(home, "zurück", None, 1)
     assert "In Google steht es in etwa zwei Minuten" in told and told.count("Gut") == 1
     assert "Friseur" in say(home, "Was ist am 18.2.?", None, 2, who=home.other)
 
@@ -273,8 +276,9 @@ def test_something_deleted_for_good_needs_a_plain_yes_and_ends_the_talk(home: Ho
     thing = called(home, "Schwimmkurs für den Sommer suchen")
     w = world(raw("", act("streichen", thing)))
     before = stored(home)
-    say(home, "den schwimmkurs brauchen wir nicht mehr", w)
-    say(home, "ok", w, 1)
+    assert say(home, "den schwimmkurs brauchen wir nicht mehr", w).endswith(agreed.DELETE_TEXT)
+    for unclear in ("ok", "lösch das"):
+        assert "sag ja" in say(home, unclear, w, 1)
     assert stored(home) == before and talk._turns
     assert "gelöscht" in say(home, "ja", w, 2)
     assert "Schwimmkurs" not in stored(home) and not talk._turns.get(home.writer)
@@ -289,7 +293,8 @@ def test_what_was_open_is_read_by_claude_and_asked_once_after_the_yes(home: Hous
     say(home, "und was meinst du zum donnerstag", w, 1)
     head = json.dumps(texts(w), ensure_ascii=False)
     assert (
-        f"{talk.NOT_STORED}" in head and "hundefutter fehlt auch" in head and "Bücherei, Fr 05.02., 09:00 Uhr" in head
+        f"{talk.NOT_STORED}hundefutter fehlt auch" in head
+        and f"{talk.NOT_STORED}Ich erinnere dich am Fr 05.02. um 09:00 Uhr: „Bücherei“" in head
     )
     say(home, "ach so, dann die bücherei doch", w, 2)
     told = say(home, "ja", w, 3)
@@ -298,6 +303,144 @@ def test_what_was_open_is_read_by_claude_and_asked_once_after_the_yes(home: Hous
     assert "hundefutter" in say(home, "zeig gedanken", w, 5)
     assert "hundefutter" not in say(home, "zeig gedanken", None, 5, who=home.other)
     assert w.claude.reads == 3
+
+
+MAKLER = "ich treff mich am freitag um 9 mit dem makler"
+
+
+@pytest.mark.parametrize(
+    ("end", "who", "minute"),
+    [
+        *((None, 0, 1), ("und was gibt es heute abend", 0, 4 * 60), ("erzähl jonas nichts davon", 0, 1)),
+        *(("das ist nicht für jonas", 0, 1), ("Vergiss Schwimmkurs für den Sommer suchen", 1, 1)),
+    ],
+)
+def test_what_is_not_stored_goes_with_its_turn(home: Household, end: str | None, who: int, minute: int) -> None:
+    """The next day, a secret said afterwards, something deleted by the other parent. Nothing: the null control."""
+    w = world(raw("", act("eintragen", tag="05.02.2027", zeit="09:00", text="Makler")), *[raw("Gut.")] * 3)
+    say(home, MAKLER, w)
+    w.wall.advance(minute * MINUTE)
+    if end is not None:
+        say(home, end, w, minute, who=(home.writer, home.other)[who])
+        say(home, "ja", w, minute, who=(home.writer, home.other)[who])
+    say(home, "was meinst du, reicht das so für die garage", w, minute + 1)
+    rows = str([tuple(row) for row in home.conn.execute("SELECT * FROM gathered")])
+    left = [one for one in texts(w) if "akler" in one]
+    assert len(left) == (3 if end is None else 0)  # what the parent said, the question, and that it is not stored
+    assert end is None or "Makler" not in rows or minute > 1  # on another day it is not valid
+    before = stored(home)
+    say(home, "ja", w, minute + 2)
+    assert stored(home) == before
+
+
+@pytest.mark.parametrize(("start", "forgets"), [(0, False), (0, True), (219, False)])
+def test_a_proposal_waits_until_midnight_or_until_somebody_forgets(home: Household, start: int, forgets: bool) -> None:
+    """A yes right after it. The first row is the null control, the last one begins at 23:56."""
+    w = world(raw("", act("eintragen", tag="05.02.2027", zeit="09:00", text="Makler")), *[raw("Gut.")] * 2)
+    w.wall.advance(start * MINUTE)
+    assert "Makler" in say(home, MAKLER, w, start)
+    if forgets:
+        say(home, "Vergiss Schwimmkurs für den Sommer suchen", w, start + 1, who=home.other)
+        say(home, "ja", w, start + 2, who=home.other)
+    w.wall.advance(6 * MINUTE)
+    say(home, "ja", w, start + 6)
+    assert ("Makler" in stored(home)) == (start == 0 and not forgets)
+
+
+def test_two_messages_that_are_no_secret_one_by_one_take_their_proposal_along(home: Household) -> None:
+    w = world(raw("", act("merken", text="ben bekommt schlecht"), left=("ben bekommt schlecht",)), raw("Gut."))
+    say(home, "ben bekommt schlecht", w)
+    say(home, "luft", w, 1)
+    assert "schlecht" not in str(texts(w))
+
+
+def test_what_was_refused_is_never_offered_as_a_note(home: Household) -> None:
+    w = world(
+        raw("", cake(home)), raw("Alles klar."), raw("", REMIND, left=("blumen brauch ich auch noch",)), raw("Gut.")
+    )
+    say(home, "den kuchen bestellt jonas", w)
+    say(home, "nee lass mal, das mach ich lieber selbst irgendwann", w, 1)
+    say(home, "erinner mich am freitag um 9 an die bücherei, blumen brauch ich auch noch", w, 2)
+    told = say(home, "ja", w, 3)
+    assert "blumen brauch ich auch noch" in told and "Kuchen" not in told
+    say(home, "nein", w, 4)
+    say(home, "was meinst du, reicht das so für die garage", w, 5)
+    assert "\nBisher nicht gespeichert: „blumen" in "\n\n".join(texts(w))  # the filter takes no word of moss for a name
+
+
+def test_a_reminder_ends_the_question_and_not_what_claude_knows_of_it(home: Household) -> None:
+    w, before = world(raw("", cake(home)), raw("Meinst du den Kuchen?")), stored(home)
+    say(home, "den kuchen bestellt jonas", w)
+    confirm.drop_question(home.conn, home.writer)  # what the clock does before it sends
+    say(home, "ja machen wir so wie du gesagt hast", w, 1)
+    assert f"{talk.NOT_STORED}„Kuchen bestellen“: Das macht ELTERNTEIL_2" in texts(w) and stored(home) == before
+
+
+def test_an_answer_that_did_not_get_out_was_read_by_nobody(home: Household) -> None:
+    w = world(raw("Der Kuchen passt zu Jonas.", cake(home)), raw("Gut."))
+    late = Spoken(home.conn, home.now - 60)
+    late.begin(home.writer, 1, home.now, home.now)
+    say(home, "den kuchen bestellt jonas", w)
+    late.lost(home.writer, home.now, home.now + 1)
+    say(home, "hallo, hast du das gelesen", w, 1)
+    assert not [one for one in texts(w) if "passt zu" in one or talk.NOT_STORED in one]
+
+
+@pytest.mark.parametrize("no", ["vergiss das", "vergiss es bitte", "zurück", "doch nicht"])
+def test_letting_it_go_is_a_no_and_the_talk_goes_on(home: Household, no: str) -> None:
+    w, before = world(raw("", cake(home)), raw("Mach das.")), stored(home)
+    say(home, "den kuchen bestellt jonas", w)
+    assert say(home, no, w, 1) == "Gut, dann nicht. Gespeichert ist nichts." and stored(home) == before
+    assert say(home, "ich muss das kostüm noch fertig nähen", w, 3) == "Mach das."
+    assert talk.NOT_STORED not in str(texts(w))
+
+
+def test_what_stays_here_leaves_in_no_other_form_while_a_question_is_open(home: Household) -> None:
+    w = world()
+    say(home, "Papiermüll jeden Mittwoch", w)
+    say(home, "die uhr für jonas abholen", w, 1)
+    say(home, "die kita hat am monatg zu", w, 20)
+    assert w.claude.reads == 0
+
+
+def test_a_correction_of_something_private_and_the_day_after_a_visit_stay_here(home: Household) -> None:
+    w = world()
+    for minute, text in enumerate(("erinnere mich privat an das konto", "am donnerstag um 9", "doch lieber um 10")):
+        say(home, text, w, minute)
+    restart()
+    at = home.now + 20 * MINUTE
+    chat_plans._state(home.writer).visits = chat_plans.Visits(at - 60, date(2027, 2, 1))
+    say(home, "am 20.2.", w, 20)
+    assert w.claude.reads == 0
+
+
+def test_a_short_answer_is_for_whom_it_answers(home: Household) -> None:
+    w = world(raw("Soll Jonas den Kuchen bestellen?"), raw("Gut, dann so."))
+    say(home, "ich schaff das mit dem kuchen nicht", w)
+    assert say(home, "👍", w, 1) == "Gut, dann so." and texts(w)[0] == "ja"
+    receipt.note_text(home.writer, receipt.LastText("rhythm", home.now + 5 * MINUTE, 14))
+    assert "Papiertonne" in say(home, "erledigt", w, 6) and w.claude.reads == 2
+    w = world(raw("", act("annehmen", called(home, OSTSEE[1]))))
+    say(home, "die fahrt an die ostsee machen wir", w, 7)
+    say(home, "ja", w, 8)
+    assert "Jonas übernimmt" in say(home, "jonas", w, 9) and w.claude.reads == 1
+
+
+def test_the_reason_is_what_the_other_parent_did(home: Household) -> None:
+    name = called(home, OSTSEE[1])
+    w = world(raw("", act("annehmen", name)))
+    say(home, "die fahrt an die ostsee machen wir", w)
+    say(home, f"ja {name.partition(' ')[2]}", None, 1, who=home.other)
+    assert f"„{OSTSEE[1]}“ ist inzwischen schon angenommen." in say(home, "ja", w, 2)
+
+
+def test_a_step_moved_and_handed_over_leaves_no_report_when_taken_back(home: Household) -> None:
+    w = world(raw("", act("verschieben", called(home, "Kuchen bestellen"), tag="05.03.2027"), cake(home)))
+    say(home, "den kuchen bestellt jonas, und zwar am 5.3.", w)
+    say(home, "ja", w, 1)
+    assert len(keep.reports(home.conn, home.other)) == 1
+    assert "wieder" in say(home, "zurück", w, 2)
+    assert not keep.reports(home.conn, home.other)
 
 
 def test_after_a_no_or_a_thank_you_the_rest_is_still_there(home: Household) -> None:

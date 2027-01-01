@@ -371,9 +371,8 @@ def _claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loo
 
 def is_said(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
     """Who goes to an appointment that moss knows, or the question who does. Changes nothing."""
-    return (
-        _offered(conn, member_id, text, now) is not None or _meant(conn, member_id, text, now, loose=False) is not None
-    )
+    found = (_meant(conn, member_id, text, now, loose=loose) for loose in (False, True))
+    return _offered(conn, member_id, text, now) is not None or any(one is not None for one in found)
 
 
 def _meant(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loose: bool):

@@ -8,9 +8,11 @@ questions. `chat.py` calls it through the functions of the same names at the end
 - What to ask next is computed from the memory each time, there is no list with a counter. A question is settled by an
   active entry, by "keine" or by being left out. It counts as put (`_count`) only if the parent could answer and it ran
   out, was refused or got no fitting answer; after the second time moss leaves it out and says so.
-- For ten minutes after moss has asked for a name or shown one, no short message goes to Claude: it may be the name the
-  filter does not know yet. `_put` starts them, `_holds_back` decides, `hold` stands before Claude. How a question ends
-  does not matter; only the yes to the last name lets longer messages go.
+- While moss waits for a name, for ten minutes at most, no message goes to Claude that can be it: the filter does not
+  know it yet. `_put` starts them, `_holds_back` decides, `hold` stands before Claude. After a reply that asks for a
+  name without being a question, after the no to a name, and once something else has cut the question off, that is a
+  message of a few words, until another one has passed it over (`passed_over`). A question with its yes, or one that
+  was left out, holds nothing.
 - Every question, and every hint that asks for a name, goes through `_put`, which ends a talk of `chat_plans`. These
   files import each other as modules only.
 """
@@ -52,8 +54,7 @@ MOST: Final = 2  # times that a question is put and gets no answer
 RETURN_AFTER: Final = 14 * 86400
 _KINDS: Final = ("fact", "rhythm", "stock")  # what this part enters; a plan belongs to `chat_plans`
 _NO_NAMES: Final[frozenset[Topic]] = frozenset({"paper", "food", "circumstances"})  # not about a name
-_LET_GO: Final = 99  # in `misses` of a stopped question: the last name got its yes
-_FEW_WORDS: Final = 3  # "und Wolke" is held back even then
+_FEW_WORDS: Final = 5  # "ach doch, dann eben Wolke"
 _BETWEEN: Final = 10  # added to `misses` in a round: the proposal is about something else than the question
 # About an entry, the question for the own name has another meaning: this parent wrote the version that is open.
 # `Entry.created_by` stays the first author, other files go by it.
@@ -320,8 +321,8 @@ def _tell(conn: sqlite3.Connection, member_id: int, hint: chat_facts.Hint, now: 
     return hint.text
 
 
-def _end(conn: sqlite3.Connection, member_id: int, now: int | None, *, let_go: bool = False) -> None:
-    """Nothing is asked any more, and the ten minutes go on. `let_go`: the last name got its yes.
+def _end(conn: sqlite3.Connection, member_id: int, now: int | None, *, holds: bool = False) -> None:
+    """Nothing is asked any more. `holds`: a name can still come, so the ten minutes go on.
 
     The questions for the filter that the end of a round cuts off come back once, see `ask_word`.
     """
@@ -333,10 +334,9 @@ def _end(conn: sqlite3.Connection, member_id: int, now: int | None, *, let_go: b
         for topic, about in _open_questions(conn, member_id):
             if topic in FOR_FILTER:
                 store.set_topic_state(conn, replace(_state(conn, member_id, (topic, about)), left_at=at))
-    misses = _LET_GO if let_go else asking.misses if asking.mode == "stopped" else 0
-    asked_at = asking.asked_at if asking.mode != "single" or asking.topic not in _NO_NAMES else 0
+    asked_at = asking.asked_at if holds and (asking.mode != "single" or asking.topic not in _NO_NAMES) else 0
     store.set_asking(
-        conn, member_id, replace(asking, mode="stopped", proposal=None, about=None, asked_at=asked_at, misses=misses)
+        conn, member_id, replace(asking, mode="stopped", proposal=None, about=None, asked_at=asked_at, misses=0)
     )
 
 
@@ -353,16 +353,11 @@ def _is_recent(asking: Asking, now: int) -> bool:
     return now - asking.asked_at <= confirm.TTL_SECONDS
 
 
-def _is_let_go(asking: Asking | None) -> bool:
-    """Was the last name of moss's questions confirmed, so that nothing is open?"""
-    return asking is not None and asking.mode == "stopped" and asking.misses == _LET_GO
-
-
 def _holds_back(asking: Asking | None, now: int, text: str = "") -> bool:
     """Can `text` be a name that the filter does not know? In a round every question counts."""
     if asking is None or not _is_recent(asking, now) or len(text) > chat_facts.MAX_SENTENCE:
         return False
-    if _is_let_go(asking):
+    if asking.mode == "stopped":
         return len(text.split()) <= _FEW_WORDS
     return asking.mode != "single" or asking.topic not in _NO_NAMES
 
@@ -370,6 +365,13 @@ def _holds_back(asking: Asking | None, now: int, text: str = "") -> bool:
 def waits_for_a_name(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
     asking = _asking(conn, member_id, now)
     return asking is not None and asking.topic not in _NO_NAMES and _holds_back(asking, now, text)
+
+
+def passed_over(conn: sqlite3.Connection, member_id: int) -> None:
+    """This message was no name: what moss has asked for beside a question is not waited for any more."""
+    asking = store.asking(conn, member_id)
+    if asking is not None and asking.mode == "stopped":
+        store.set_asking(conn, member_id, replace(asking, asked_at=0))
 
 
 def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_message: bool) -> str | None:
@@ -384,8 +386,7 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_me
         return None
     if code == brain.Ask("time"):
         return cli_text.NO_TIME_TEXT
-    text = cli_text.STOPPED_TEXT.format(sentence=cli_text.EXAMPLE_SENTENCES[asking.topic])
-    return _tell(conn, member_id, chat_facts.Hint(text, asking.topic), now)  # it asks for the name once more
+    return cli_text.STOPPED_TEXT.format(sentence=cli_text.EXAMPLE_SENTENCES[asking.topic])
 
 
 def _not_kept(conn: sqlite3.Connection, member_id: int, asking: Asking, now: int) -> str:
@@ -933,7 +934,7 @@ def _after_answer(conn: sqlite3.Connection, member_id: int, answered: confirm.An
     own = store.member_of(conn, number) == member_id
     named = answered.outcome == "activated" and entry is not None and _topic_of(entry.content, own) not in _NO_NAMES
     if asking.mode != "round":
-        _end(conn, member_id, now, let_go=named)
+        _end(conn, member_id, now, holds=not named)
     link = None if question[1] is not None else asking.about
     if entry is not None:
         sibling = _sibling(conn, member_id, entry, now)
@@ -953,7 +954,7 @@ def _after_answer(conn: sqlite3.Connection, member_id: int, answered: confirm.An
             lines = _go_on(conn, member_id, question, now, refused=refused)
         left = store.asking(conn, member_id)
         if named and left is not None and left.mode == "stopped":
-            _end(conn, member_id, now, let_go=True)
+            _end(conn, member_id, now)
         return below(*lines)
     return None
 
@@ -971,7 +972,7 @@ def _after_forgetting(conn: sqlite3.Connection, member_id: int, now: int) -> str
     if asking.mode == "stopped" or _still_open(conn, member_id, asking.proposal, now) is not None:
         return None
     if asking.mode == "single":
-        _end(conn, member_id, now)
+        _end(conn, member_id, now, holds=True)
         return None
     return below(*_return_to(conn, member_id, _question(asking), now))
 
@@ -1344,7 +1345,7 @@ def ask_word(
     """As `chat_facts.ask_word`. Without a word to ask about: the one return of a question that was left out."""
     asking = _asking(conn, member_id, now)
     is_quiet = asking is None or not _is_recent(asking, now)
-    if question_open or not (is_quiet or _is_let_go(asking)):
+    if question_open or not is_quiet:
         return None
     candidates = family.can_be_ordinary(conn, member_id, _with_hidden(conn, member_id, words, text))
     word = _unasked(conn, member_id, candidates, now)
@@ -1352,8 +1353,6 @@ def ask_word(
         _put(conn, member_id, None, word.id, now)
         memory.set_marker(conn, f"asked-{member_id}-{word.id}", _today(now).isoformat())
         return cli_text.WORD_QUESTION_TEXT.format(word=cli_text.quote(memory.label(word.content)))
-    if not is_quiet:
-        return None
     if any(now - (s.returned_at or 0) < RETURN_AFTER for s in store.topic_states(conn)):
         return None
     for topic in FOR_FILTER:
@@ -1504,4 +1503,4 @@ def stop_asking(conn: sqlite3.Connection, member_id: int, now: int | None) -> No
     asking = store.asking(conn, member_id)
     if asking is None or asking.mode == "stopped":
         return
-    _end(conn, member_id, now)
+    _end(conn, member_id, now, holds=True)  # cut off, not answered: the name can still come

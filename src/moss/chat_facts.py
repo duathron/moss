@@ -2385,6 +2385,11 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_me
     return chat_family.hold(conn, member_id, text, now, is_message=is_message)
 
 
+def passed_over(conn: sqlite3.Connection, member_id: int) -> None:
+    """A message that was no name: a reply that has asked for one beside a question holds nothing back any more."""
+    chat_family.passed_over(conn, member_id)
+
+
 def waits_for_a_name(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
     """Would `hold` keep this text back because moss has just asked for a name?"""
     return chat_family.waits_for_a_name(conn, member_id, text, now)

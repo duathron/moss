@@ -575,7 +575,7 @@ def test_f1_whatever_becomes_readable_was_said_before(t: Talk, forgotten: str, b
     if beside is None:
         assert bool(said) is (forgotten in OPENS) and bool(opened) is (forgotten in OPENS), (question, opened)
     if opened:
-        t.wait(599)  # counted from the yes, and nine minutes can pass before it
+        t.wait(595)  # counted from the yes, and nine minutes can pass before it; each message takes a second
         for name in opened:
             t.say(name)
         assert t.asked == 0

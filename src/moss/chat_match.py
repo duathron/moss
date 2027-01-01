@@ -2220,6 +2220,11 @@ def answer(
     return chat_back.receipts(lines)
 
 
+def picks(conn: sqlite3.Connection, member_id: int, text: str, now: int, options: Sequence[Option], size: int) -> bool:
+    """Does the message pick one of the things of a choice in its words? Changes nothing."""
+    return memory.lists_intact(conn) and _by_words(_Desk(conn, member_id, now), text, options, size) is not None
+
+
 def _by_words(desk: _Desk, text: str, options: Sequence[Option], size: int) -> tuple[int, ...] | None:
     """ "der fürs Buffet", "den backen". Not a new report about something else, and no yes to striking anything."""
     piece = _read(text, desk.now, desk.other_keys)

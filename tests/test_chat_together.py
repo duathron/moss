@@ -240,7 +240,7 @@ def test_what_was_shown_of_the_facts_is_no_plan_to_say_yes_to(t: Talk) -> None:
     t.say("Filou ist unser Hund")
     t.all("Schluss")
     assert memory.marks(t.conn, M1, "shown") != {}
-    assert "Schreib bitte die Nummer dazu" not in t.say("ja")
+    assert "Schreib bitte die Nummer dazu" not in t.say("ja", UNCLEAR)
     assert Fact("animal", "Filou") in [e.content for e in memory.entries(t.conn, M1, "fact", "proposed")]
 
 

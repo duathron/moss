@@ -125,7 +125,7 @@ of a visit to the doctor, because the parents want to see it there. It never goe
   The same holds for a third request, the talk: with it every message that is no exact command, no answer to an open
   question and nothing that has to stay on the device goes to Claude as a whole, together with the talk of that day,
   what is open and the appointments of the next 30 days. What moss takes for health, private or a present for one parent
-  is left out of it. What Claude proposes waits for one yes of that parent, ten minutes long, and then all of it is done
+  is left out of it, and leaves in no other request either. What Claude proposes waits for one yes of that parent, ten minutes long, and then all of it is done
   or nothing. If Claude does not answer, moss goes on with its own rules and sends nothing more for that message.
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.

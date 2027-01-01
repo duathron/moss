@@ -122,8 +122,8 @@ CLAUDE_NOTICE = (
     "Was kein fester Befehl ist oder wobei ich weiterdenken soll, liest Claude, ein "
     "Sprachmodell von Anthropic in den USA. Dazu schicke ich unser Gespräch von heute, was bei "
     "euch offen ist und die Termine der nächsten 30 Tage. Namen, die ich kenne, ersetze ich vorher "
-    "durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. Gespeichert wird nur, "
-    "was du mit ja bestätigst."
+    "durch Platzhalter. Was ich als Gesundheit, als privat oder als Geschenk erkenne, schicke ich "
+    "nicht. Gespeichert wird nur, was du mit ja bestätigst."
 )
 
 PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
@@ -270,7 +270,7 @@ UNDONE_TEXTS = {
     "talk": "Davon ist nichts gespeichert.",
 }
 NOT_CHANGED_TEXT = "Darum habe ich nichts geändert. Schreib mir kurz, was jetzt gelten soll."
-KEEP_REST_TEXT = "Noch nicht gespeichert: {what}. Soll ich mir das merken?"
+KEEP_REST_TEXT = "Bisher nicht gespeichert: {what}. Soll ich mir das merken?"
 NOT_AGREED_TEXT = "Den Vorschlag von eben habe ich nicht gespeichert."  # above the reply to a command instead of a yes
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."

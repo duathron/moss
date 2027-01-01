@@ -11,9 +11,9 @@ from typing import Any, Final
 
 from moss import chat_plans, confirm, keep, memory, operations, scheduler
 from moss.brain import Damaged
-from moss.cli_text import BACK_HINT, ENTRY_FAILED_TEXT, KEEP_REST_TEXT, NOT_CHANGED_TEXT, quote
+from moss.cli_text import BACK_HINT, ENTRY_FAILED_TEXT, GATHERED_TEXT, KEEP_REST_TEXT, NOT_CHANGED_TEXT, quote
 from moss.confirm import Agreed
-from moss.memory import Left, Proposed
+from moss.memory import Proposed
 from moss.operations import Act, Desk
 from moss.scheduler import ReminderError
 from moss.structure import BULLET, below
@@ -36,25 +36,27 @@ _CALLED: Final[dict[str, Callable[..., Any]]] = {
 
 FITS_TEXT: Final = "Passt das?"
 ALL_FIT_TEXT: Final = "Passt das so?"
-DONE_TEXT: Final = "Gut, mache ich so:"
-NOT_BACK_TEXT: Final = "Davon kann ich nicht zurücknehmen: {what}."
-NO_WAY_BACK_TEXT: Final = "Zurücknehmen kann ich das nicht."
+DELETE_TEXT: Final = "Soll ich das löschen? Dann sag ja."
+ALL_DELETE_TEXT: Final = "Soll ich das so machen? Dann sag ja."
+WAY_BACK_TEXT: Final = "Doch nicht? Schreib: {way}"
+WAYS_BACK_TEXT: Final = "Doch nicht? Das geht einzeln: {what}."
+NOT_BACK_TEXT: Final = "Das gilt nicht für {what}."
+TOLD_TEXT: Final = "{name} liest es im nächsten Briefing."
 
 
 # ---- the question ------------------------------------------------------------------------------------------------
 
 
-def ask(
-    conn: sqlite3.Connection, member_id: int, acts: Sequence[Act], desk: Desk, rest: Sequence[Left], now: int
-) -> str | None:
+def ask(conn: sqlite3.Connection, member_id: int, acts: Sequence[Act], desk: Desk, now: int) -> str | None:
     """Stores it, and the lines with the question below them. None: it could not be stored, so nothing may be asked."""
     lines = tuple(operations.line(act, desk) for act in acts)
     is_final = any(operations.is_final(act, desk) for act in acts)
-    lapses = tuple(_lapses(act, desk) for act in acts)
-    content = Proposed(operations.pack(acts), lines, is_final, lapses, tuple(rest))
+    content = Proposed(operations.pack(acts), lines, is_final)
     if not confirm.gather(conn, member_id, memory.Gathered("talk", content), now):
         return None
-    return f"{_ended(lines[0])} {FITS_TEXT}" if len(lines) == 1 else "\n".join([*map(_bullet, lines), ALL_FIT_TEXT])
+    if len(lines) == 1:
+        return f"{_ended(lines[0])} {DELETE_TEXT if is_final else FITS_TEXT}"
+    return "\n".join([*map(_bullet, lines), ALL_DELETE_TEXT if is_final else ALL_FIT_TEXT])
 
 
 def _ended(line: str) -> str:
@@ -64,15 +66,6 @@ def _ended(line: str) -> str:
 
 def _bullet(line: str) -> str:
     return f"{BULLET}{line}"
-
-
-def _lapses(act: Act, desk: Desk) -> Left:
-    """What of it would be lost if nobody says yes, in words that can be kept as a thought."""
-    if act.thing is not None and act.name != "ergänzen" or not act.text:
-        return Left(operations.line(act, desk).removesuffix(operations._GONE), False)
-    when = [] if act.day is None else [chat_plans.day_words(act.day, desk.today)]
-    when += [] if act.at is None else [f"{act.at:%H:%M} Uhr"]
-    return Left(", ".join((act.text, *when)), True)
 
 
 # ---- the yes -----------------------------------------------------------------------------------------------------
@@ -90,7 +83,7 @@ def carry(conn: sqlite3.Connection, member_id: int, proposed: Proposed, now: int
         return Agreed()
     calls = operations.calls(acts, desk)
     if isinstance(calls, str):
-        return Agreed(differs=tuple(said for act in acts if (said := _differs(act, desk)) is not None))
+        return Agreed(differs=tuple(said for act in acts if (said := _differs(conn, act, desk)) is not None))
     try:
         with memory._transaction(conn):
             return _carried(conn, acts, calls, desk)
@@ -100,7 +93,7 @@ def carry(conn: sqlite3.Connection, member_id: int, proposed: Proposed, now: int
 
 def _carried(conn: sqlite3.Connection, acts: Sequence[Act], calls: Sequence[operations.Call], desk: Desk) -> Agreed:
     memory.end_undo(conn, desk.me)  # so what is noted from here on is of these operations
-    stays, ways, entered, can_go_back = list[str](), list[str](), list[keep.Done](), False
+    stays, ways, entered, can_go_back, is_told = list[str](), list[str](), list[keep.Done](), False, False
     for call in calls:
         before = len(memory.undos(conn, desk.me, desk.now))
         result = _CALLED[call.store](conn, *call.values, **call.named)
@@ -108,46 +101,73 @@ def _carried(conn: sqlite3.Connection, acts: Sequence[Act], calls: Sequence[oper
             raise _Nothing
         if isinstance(result, keep.Done) and result.kind == "enter":
             entered.append(result)
+        is_told |= call.store == "keep.report" and bool(result)
         is_noted = len(memory.undos(conn, desk.me, desk.now)) > before
         can_go_back |= is_noted
         if is_noted or call.of is None or not call.is_needed or operations.is_final(acts[call.of], desk):
             continue
-        ways += (way := _way_out(call, result))
+        ways += (way := _way_out(acts[call.of], call, result))
         named = (
             operations._name(acts[call.of], desk) if acts[call.of].text or acts[call.of].thing else "die Abwesenheit"
         )
         stays.append(f"{named} ({', '.join(way)})" if way else named)
+    accepted = [operations._number(act) for act in acts if act.name == "annehmen"]
     return Agreed(
         tuple(_after(operations.line(act, desk)) for act in acts),
         can_go_back=can_go_back,
         stays=tuple(stays),
         way_out=tuple(ways),
         entered=tuple(entered),
-        accepted=operations._number(acts[0]) if [act.name for act in acts] == ["annehmen"] else None,
+        accepted=accepted[0] if len(accepted) == 1 else None,
+        told=desk.other_name if is_told else "",
         is_final=any(operations.is_final(act, desk) for act in acts),
     )
 
 
-def _way_out(call: operations.Call, result: Any) -> list[str]:
+def _way_out(act: Act, call: operations.Call, result: Any) -> list[str]:
     """The commands that take away what was stored, for what `zurück` does not know."""
-    if call.store == "scheduler.add_reminder":
-        return [f"Vergiss Erinnerung {result}"]
     if isinstance(result, keep.Done) and result.kind in ("thoughts", "away"):
         return [f"Vergiss {number}" for number in result.numbers]
-    return []
+    number = None if act.thing is None else act.thing.number
+    way = {
+        "scheduler.add_reminder": f"Vergiss Erinnerung {result}",
+        "memory.add_step": f"streiche {result}",
+        "memory.activate": f"Vergiss {number}",
+        "keep.keep_thought": f"Vergiss {number}",
+        "keep.end_wait": f"{number} wartet",
+    }.get(call.store)
+    return [] if way is None else [way]
 
 
 def _after(line: str) -> str:
     """The same line once it is done."""
-    return line.replace(f" lösche ich{operations._GONE}", " habe ich gelöscht")
+    return line.replace(f" lösche ich{operations._GONE}", " habe ich gelöscht").removesuffix(operations._STAYS)
 
 
-def _differs(act: Act, desk: Desk) -> str | None:
+def _is_gone(conn: sqlite3.Connection, act: Act, desk: Desk) -> str:
+    """What became of a thing that is not in the list any more."""
+    was = act.thing
+    if was is not None and was.kind == "proposal" and (entry := memory.entry(conn, desk.me, was.number)) is not None:
+        return {"active": "ist inzwischen schon angenommen", "rejected": "ist inzwischen abgelehnt"}.get(
+            entry.status, "ist nicht mehr offen"
+        )
+    if was is not None and was.kind == "step" and (found := memory.find_step(conn, desk.me, was.number)) is not None:
+        return {"done": "ist inzwischen erledigt", "dropped": "fällt inzwischen weg"}.get(
+            found[2].status, "ist nicht mehr offen"
+        )
+    same = (one for one in desk.things.values() if was is not None and (one.kind, one.text) == (was.kind, was.text))
+    if was is not None and was.kind == "appointment" and (now := next(same, None)) is not None and now.day is not None:
+        at = "" if now.at is None else f" um {now.at:%H:%M} Uhr"
+        return f"ist inzwischen am {chat_plans.day_words(now.day, desk.today)}{at}"
+    return "ist nicht mehr da"
+
+
+def _differs(conn: sqlite3.Connection, act: Act, desk: Desk) -> str | None:
     """What is not any more as it was when moss asked. None: this one still could be done."""
     was, name = act.thing, operations._name(act, desk)
     now = None if was is None else desk.things.get((was.kind, was.number))
     if was is not None and now is None:
-        return f"{name} ist inzwischen erledigt oder nicht mehr da."
+        return f"{quote(was.text)} {_is_gone(conn, act, desk)}."
     if was is not None and now is not None and now != was:
         if was.owner != now.owner:
             whom = (
@@ -186,20 +206,24 @@ def text(agreed: Agreed, entered: Sequence[str] = ()) -> str:
     if not agreed.done:
         return ENTRY_FAILED_TEXT
     done = agreed.done
-    core = f"Gut. {_ended(done[0])}" if len(done) == 1 else "\n".join([DONE_TEXT, *map(_bullet, done)])
-    hint = BACK_HINT if agreed.can_go_back else None
-    stays = NOT_BACK_TEXT.format(what=", ".join(agreed.stays)) if hint and agreed.stays else None
-    # for a reminder `zurück` names the command, for an appointment the place where it can be changed
-    if hint is None and len(agreed.stays) > len(agreed.way_out) + len(agreed.entered):
-        stays = NO_WAY_BACK_TEXT
-    if len(done) == 1:
-        return below(" ".join((core, *entered)), hint, stays)
-    return below(core, *entered, hint, stays)
+    core = f"Gut. {_ended(done[0])}" if len(done) == 1 else GATHERED_TEXT  # the list stands right above the yes
+    name = "Der andere Elternteil" if agreed.told.startswith("dem ") else agreed.told
+    told = TOLD_TEXT.format(name=name) if name else None
+    return below(" ".join(filter(None, (core, *entered, told))), *_ways_back(agreed))
 
 
-def ask_for_the_rest(conn: sqlite3.Connection, member_id: int, rest: Sequence[Left], now: int) -> str | None:
-    """Once, after the yes: what came up in the talk and is stored nowhere. None: nothing, or another question waits."""
-    texts = tuple(dict.fromkeys(" ".join(one.text.split())[: operations.MAX_NEW] for one in rest))
+def _ways_back(agreed: Agreed) -> list[str]:
+    """How all of it goes back. What does not was said before the yes."""
+    if agreed.can_go_back:
+        return [BACK_HINT, *([NOT_BACK_TEXT.format(what=", ".join(agreed.stays))] if agreed.stays else [])]
+    if len(agreed.way_out) < 2:
+        return [WAY_BACK_TEXT.format(way=way) for way in agreed.way_out]
+    return [WAYS_BACK_TEXT.format(what=", ".join(one for one in agreed.stays if one.endswith(")")))]
+
+
+def ask_for_the_rest(conn: sqlite3.Connection, member_id: int, rest: Sequence[str], now: int) -> str | None:
+    """What the parent has named and is stored nowhere. None: nothing, or another question waits."""
+    texts = tuple(dict.fromkeys(" ".join(one.split())[: operations.MAX_NEW] for one in rest))
     if not texts or confirm.waiting(conn, member_id):
         return None
     if not confirm.gather(conn, member_id, memory.Gathered("thoughts", texts), now):

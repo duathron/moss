@@ -71,6 +71,7 @@ WITHOUT_PERSON = {
     "checkup_marks",
     "clear_gathered",
     "clear_passing",
+    "drop_talks",  # of both parents: the other one can have spoken of the same thing
 }
 # The same in `keep.py`: what moss offers to both parents.
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}

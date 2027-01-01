@@ -93,7 +93,7 @@ class Agreed:
     was changed: then `differs` says what is not any more as it was, or nothing if it did not work. `can_go_back`:
     `zurück` takes at least one of them back. `stays`: what it does not, with the command that helps, and `way_out`
     these commands alone. `entered`: the appointment for the calendar. `accepted`: the number of the one proposal that
-    was accepted, if that was all."""
+    was accepted, if it is one. `told`: the other parent, if they read of it in the next briefing."""
 
     done: tuple[str, ...] = ()
     differs: tuple[str, ...] = ()
@@ -102,6 +102,7 @@ class Agreed:
     way_out: tuple[str, ...] = ()
     entered: tuple[keep.Done, ...] = ()
     accepted: int | None = None
+    told: str = ""
     is_final: bool = False
 
 
@@ -248,7 +249,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, carry:
             about, entry_id, step_id = _subject(conn, member_id, asked)  # before anything is done: a yes may delete it
             if not yes and not no:
                 result = Answer("dropped", None, lost=lost)
-            elif not 0 <= now - asked.asked_at <= TTL_SECONDS or (asked.gathered and asked.gathered.content is None):
+            elif not _still_waits(asked, now) or (asked.gathered and asked.gathered.content is None):
                 result = Answer("entry_expired", None, asked.action)
             elif not memory.is_active_member(conn, member_id):
                 result = Answer("entry_failed", None, asked.action)
@@ -356,6 +357,12 @@ def _is_alive(asked_at: int, now: int) -> bool:
     return 0 <= now - asked_at <= TTL_SECONDS
 
 
+def _still_waits(question: memory.Question, now: int) -> bool:
+    """A talk with Claude ends at midnight, and its proposal with it."""
+    days = {datetime.fromtimestamp(at, TZ).date() for at in (question.asked_at, now)}
+    return _is_alive(question.asked_at, now) and (question.action != "talk" or len(days) == 1)
+
+
 def _drop_offer(conn: sqlite3.Connection, member_id: int, now: int) -> None:
     """The one place where an offer goes, saved or not. Its text must leave the file."""
     gone = conn.execute("DELETE FROM pending WHERE member_id = ? RETURNING text, private", (member_id,)).fetchall()
@@ -376,7 +383,7 @@ def _was_sent_since(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
 def _drop_old(conn: sqlite3.Connection, member_id: int, now: int) -> bool:
     """What waits for longer than ten minutes. True if there was a text in it."""
     offered, question = _open(conn, member_id)
-    if question is not None and not _is_alive(question.asked_at, now):
+    if question is not None and not _still_waits(question, now):
         memory.take_question(conn, member_id)
     if offered is None or _is_alive(offered[2], now):
         return False
@@ -393,7 +400,7 @@ def _unsure(conn: sqlite3.Connection, member_id: int, said: Said, now: int) -> A
         is_final = "forget" in (question.action, gathered) or (
             isinstance(content, memory.Proposed) and content.is_final
         )
-        if said.yes and is_final and _is_alive(question.asked_at, now):
+        if said.yes and is_final and _still_waits(question, now):
             about, entry_id, step_id = _subject(conn, member_id, question)
             return Answer("unsure", None, "forget", about=about, entry_id=entry_id, step_id=step_id)
     elif offered is not None and receipt.came_between(conn, member_id, offered[2], now):

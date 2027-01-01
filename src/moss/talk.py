@@ -20,7 +20,7 @@ takes the turn out takes the mark along.
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from itertools import pairwise
@@ -37,9 +37,12 @@ from moss import (
     parse,
     privacy,
     talk_check,
+    thinking,
+    when,
     words,
 )
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
+from moss.cli_text import WHAT_HOUR_TEXT
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
@@ -155,12 +158,13 @@ def _cut(text: str) -> str:
 @dataclass(frozen=True, repr=False)
 class Request:
     """`listed`: each line of the list as it goes out, and its thing. `parent`: what this parent has written, as typed,
-    the new message first and then the latest; `others`: what moss has."""
+    the new message first and then the latest; `others`: what moss has, `last`: the answer right above the message."""
 
     filtered: Filtered
     listed: tuple[tuple[str, operations.Thing], ...]
     parent: tuple[str, ...]
     others: tuple[str, ...]
+    last: str = ""
 
     def thing(self, name: str | None) -> operations.Thing | None:
         """By what stands before the colon: "Vorschlag 33", with the number that the parents know."""
@@ -205,8 +209,9 @@ def build(
     first = next((n for n in range(len(turns)) if sum(sizes[n:]) <= MOST_TEXTS), len(turns))
     # of what was said too long ago to stand here
     older = [words for one in turns[:first] if one is not None and seen(one.text) for words in one.open]
-    unsaved = [*older]
+    unsaved, last = [*older], ""
     for one in turns[first:]:
+        last = ""
         gap = [(GAP_TEXT, ())] if head[-1][0] != GAP_TEXT else []  # two in a row are one
         if one is None or (one.text and not seen(one.text)):
             head += gap
@@ -214,6 +219,7 @@ def build(
             continue
         reply = one.reply if one.reply is not None and (not one.reply or seen(one.reply, own=one.own or ())) else None
         told.append(replace(one, reply=reply))
+        last = reply or ""
         unsaved += (*(one.proposed if reply is not None else ()), *one.open)
         if one.text:
             head.append((f"Gespräch, Elternteil.\n{_cut(one.text)}", ()))
@@ -253,6 +259,7 @@ def build(
         tuple(zip(sent.texts[len(head) + 1 :], (thing for _, thing in listed), strict=True)),
         (text, *(_cut(one.text) for one in reversed(told) if one.text), *older),
         (*(_cut(one.reply or "") for one in told), *unsaved),
+        last,
     )
 
 
@@ -337,6 +344,9 @@ class NoTalk:
     was_asked: bool = field(default=False, compare=False)
 
 
+_NO_TIME: Final = "erinnern: without zeit"  # the one thing that moss can ask for itself
+
+
 def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     """The answer, piece by piece: what does not hold is dropped, the rest stays. None if it has another form."""
     data = _shape(raw)
@@ -351,7 +361,7 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     lost: list[str] = []  # the words of the parent for what was dropped
     wanted = data["vorschlag"]
     for one in wanted[:MOST_ACTS]:
-        act = _act(one, made, desk, known)
+        act = _lost_time(one, wanted, made, known) or _act(one, made, desk, known)
         why = act if isinstance(act, str) else operations.misfit(act, acts)
         if isinstance(act, Act) and why is None:
             acts.append(act)
@@ -374,6 +384,8 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     if lost:  # the text may speak of it as if it were there
         text, fault = None, "beside a dropped one" if data["antwort"].strip() else None
         left = left if acts or plan else []
+        if dropped == [_NO_TIME] and not left:
+            text = WHAT_HOUR_TEXT
     else:
         text, fault = _text(data["antwort"], made, desk, known, acts, plan)
     dropped += [f"antwort: {fault}"] if fault else []
@@ -440,11 +452,32 @@ def _shape(raw: str) -> dict | None:
     return data
 
 
-def _is_beside(day: date, thing: operations.Thing | None, text: str) -> bool:
+def _lost_time(one: dict, wanted: Sequence[dict], made: Request, known: talk_check.Known) -> str | None:
+    """A reminder without a time gets its usual one, but not if the parent has said a time that no operation has.
+    "morgen früh" is that usual one."""
+    if one["art"] != "erinnern" or one["zeit"]:
+        return None
+    given = {it[name] for it in wanted for name in ("zeit", "ende")}
+    parts = {*re.findall(r"\w+", made.parent[0].lower())} & {*parse._PARTS}
+    is_open = known.new.is_time_open and not (parts and parts <= {*parse._MORNING})
+    if any(given.isdisjoint(f"{at:%H:%M}" for at in some) for some in known.new.times):
+        return "zeit left out"
+    return "without zeit" if is_open else None
+
+
+def _own_days(name: str, who: object, thing: operations.Thing | None, desk: Desk) -> set[date]:
+    """The days that belong to what this is about: no operation has invented them. Someone who is away longer is away
+    from the same day on."""
+    about = [thing] if thing is not None else []
+    if name == "abwesend":
+        about = [one for one in desk.things.values() if one.kind == "absence" and who in (one.owner, "both")]
+    return {day for one in about for day in (one.day, one.last) if day is not None}
+
+
+def _is_beside(day: date, own: Iterable[date], text: str) -> bool:
     """ "freitag reicht doch auch", said of something for the Wednesday of next week: the Friday after that one."""
-    if thing is None or thing.day is None or abs((day - thing.day).days) > 7:
-        return False
-    return parse._WEEKDAYS[day.weekday()] in re.findall(r"\w+", text.lower())
+    is_near = any(abs((day - one).days) <= 7 for one in own)
+    return is_near and parse._WEEKDAYS[day.weekday()] in re.findall(r"\w+", text.lower())
 
 
 def _act(one: dict, made: Request, desk: Desk, known: talk_check.Known) -> Act | str:
@@ -459,33 +492,36 @@ def _act(one: dict, made: Request, desk: Desk, known: talk_check.Known) -> Act |
     row = operations.ROWS.get((one["art"], None if thing is None else thing.kind))
     if row is None:
         return "not for this thing"
-    if thing is not None and not _is_meant(thing, made, known):
+    if thing is not None and not _is_meant(thing, made, known, desk):
         return "another number"
     values: dict[str, object] = {"person": operations.WHO.get(one["person"])}
+    who = values["person"] or ("me" if row.name == "abwesend" else None)
+    own = _own_days(row.name, who, thing, desk)
     for name in ("tag", "bis"):
         if one[name]:
             day = values[name] = _read_day(one[name], made.filtered, desk)
             begins_today = name == "tag" and day == desk.today and bool(one["bis"])  # "bis freitag"
-            is_said = day is not None and (known.has_day(day) or _is_beside(day, thing, made.parent[0]))
+            is_said = day is not None and (known.has_day(day) or day in own or _is_beside(day, own, made.parent[0]))
             if day is None or not (begins_today or name not in (*row.needs, *row.may) or is_said):
                 return f"{name} not said"
     for name in ("zeit", "ende"):
         if one[name]:
             at = time.fromisoformat(one[name]) if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", one[name]) else None
             values[name] = at
-            if at is None or not (name not in (*row.needs, *row.may) or known.has_time(at)):
+            is_own = thing is not None and at == thing.at
+            if at is None or not (name not in (*row.needs, *row.may) or is_own or known.has_time(at)):
                 return f"{name} not said"
     if one["text"] and "text" in row.needs:
         back = privacy.restore(made.filtered, [(one["text"], operations.MAX_NEW)])
         if back is None:
             return "text"
         said = _short_names(" ".join(back[0].split()).rstrip(".!"), desk)
-        if not talk_check.is_own(said, known, [name for names in desk.people for name in names]):
+        about = [thing.text for _, thing in made.listed if _is_about(thing, made, known)]
+        if not talk_check.is_own(said, known, [name for names in desk.people for name in names], about):
             return "text not said"
         values["text"] = said
     if lost := _without_use(row, thing, values, desk):
         return f"{lost} has no place"
-    who = values["person"] or ("me" if row.name == "abwesend" else None)
     is_right = who is None or "person" not in (*row.needs, *row.may) or _is_whose(who, made.parent[0], desk)
     # "Erinnerung: Jonas anrufen" is for whoever writes
     if not is_right and (row.name, who) != ("erinnern", "me"):
@@ -493,7 +529,10 @@ def _act(one: dict, made: Request, desk: Desk, known: talk_check.Known) -> Act |
     if row.name == "abwesend" and not known.is_day_named:  # it has no words that could be compared
         return "not named"
     act = operations.act_of(one["art"], thing, values, desk)
-    if isinstance(act, Act) and operations.is_final(act, desk) and not (thing and _is_named(thing, made, known)):
+    if isinstance(act, Act) and act.name == "verschieben" and operations.says_nothing_new(act):
+        if not (act.day and known.has_day(act.day)):  # its own day, where the parent has named another one
+            return "tag not said"
+    if isinstance(act, Act) and operations.is_final(act, desk) and not (thing and _is_named(thing, made, known, desk)):
         return "not named"
     return act
 
@@ -529,24 +568,59 @@ _ME: Final = frozenset("ich mir mich mein meine".split())
 def _is_whose(who: object, message: str, desk: Desk) -> bool:
     """False if the message names only one of the parents, and it is another one: "den kuchen macht jonas" is not "du".
     Whoever does not do it may be named too."""
-    said = {word.casefold() for word in _letters(message)}
     if desk.other_name.startswith("dem "):
         return True
-    mine = _ME | {(desk.my_name or "ich").split()[0].casefold()}
-    is_other, is_me = desk.other_name.split()[0].casefold() in said, bool(said & mine)
+    is_me, is_other = _named_parents(message, desk)
     return is_other == is_me or who == ("other" if is_other else "me")
 
 
-def _is_meant(thing: operations.Thing, made: Request, known: talk_check.Known) -> bool:
+def _named_parents(message: str, desk: Desk) -> tuple[bool, bool]:
+    """Does it name whoever writes, and the other parent? "mein mann" is the other one and not "ich"."""
+    rest, partners = thinking.MY_PARTNER.subn(" ", thinking._fold(message))
+    said = {*_letters(rest)}
+    mine = _ME | {thinking._fold((desk.my_name or "ich").split()[0])}
+    return bool(said & mine), bool(partners) or thinking._fold(desk.other_name.split()[0]) in said
+
+
+def _is_meant(thing: operations.Thing, made: Request, known: talk_check.Known, desk: Desk) -> bool:
     """If the message holds the number of a thing of the list, nothing else is changed unless the parent has named it
     too, now or before in the talk: "38 löschen" says nothing about 33."""
     numbers, of_a_reminder = known.numbers[0]
     listed = {one.number for _, one in made.listed if one.kind != "appointment"}
-    return not (numbers | of_a_reminder) & listed or _is_named(thing, made, known)
+    return not (numbers | of_a_reminder) & listed or _is_named(thing, made, known, desk)
 
 
-def _is_named(thing: operations.Thing, made: Request, known: talk_check.Known) -> bool:
+_POINTS_BACK: Final = frozenset("da dran daran dazu dafür davon das es".split())
+
+
+def _is_about(thing: operations.Thing, made: Request, known: talk_check.Known) -> bool:
+    """Is the new message about this thing? It names it, or it names nothing and points back ("sag mir da um 6
+    bescheid"), and the answer of moss right above it names it."""
+    message = made.parent[0]
+    if thing.number in known.numbers[0][thing.kind == "alarm"] or talk_check.names_it(message, [thing.text]):
+        return True
+    said = _letters(known.new.rest.lower())
+    points_back = not _POINTS_BACK.isdisjoint(said) and all(
+        word == "bescheid" or words.is_small_word(word) for word in said
+    )
+    return points_back and talk_check.names_it(made.last, [thing.text])
+
+
+def _is_away_named(thing: operations.Thing, message: str, desk: Desk) -> bool:
+    """An absence has no word of its own: the parent names who is away, and of "ich" also that it is about being away or
+    one of its days."""
+    is_me, is_other = _named_parents(message, desk)
+    if thing.owner != "me":
+        return is_other
+    days = when.read(message, desk.now).days
+    is_its_day = any(thing.day <= day <= thing.last for day in days) if thing.day and thing.last else False
+    return is_me and ("weg" in _letters(message.lower()) or is_its_day)
+
+
+def _is_named(thing: operations.Thing, made: Request, known: talk_check.Known, desk: Desk) -> bool:
     """Has the parent named it in this talk, by its number or by a word of it?"""
+    if thing.kind == "absence" and any(_is_away_named(thing, said, desk) for said in known.typed):
+        return True
     is_alarm = thing.kind == "alarm"
     is_taken = any(one.number == thing.number and one.kind != "alarm" for _, one in made.listed)
     for said, (numbers, of_a_reminder) in zip(known.typed, known.numbers, strict=True):

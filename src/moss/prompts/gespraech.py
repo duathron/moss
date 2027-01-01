@@ -49,11 +49,11 @@ In vorschlag steht, was das Programm nach einem Ja tun soll, alles zusammen: Es 
 nur auf, was gewollt ist oder klar naheliegt. Ein Vorschlag gilt nur bis zur nächsten Nachricht. Ist er danach noch \
 gewollt oder wird er berichtigt, mach ihn neu, vollständig. Gibt es nichts zu tun, ist die Liste leer. Je Eintrag eine \
 art. In Klammern steht, zu welchen Sachen der Liste sie passt und welche Felder sie braucht:
-- erledigt: Es ist getan. Für Schritt, Erinnerung, Regelmäßig (braucht tag).
+- erledigt: Es ist getan. Für Schritt, Erinnerung, Regelmäßig.
 - streichen: Es ist nicht mehr nötig oder soll weg. Für Schritt, Erinnerung, Vorhaben, Vorrat, Regelmäßig, Gedanke, \
 Abwesend, Termin.
 - verschieben: Es kommt an einen anderen Tag oder zu einer anderen Uhrzeit. Offene Schritte rücken mit. Für Termin \
-(braucht tag, kann zeit haben), Schritt (braucht tag), Erinnerung (kann tag und zeit haben), Vorhaben (braucht tag).
+(kann tag und zeit haben), Schritt (braucht tag), Erinnerung (kann tag und zeit haben), Vorhaben (braucht tag).
 - übergeben: Jemand übernimmt es. Für Schritt (braucht person), Erinnerung (braucht person).
 - warten: Es hängt an jemandem außerhalb der Familie. Am Tag in tag fragt das Programm nach. Für Schritt (kann tag \
 haben).
@@ -64,8 +64,9 @@ haben).
 - annehmen: Der Vorschlag gilt. Für Vorschlag.
 - ablehnen: Der Vorschlag fällt weg. Für Vorschlag.
 - behalten: Der Gedanke bleibt stehen. Für Gedanke.
-- erinnern: Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt. Ohne sache (braucht tag und zeit und \
-text, kann person haben).
+- erinnern: Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt. Ohne zeit kommt sie um 08:00. Soll \
+sie heute kommen und ist es schon später, frag nach der Uhrzeit. Ohne sache (braucht tag und text, kann zeit und \
+person haben).
 - merken: Ein Gedanke ohne Tag, der nicht verloren gehen soll. Ohne sache (braucht text).
 - abwesend: Jemand ist weg, vom tag an und bis zum Tag in bis. Ohne sache (braucht tag, kann bis und person haben).
 - eintragen: Ein neuer Termin an genau einem Tag, im Kalender, den beide lesen. Ohne zeit gilt er den ganzen Tag. \

@@ -144,7 +144,7 @@ def _may_be_told(one: brain.Listed, names: Sequence[privacy.Name], is_for_one: C
         return False
     if is_for_one(one.text) or is_for_one(one.title):
         return False
-    return thinking.gift_for([one.text, one.title], names) is None  # no present at all, for whomever
+    return not thinking.is_a_present([one.text, one.title], names)
 
 
 def _of_the_list(
@@ -218,6 +218,7 @@ def _others(conn: sqlite3.Connection, member_id: int, today: date, names: Mappin
             f"{name} ist weg",
             away.first_on,
             away.last_on,
+            owner="me" if away.member_id == member_id else "other",
             gone=Gone("absence", away.number),
             listed=brain.Listed("absence", f"{name} ist weg, {days}"),
         )
@@ -479,7 +480,10 @@ def _whom(act: Act, desk: Desk) -> str:
 def _moved_line(act: Act, desk: Desk) -> str:
     """With the old day, always: a course has the same words every week."""
     at = "" if act.at is None else f" um {act.at:%H:%M} Uhr"
-    was = _day(act.thing.day if act.thing else None, desk)
+    old = act.thing.day if act.thing else None
+    was = _day(old, desk)
+    if act.day == old:
+        return f"{_name(act, desk)} am {was} ist jetzt{at}{_IN_THE_CALENDAR}"
     return f"{_name(act, desk)} vom {was} ist jetzt {_on(act.day, desk)}{at}{_IN_THE_CALENDAR}"
 
 
@@ -538,15 +542,33 @@ def _alarm_fault(act: Act, desk: Desk) -> str | None:
     return "over" if _is_over(*_moved_alarm(act), desk) else None
 
 
+REMINDED_AT: Final = time(8)
+
+
+def _usual_time(act: Act, desk: Desk) -> Act:
+    """A reminder for a day comes in the morning. If that is over today, only the parent knows when."""
+    if act.at is not None or act.day is None or _is_over(act.day, REMINDED_AT, desk):
+        return act
+    return replace(act, at=REMINDED_AT)
+
+
 def _remind_fault(act: Act, desk: Desk) -> str | None:
-    if act.day is not None and act.at is not None and _is_over(act.day, act.at, desk):
+    if act.at is None:
+        return "without zeit"
+    if act.day is not None and _is_over(act.day, act.at, desk):
         return "over"
     return _needs_the_other(act, desk)
 
 
-def _is_same_day(act: Act, desk: Desk) -> str | None:
-    """A mark for a day of a rhythm is only for one that has come, or the next one."""
-    return None if act.thing is not None and act.day == act.thing.day else "another day"
+def _on_its_day(act: Act, desk: Desk) -> Act:
+    """The day of the thing itself. A rhythm is marked for the one that has come, or the next one."""
+    return act if act.day is not None or act.thing is None else replace(act, day=act.thing.day)
+
+
+def says_nothing_new(act: Act) -> bool:
+    """It would be moved to where it is already."""
+    was = act.thing
+    return was is not None and (act.day or was.day, act.at or was.at) == (was.day, was.at)
 
 
 def _wait_until(act: Act, desk: Desk) -> Act:
@@ -593,7 +615,8 @@ MEANS: Final[dict[str, str]] = {
     "annehmen": "Der Vorschlag gilt.",
     "ablehnen": "Der Vorschlag fällt weg.",
     "behalten": "Der Gedanke bleibt stehen.",
-    "erinnern": "Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt.",
+    "erinnern": "Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt. Ohne zeit kommt sie um 08:00. "
+    "Soll sie heute kommen und ist es schon später, frag nach der Uhrzeit.",
     "merken": "Ein Gedanke ohne Tag, der nicht verloren gehen soll.",
     "abwesend": "Jemand ist weg, vom tag an und bis zum Tag in bis.",
     "ergänzen": "Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist.",
@@ -618,8 +641,8 @@ TABLE: Final[tuple[Row, ...]] = (
         _OPTIONS,
         _with_option("did", with_day=True),
         lambda a, d: f"{_name(a, d)} ist erledigt, {_day(a.day, d)}",
-        ("tag",),
-        fault=_is_same_day,
+        fault=lambda a, d: "without tag" if a.day is None else None,
+        fill=_on_its_day,
         ends=True,
     ),
     Row("streichen", "step", _OPTIONS, _with_option("drop"), lambda a, d: f"{_name(a, d)} fällt weg", ends=True),
@@ -667,8 +690,9 @@ TABLE: Final[tuple[Row, ...]] = (
         ("keep.say_date",),
         _say_date,
         _moved_line,
-        ("tag",),
-        ("zeit",),
+        may=("tag", "zeit"),
+        fault=lambda a, d: "there already" if says_nothing_new(a) else None,
+        fill=_on_its_day,
         ends=True,
     ),
     Row(
@@ -783,9 +807,10 @@ TABLE: Final[tuple[Row, ...]] = (
         ("scheduler.add_reminder", "keep.remind_other"),
         _remind,
         _remind_line,
-        ("tag", "zeit", "text"),
-        ("person",),
+        ("tag", "text"),
+        ("zeit", "person"),
         _remind_fault,
+        _usual_time,
     ),
     Row(
         "merken",

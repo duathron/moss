@@ -206,7 +206,9 @@ def text(agreed: Agreed, entered: Sequence[str] = ()) -> str:
     if not agreed.done:
         return ENTRY_FAILED_TEXT
     done = agreed.done
-    core = f"Gut. {_ended(done[0])}" if len(done) == 1 else GATHERED_TEXT  # the list stands right above the yes
+    core: str | None = GATHERED_TEXT  # the list stands right above the yes
+    if len(done) == 1:  # so does the line of an appointment, and `entered` says what comes of it
+        core = None if entered else f"Gut. {_ended(done[0])}"
     name = "Der andere Elternteil" if agreed.told.startswith("dem ") else agreed.told
     told = TOLD_TEXT.format(name=name) if name else None
     return below(" ".join(filter(None, (core, *entered, told))), *_ways_back(agreed))

@@ -238,10 +238,27 @@ def _may_be_of_a_day(piece: str) -> bool:
     return chat_plans._is_day_word(piece) or parse.names_time(piece.strip(_ENDS)) or key(piece) in ("einer", "einem")
 
 
+_NEXT_WEEK: Final = _form(r"\b(?:n(?:ä|ae)chste|kommende)[nr]? woche\b")
+_NIGHT: Final = 4  # hours: until then it is still the day before for whoever has not slept
+
+
 def _days_of(named: str, now: int) -> set[date]:
+    """What the words may mean. In the night "morgen" may be the day that has begun already, and on a Sunday "nächste
+    Woche" may be the one that begins tomorrow or the one after it."""
+    here = datetime.fromtimestamp(now, TZ)
+    days = _days_at(named, here)
+    if days and here.hour < _NIGHT:
+        days |= {day for day in _days_at(named, here - timedelta(hours=_NIGHT)) if day >= here.date()}
+    return days
+
+
+def _days_at(named: str, here: datetime) -> set[date]:
     named = f"am {named[m.end() :]}" if (m := _FROM.match(named)) else named
     is_short = re.fullmatch(r".* \d{1,2}", named) is not None  # "am 20" without its point
-    return {*days_meant(f"{named}." if is_short else named, now)}
+    days = {*days_meant(f"{named}." if is_short else named, int(here.timestamp()))}
+    if here.weekday() == 6 and _NEXT_WEEK.search(named):
+        days |= {day + timedelta(days=7) for day in days}
+    return days
 
 
 def _speaks_of_a_day(word: str, before: str) -> bool:

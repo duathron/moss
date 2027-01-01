@@ -62,7 +62,7 @@ def checked(home: Household, message: str, answer: str) -> Talk:
 def called(home: Household, what: str) -> str:
     """What Claude calls the thing of the list with these words: its kind and the number that the parents know."""
     [name] = [
-        f"{brain._LABELS[one.kind]} {one.number}"
+        f"{brain._LABELS[one.kind]} {one.listed.number if one.listed else one.number}"
         for one in operations.desk(home.conn, home.writer, home.now).things.values()
         if one.text == what
     ]

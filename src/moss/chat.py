@@ -119,6 +119,7 @@ from moss.cli_text import (
     NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
     NOT_AGREED_TEXT,
+    NOT_NOTED_TEXT,
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
     NOTHING_KNOWN_TEXT,
@@ -140,6 +141,7 @@ from moss.cli_text import (
     SAVED_FOR_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    STAYS_STORED_TEXT,
     STEP_NUMBER_TEXT,
     STEP_PAST_TEXT,
     STEP_TEXTS,
@@ -153,6 +155,7 @@ from moss.cli_text import (
     UNSURE_FORGET_TEXT,
     WELCOME_TEXT,
     WHAT_HOUR_TEXT,
+    WITH_YOU_TEXT,
     quote,
 )
 from moss.operations import Act
@@ -402,8 +405,8 @@ def _agreed_text(conn: sqlite3.Connection, member_id: int, did: confirm.Agreed, 
     if did.accepted is not None:
         yes = confirm.Answer("activated", None, "activate", kind="plan", about="entry", entry_id=did.accepted)
         more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, yes, now), None)
-    # the lines above it have said already that it is done
-    return agreed.text(did, [one.removeprefix(chat_enter.GOOD_TEXT) for one in says if one]), more
+    is_alone = len(did.done) == 1  # else the line above it has said already that it is done
+    return agreed.text(did, [one if is_alone else one.removeprefix(chat_enter.GOOD_TEXT) for one in says if one]), more
 
 
 def _talk_with_claude(
@@ -607,7 +610,10 @@ def _understood_text(
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
         still_open = partial(chat_talk.not_understood, conn, member_id, text, now_ts)
-        if core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
+        if core == UNKNOWN_TEXT and turn.is_secret:
+            turn.is_unread = not turn.is_only_a_wish
+            core = _stays_text(conn, member_id, now_ts, is_noted=turn.is_only_a_wish or taken is not None)
+        elif core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
             core = named
         elif core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
             core = below(core, chat_plans.about_a_letter(text))
@@ -627,6 +633,16 @@ def _understood_text(
         return chat_facts.ask_word(conn, member_id, left, is_open, now_ts, rest)
 
     return core, _safely(conn, member_id, about_a_word, None)
+
+
+def _stays_text(conn: sqlite3.Connection, member_id: int, now: int, *, is_noted: bool) -> str:
+    """ "erzähl jonas nichts davon": the message goes nowhere. What was stored before it may be open to both."""
+    last = receipt.last_text(conn, member_id, now)
+    is_new = any(now - one.at <= confirm.TTL_SECONDS for one in memory.undos(conn, member_id, now))
+    has_stored = is_new or (last is not None and last.about == "enter")
+    return " ".join(
+        (WITH_YOU_TEXT, *(() if is_noted else (NOT_NOTED_TEXT,)), *((STAYS_STORED_TEXT,) if has_stored else ()))
+    )
 
 
 def _news(conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn) -> str | None:

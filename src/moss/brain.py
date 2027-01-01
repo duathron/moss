@@ -9,9 +9,9 @@ from those; no word of Claude is ever shown, saved or handed on.
 `assign` is the second look at a message that named nothing the code could find (part W8-5): Claude gets it once more,
 beside the filtered list of what is open for this parent, and says which entry is meant. The caller asks the parent.
 
-With a small model on the device (`Here`) a message that the filter lets out is held back too if that model takes it to
-be about health. And a message without a reading of Claude is read by it, from the same instruction and with the same
-checks, but more easily in doubt about the time.
+With a small model on the device (`Here`) a message that the filter lets out is held back too if that model says
+that it has to stay here. And a message without a reading of Claude is read by it, from the same instruction and with
+the same checks, but more easily in doubt about the time.
 
 Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
@@ -71,6 +71,7 @@ REASONS: Final = (
     "pause",  # after `BREAKER_FAILS` lost answers
     "family",  # the family list is damaged: nothing is sent until its rows are right
     "own",  # an exception in this path
+    "stays",  # the small model on the device has said that it has to stay here
     *FILTER_REASONS,
     *DOOR_REASONS,
 )
@@ -389,7 +390,7 @@ class NoReminder:
 class Here(Protocol):
     """The small model on this device. It never raises; without an answer it has read nothing."""
 
-    def health(self, text: str) -> bool: ...
+    def stays(self, text: str) -> bool: ...
 
     def may_go(self, *texts: str) -> bool: ...
 
@@ -692,8 +693,8 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     filtered = _filter([_message(text)], names, plain_words, today)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
-    if engine.here is not None and engine.here.health(text):
-        return Understanding(code, engine.wall(), "health")
+    if engine.here is not None and engine.here.stays(text):
+        return Understanding(code, engine.wall(), "stays")
     began = engine.health.clock()  # behind the question above: `assign` counts its time from here
     unknown = tuple(word for _, word in filtered.unknown_words)
     result = ask(engine.door, RUN, filtered, today)
@@ -896,8 +897,8 @@ def _ask_which(
         engine.health.looked("family")
         return None
     if engine.here is not None:
-        if engine.here.health(text):
-            engine.health.looked("health")
+        if engine.here.stays(text):
+            engine.health.looked("stays")
             return None
         things = [one if engine.here.may_go(one.text, one.title) else replace(one, health=True) for one in things]
     today = understood.now.astimezone(TZ).date()

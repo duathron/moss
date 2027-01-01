@@ -590,16 +590,16 @@ def _merged(old: Content, new: Content | chat_facts.Detail, typed: str, today: d
     return replace(new, text=old.text)
 
 
-def _is_health(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
+def _has_to_stay(conn: sqlite3.Connection, content: Content, typed: str) -> bool:
     practices = [family.translated(name) for name in memory.names(conn) if name.kind == "practice"]
     # behind the word lists the small model on the device, as for every new text of a parent
-    return chat_facts.is_health_entry(
+    return chat_facts.entry_stays(
         content, typed, lambda text: privacy.is_health(text, practices) or local.here().is_yes(text)
     )
 
 
 def _change(conn: sqlite3.Connection, member_id: int, old: Entry, content: Content, typed: str, now: int) -> int:
-    health = _is_health(conn, content, typed)
+    health = _has_to_stay(conn, content, typed)
     change = partial(memory.propose_change, conn, member_id, old.id, content, health=health, now=now)
     number = store.carry_over(conn, old.id, change)
     if old.status == "proposed" and old.replaces is None and content != old.content:  # now it is what this parent wrote
@@ -636,7 +636,7 @@ def _store(
                 continue
             if old is None:
                 options: dict[str, Any] = {"created_by": member_id, "private": False, "now": now}
-                number = memory.propose(conn, content, health=_is_health(conn, content, typed), **options)
+                number = memory.propose(conn, content, health=_has_to_stay(conn, content, typed), **options)
                 was = None
             else:
                 renamed = own and isinstance(content, Fact) and not _same(conn, member_id, content, own, now)
@@ -871,7 +871,7 @@ def _somebody_else(conn: sqlite3.Connection, member_id: int, old: Entry, name: s
     if not isinstance(old.content, Fact):
         raise TypeError("no person")
     new = Fact("person", name, role=old.content.role)
-    health = _is_health(conn, new, name)
+    health = _has_to_stay(conn, new, name)
     number = memory.propose(conn, new, health=health, created_by=member_id, private=False, now=now)
     entry = _still_open(conn, member_id, number, now)
     if entry is None:

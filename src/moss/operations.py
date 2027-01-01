@@ -437,7 +437,7 @@ def _minutes(act: Act) -> int:
 def _enter(act: Act, desk: Desk) -> tuple[Call, ...]:
     assert act.day is not None  # noqa: S101 - `needs`
     at = None if act.at is None else f"{act.at:%H:%M}"
-    new = Entering(act.text, act.day, at, None if at is None else _minutes(act), is_health=False)
+    new = Entering(act.text, act.day, at, None if at is None else _minutes(act), stays_here=False)
     return _gathered(act, desk, "enter", new)
 
 

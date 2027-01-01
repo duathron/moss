@@ -184,7 +184,8 @@ def test_f6_an_order_an_answer_or_a_plan_about_health_sends_nothing(conn: sqlite
     # only the day beside it makes a doctor out of it, and each piece alone would leave
     assert think(conn, order("Bei Dr. Huber anrufen")) == Result("health")
     assert refine(conn, number, "Bei Dr. Huber anrufen") == Result("health")
-    assert refine(conn, add(conn, plan("Radtour"), health=True)) == Result("health")
+    assert refine(conn, add(conn, plan("Radtour"), health=True)) == Result("stays")
+    assert refine(conn, add(conn, plan("Kur"), health=True)) == Result("health")
     assert fake.sent == []
 
 
@@ -734,7 +735,7 @@ def test_f6_health_in_an_extension_sends_nothing(conn: sqlite3.Connection, fake:
     assert refine(conn, number, "Ja.") == Result("health")
     conn.execute("UPDATE plan SET questions = NULL WHERE entry_id = ?", (first,))
     conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (first,))
-    assert refine(conn, number, "Ja.") == Result("health") and len(fake.sent) == calls
+    assert refine(conn, number, "Ja.") == Result("stays") and len(fake.sent) == calls
 
 
 def test_f26_two_answers_to_one_extension_at_the_same_time(conn: sqlite3.Connection, fake: Fake) -> None:

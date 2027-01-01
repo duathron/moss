@@ -149,7 +149,7 @@ def test_there_and_back_through_the_real_entry(w: World, keys: Keys) -> None:
     for path, reminders in ((w.path, 1), (aside, 2)):
         conn = open_store(path, create=False)
         assert conn.execute("SELECT count(*) FROM reminder").fetchone() == (reminders,)
-        assert [one.title for one in store.waiting_entries(conn)] == [WORD] == [*store.health_titles(conn)]
+        assert [one.title for one in store.waiting_entries(conn)] == [WORD] == [*store.titles_that_stay(conn)]
         assert store.target_calendar(conn) is not None
         conn.close()
 

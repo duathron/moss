@@ -124,15 +124,17 @@ of a visit to the doctor, because the parents want to see it there. It never goe
   same file (`scripts/eval_llm.py --assign`); without it, or with one from before, only the first one is switched on.
   The same holds for a third request, the talk: with it every message that is no exact command, no answer to an open
   question and nothing that has to stay on the device goes to Claude as a whole, together with the talk of that day,
-  what is open and the appointments of the next 30 days. What moss takes for health, private or a present for one parent
-  is left out of it, and leaves in no other request either. What Claude proposes waits for one yes of that parent, ten minutes long, and then all of it is done
+  what is open and the appointments of the next 30 days. What moss takes for health, for the care of a child, private or a
+  present for one parent is left out of it, and leaves in no other request either. What Claude proposes waits for one yes of that parent, ten minutes long, and then all of it is done
   or nothing. If Claude does not answer, moss goes on with its own rules and sends nothing more for that message.
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.
 - If a small language model answers at `~/.config/moss/modell/socket` on the same device, moss asks it two things. Behind
-  the word lists: is this text about health? A yes keeps it from Claude, a no changes nothing. And what a message means
-  that Claude does not read. It never decides for a parent, and without it all is as before.
+  the word lists: has this text to stay here, because it is about someone's health or says who looks after a child? A yes
+  keeps it from Claude, a no changes nothing, and moss does not say which of the two it was. It does not find all of
+  them. And what a message means that Claude does not read. It never decides for a parent, and without it all is as
+  before.
 - Before a new plan (`plane ...`) goes to Claude, moss asks about words in its title that the filter does not know: an
   ordinary word or a name? `ja 14` or `nein 14` answers, only with the number, and moss goes on with the plan by itself.
   Until then the word is not sent. The other parent sees neither the question nor the plan before Claude has judged

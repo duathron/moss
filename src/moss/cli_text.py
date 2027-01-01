@@ -122,8 +122,8 @@ CLAUDE_NOTICE = (
     "Was kein fester Befehl ist oder wobei ich weiterdenken soll, liest Claude, ein "
     "Sprachmodell von Anthropic in den USA. Dazu schicke ich unser Gespräch von heute, was bei "
     "euch offen ist und die Termine der nächsten 30 Tage. Namen, die ich kenne, ersetze ich vorher "
-    "durch Platzhalter. Was ich als Gesundheit, als privat oder als Geschenk erkenne, schicke ich "
-    "nicht. Gespeichert wird nur, was du mit ja bestätigst."
+    "durch Platzhalter. Was ich als Gesundheit, als Betreuung eines Kindes, als privat oder als Geschenk "
+    "erkenne, schicke ich nicht. Gespeichert wird nur, was du mit ja bestätigst."
 )
 
 PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
@@ -146,6 +146,15 @@ HEALTH_TEXT = (
 )
 HEALTH_LONG_TEXT = (
     "Da geht es auch um Gesundheit, darum schicke ich den Text nicht an Claude. Schreib mir in "
+    "einem eigenen Satz, woran ich dich wann erinnern soll."
+)
+# only the small model has said so: it does not say why
+STAYS_HERE_TEXT = (
+    "Das bleibt hier auf dem Gerät, ich schicke es nicht an Claude. Für eine Erinnerung schreib mir Tag, Uhrzeit "
+    "und Text, zum Beispiel: Erinnere mich am Freitag um 14 Uhr an den Schlüssel."
+)
+STAYS_HERE_LONG_TEXT = (
+    "Etwas davon bleibt hier auf dem Gerät, darum schicke ich den Text nicht an Claude. Schreib mir in "
     "einem eigenen Satz, woran ich dich wann erinnern soll."
 )
 HOUR_OR_HOUSE_TEXT = (

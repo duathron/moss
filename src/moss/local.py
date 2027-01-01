@@ -1,15 +1,16 @@
 """The small model on this device (part W11-2, docs/pi.md): moss asks it over a Unix socket, and nothing leaves for it.
 
-It does two things. Behind the word lists it says whether a text is about health: a yes keeps the text away from Claude,
-a no changes nothing. And it reads a message that Claude does not read. It never frees what the lists hold back, never
-saves anything and never answers a yes or no of moss.
+It does two things. Behind the word lists it says whether a text has to stay here, because it is about health or about
+who looks after a child: a yes keeps the text away from Claude, a no changes nothing. It does not say which of the two
+it is, so nobody is told that it is health: only the word lists know that. And it reads a message that Claude does not
+read. It never frees what the lists hold back, never saves anything and never answers a yes or no of moss.
 
 One question for each connection, one line of JSON there and back; the caller sets the limit and closes. Without the
 service, or if it is too slow, the word lists alone decide, as before.
 
 What it has said of a text stays in memory only, and no text and no verdict is logged, stored or in a `repr`. A yes for
-a plan, a fact or a list is stored with it as its health mark by whoever stores it. All of this belongs to the one
-thread that answers messages.
+a plan, a fact or a list is stored with it by whoever stores it, as the mark that it stays here (`memory.Entry.health`).
+All of this belongs to the one thread that answers messages.
 """
 
 import json
@@ -88,10 +89,10 @@ class Model:
         self._is_gone = False  # there is a socket, but nobody behind it
         self._loading: float | None = None  # since when it says that it is loading
 
-    # ---- health ----
+    # ---- what stays here ----
 
     def hold(self, texts: Iterable[str]) -> None:
-        """These are marked as health where they are stored: that counts here as its own yes, also without a model."""
+        """These are marked where they are stored: that counts here as its own yes, also without a model."""
         for text in texts:
             if key := _key(text):
                 self._learn(key, True)
@@ -101,16 +102,16 @@ class Model:
         self._spent = 0.0
 
     def is_yes(self, text: str) -> bool:
-        """Does the model say that this very text is about health? Asked on the spot if it is not known."""
+        """Does the model say that this very text has to stay here? Asked on the spot if it is not known."""
         known = self._verdict(_key(text))
         return (self._look(text) if known is None else known) is True
 
-    def health(self, text: str) -> bool:
+    def stays(self, text: str) -> bool:
         """Must this stay here? Without an answer it must if it is a part of something held back, or the other way
         round. A mark is not stored for that: see `is_yes`."""
         return self.is_yes(text) or self.holds(text)
 
-    def any_health(self, texts: Iterable[str]) -> bool:
+    def any_stays(self, texts: Iterable[str]) -> bool:
         """Must one of these texts, which stand on their own, stay here? One question for all that are new, and only if
         that is a yes one for each of them, up to the first yes."""
         new = []
@@ -123,10 +124,10 @@ class Model:
         whole = "\n".join(new)
         if len(new) > 1 and not self.is_yes(whole):
             return self._verdict(_key(whole)) is None and any(self._is_near(_key(text)) for text in new)
-        return any(map(self.health, new))
+        return any(map(self.stays, new))
 
     def holds(self, text: str) -> bool:
-        """As `health`, but without a question: what nobody has asked about is not held."""
+        """As `stays`, but without a question: what nobody has asked about is not held."""
         key = _key(text)
         known = self._verdict(key)
         return known is True or (known is None and key in self._unheard and self._is_near(key))
@@ -209,11 +210,11 @@ class Model:
                 return self._learn(key, True)
         return self._learn(key, False)
 
-    def _learn(self, key: str, is_health: bool) -> bool:
-        _remember(self._yes if is_health else self._no, key, None)
+    def _learn(self, key: str, is_yes: bool) -> bool:
+        _remember(self._yes if is_yes else self._no, key, None)
         self._waiting.pop(key, None)
         self._unheard.pop(key, None)
-        return is_health
+        return is_yes
 
     # ---- understanding ----
 

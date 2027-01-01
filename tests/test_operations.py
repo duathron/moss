@@ -19,7 +19,7 @@ from moss.prompts import gespraech
 STORES = ("memory", "keep", "scheduler", "confirm")
 # What the store can change and no operation offers, by the reason
 LEFT_OUT = {
-    "health never goes out": {"memory.mark_health"},
+    "health never goes out": {"memory.mark_stays"},
     "private: only the command, on the device": {
         *("memory.share", "keep.share_thought", "keep.note_thought", "scheduler.keep_private"),
         "confirm.keep_offer_private",

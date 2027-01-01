@@ -203,6 +203,8 @@ class Entry:
     status: Status
     created_by: int | None
     private: bool
+    # It stays on this device: no word of it ever goes to Claude. The word lists for health have said so, or the small
+    # model, and its yes is no word about health (`thinking.is_ill`).
     health: bool
     created_at: int
     asked_again_at: int | None
@@ -344,13 +346,13 @@ class AskedGoes(Goes):
 @dataclass(frozen=True, repr=False)
 class Entering:
     """An appointment for the calendar of both parents. `at`: "HH:MM", None for a whole day, and then without
-    `minutes`. `is_health`: no word of it ever goes to Claude."""
+    `minutes`. `stays_here`: no word of it ever goes to Claude."""
 
     title: str
     day: date
     at: str | None
     minutes: int | None
-    is_health: bool
+    stays_here: bool
 
 
 @dataclass(frozen=True, repr=False)
@@ -906,15 +908,15 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
     """The same proposal once more, for both parents, instead of a private one; its new number.
 
     Only while it is open, only by its writer, only if moss itself has made it private ("guessed-<number>"), for good or
-    until Claude has judged it, and never one about health.
+    until Claude has judged it. What stays on this device stays here as the new one too.
     """
     with _transaction(conn):
         old = entry(conn, actor, entry_id)  # a private one is there only for its writer
-        if old is None or not old.private or old.health or not is_open(old, now):
+        if old is None or not old.private or not is_open(old, now):
             raise EntryError from None
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
-        number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        number = _insert(conn, old.content, old.created_by, False, old.health, now, old.replaces)
         _drop_notes_of(conn, old.id)  # noted for a plan nobody else reads
         _keep_marks(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
@@ -1724,9 +1726,9 @@ def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, 
         return True
 
 
-def mark_health(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> None:
-    """The small model on the device takes a text of this entry to be about health: from now on it counts like one that
-    the word lists have found, for good."""
+def mark_stays(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> None:
+    """The small model on the device has said that a text of this entry has to stay here: from now on no word of it goes
+    to Claude, for good."""
     with _transaction(conn):
         if entry(conn, viewer, entry_id) is not None:
             conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (entry_id,))

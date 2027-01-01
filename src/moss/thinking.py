@@ -415,6 +415,24 @@ def plan_texts(label: str, plan: Plan) -> tuple[str, ...]:
     )
 
 
+def is_ill(conn: sqlite3.Connection, viewer: Viewer, entry: Entry) -> bool:
+    """Is a plan that stays on this device about health? Only the word lists can say so: the small model may have meant
+    who looks after a child. Nothing else of moss says "health" of a stored plan, asks for the next visit because of
+    it or keeps it from the other parent."""
+    plan = entry.content
+    if not entry.health or not isinstance(plan, Plan) or plan.kind == "checkup":
+        return entry.health
+    try:
+        names = family.for_filter(conn, viewer)[0]
+    except ValueError:  # nobody can say which practices the family has: in doubt it is
+        return True
+    return _is_health(names, *plan_texts(PROPOSED, plan), plan.note or "")
+
+
+def _why_marked(conn: sqlite3.Connection, viewer: Viewer, *marked: Entry) -> Literal["health", "stays"]:
+    return "health" if any(is_ill(conn, viewer, one) for one in marked) else "stays"
+
+
 # ---- days and deadlines ----------------------------------------------------------------------------------------------
 
 _MONTH: Final = "|".join(sorted(_MONTH_NUMBER, key=len, reverse=True))
@@ -1660,7 +1678,7 @@ def shared_calendar(conn: sqlite3.Connection, today: date, *, as_said: bool = Tr
 
     Every run begins here, so here the marks of what moss has entered reach the one place that is asked for them.
     """
-    local.here().hold(store.health_titles(conn))
+    local.here().hold(store.titles_that_stay(conn))
     said = {(one.title, one.old_on): one for one in keep.said_dates(conn, memory.SHARED)} if as_said else {}
     found = []
     rows = store.shared_appointments(conn, (today - HALF_YEAR).isoformat(), (today + AHEAD).isoformat())
@@ -1689,6 +1707,7 @@ Cause = Literal[
     "filter",  # the filter or the last check let nothing out
     "memory",  # the names cannot be read, so nothing may leave until the memory is repaired; trying again is no use
     "health",  # what a parent wrote is about health: nothing was sent
+    "stays",  # the small model has said that it stays here, not why: nothing was sent
     "private",  # for a private plan moss writes nothing
     "unknown",  # no such plan for this person
     "over",  # the plan is done, rejected or expired, or changed while Claude was thinking
@@ -1715,7 +1734,8 @@ class Order:
 
 
 Reason = Literal[
-    "unjudged",  # Claude did not answer, or not with something that may be stored; it comes again next week
+    # Claude did not answer, or not with something that may be stored, or the title stays here; it comes again next week
+    "unjudged",
     "no_room",
     "health",
     "whom",  # a present or a birthday of a parent, and moss does not know who prepares it
@@ -2001,15 +2021,15 @@ class _Sheet:
         return True
 
     def _keep_verdicts(self, parts: Iterable[_Written], number: int | None = None) -> None:
-        """What the small model takes to be about health marks its entry for good, as the word lists do when it is
+        """What the small model keeps here marks its entry for good, as the word lists do when it is
         stored: after a restart nobody asks again. `number`: the entry of a text that belongs to no plan."""
         found = {number if one.plan is None else one.plan for one in parts if local.here().said_yes(one.said)}
         for one in found - {None}:
-            memory.mark_health(self.conn, self.viewer, one)
+            memory.mark_stays(self.conn, self.viewer, one)
 
     def is_held(self) -> bool:
-        """Does the small model take the subject to be about health? Asked on the spot, if need be."""
-        if not local.here().any_health(one.said for one in self.said):
+        """Does the small model say that the subject has to stay here? Asked on the spot, if need be."""
+        if not local.here().any_stays(one.said for one in self.said):
             return False
         self._keep_verdicts(self.said)
         return True
@@ -2139,7 +2159,7 @@ class _Sheet:
         if announce is not None:
             announce()  # before the small model is asked: that can take a while too
         if self.is_held():
-            return "health"
+            return "stays"
         answer = _ask_claude(door, self.run, sent, self.today)
         if isinstance(answer, claude.Failed):
             return _cause(answer.reason)
@@ -3190,7 +3210,7 @@ def refine(
     if entry is None or not isinstance(entry.content, Plan):
         return Result("unknown")
     if entry.health:
-        return Result("health")
+        return Result(_why_marked(conn, asked_by, entry))
     if not _can_change(entry, today, now):
         return Result("over")
     said = _to_keep(conn, asked_by, entry, pairs, today)
@@ -3204,8 +3224,8 @@ def refine(
         return Result("memory")
     running = _running(conn, entry, sheet.viewer, now)
     whole = running.plans if running else (entry.content,)
-    if running and any(e.health for e in running.entries):
-        return Result("health")
+    if running and (marked := [e for e in running.entries if e.health]):
+        return Result(_why_marked(conn, asked_by, *marked))
     plan = running.base(entry.content, today) if running else entry.content
     if plan.target_on < today:  # a period that has begun: `valid` would take nothing of the answer
         return Result("over")
@@ -3999,9 +4019,11 @@ def outlook(conn: sqlite3.Connection, calendar: Sequence[CalendarEntry], now: in
     for event in _coming(calendar, names, today):
         if event.day < today or _is_there(conn, event, views, names):
             continue
-        if _is_health(names, event_text(EVENT, event)) or local.here().holds(event.title):
+        if _is_health(names, event_text(EVENT, event)):
             rest.append(_leftover(conn, event, "health", names))
-        elif not _key(event.title):  # nothing but a sign the store refuses: no plan could have this title
+        # It stays here, and the briefing does not say why. Or its title is nothing but a sign the store refuses: no
+        # plan could have it.
+        elif local.here().holds(event.title) or not _key(event.title):
             rest.append(_leftover(conn, event, "unjudged", names))
         # only what both can read counts here: a private plan would show by the proposal that is missing
         elif gift_for([event.title], names) is None and _is_running(event, views[memory.SHARED], names):
@@ -4047,11 +4069,7 @@ def judge(
         if sheet.add_known(_Written(text, said=event.title), means=event, typed=open_words):
             kept.add(event)
     events = [event for event in block.events if event in kept]
-    away = [
-        _leftover(conn, e, "health" if local.here().holds(e.title) else "unjudged", names)
-        for e in block.events
-        if e not in events
-    ]
+    away = [_leftover(conn, e, "unjudged", names) for e in block.events if e not in events]
     _add_family(sheet, conn, calendar, now, with_events=False, days=(today, today + AHEAD))
     back = sheet.send(door)
     if back == "timeout" and not block.halved and len(block.events) > 1:
@@ -4631,8 +4649,10 @@ def prepare(
         return Prepared("unknown")
     if entry.private:
         return Prepared("private")
-    if entry.health or plan.kind == "checkup":
+    if plan.kind == "checkup":
         return Prepared("health")
+    if entry.health:
+        return Prepared(_why_marked(conn, asked_by, entry))
     if not _can_change(entry, today, now):
         return Prepared("over")
     try:

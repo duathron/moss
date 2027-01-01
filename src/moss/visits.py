@@ -61,7 +61,7 @@ def _found(
         for one in known
         if one.at is not None and since <= one.end <= yesterday and _STOP.search(key(one.title)) is None
         if not any(other.day > one.end and _kind(other.title) == _kind(one.title) for other in known)
-        if chat_plans._is_health(conn, member_id, one.title, one.day, asks=False)
+        if chat_plans._is_about_health(conn, member_id, one.title, one.day)
         if not chat_plans.asks_by_itself(conn, member_id, one.title, one.day, one.end)
     ]
     shared = shared_appointments(conn, since, yesterday)

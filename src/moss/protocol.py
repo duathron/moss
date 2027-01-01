@@ -437,7 +437,7 @@ def _in_place(text: str, filtered: str) -> str:
     return f"{begin}{filtered.strip()}{text[len(text.rstrip()) :]}" if text.strip() else text
 
 
-def _is_health(text: str, names: Sequence[privacy.Name]) -> bool:
+def _has_to_stay(text: str, names: Sequence[privacy.Name]) -> bool:
     return privacy.is_health(text, names) or local.here().holds(text)
 
 
@@ -458,7 +458,7 @@ def only_for_one(
     names, _ = family.for_filter(conn, member_id)
     private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
     gathered = private.gathered - {*offered}
-    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
+    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.titles_that_stay(conn)}
     topics, reader = Topics(things, private.people), thinking.Reader(names)
 
     def is_for_one(text: str) -> bool:
@@ -481,7 +481,7 @@ def is_confidential(
     return (
         only_for_one(conn, member_id, now, offered=offered)(text)
         or privacy.is_health(text, names)
-        or local.here().health(text)
+        or local.here().stays(text)
         or local.here().is_unsaid(text)
     )
 
@@ -509,7 +509,7 @@ def _filtered(
         _is_for_one(words, text, names, reader)
         for words, text in zip(folded, (heard.text, _FOR_BOTH.sub("", rest)), strict=True)
     ]
-    if is_for_one[0] or _HEAD.match(folded[0]) or _is_health(heard.text, names):
+    if is_for_one[0] or _HEAD.match(folded[0]) or _has_to_stay(heard.text, names):
         _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
         return None
     if is_for_one[1]:

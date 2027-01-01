@@ -682,8 +682,8 @@ def test_f16_every_reason_of_the_door_comes_back_and_is_counted_once(reason: Any
         assert {k: v for k, v in run.world.health.counts.items() if v} == {reason: 1}
 
 
-def test_f47_the_reasons_are_those_of_the_filter_and_the_door_and_seven_of_our_own() -> None:
-    own = ("code", "asked", "off", "long", "pause", "family", "own")
+def test_f47_the_reasons_are_those_of_the_filter_and_the_door_and_eight_of_our_own() -> None:
+    own = ("code", "asked", "off", "long", "pause", "family", "own", "stays")
     assert REASONS == (*own, *privacy.REASONS, *claude.REASONS)
     assert len(set(REASONS)) == len(REASONS)
     with pytest.raises(ValueError, match="^unknown reason$"):

@@ -724,7 +724,7 @@ def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: in
     days = thinking.days_in(text, today) or chat_plans._named_days(text, today)[0]
     if len(days) != 1 or (day := min(days)) <= today or _was_lately(day, text, today):
         return None
-    if chat_plans._is_health(conn, member_id, text, day):
+    if chat_plans._has_to_stay(conn, member_id, text, day):
         return None
     chat_plans._state(member_id).belongs = chat_plans.Belongs(now, None, text)
     return f"Am {chat_plans._long_day(day, today)}: {THINK_ALONG_TEXT}"

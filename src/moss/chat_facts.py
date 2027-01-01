@@ -1,6 +1,6 @@
 """What the parents tell moss about the family in the chat (part V9): so far only the reading, all pure functions.
 
-- No clock, no database, no network: the day is a parameter, and so is the question whether a text is about health.
+- No clock, no database, no network: the day is a parameter, and so is the question whether a text has to stay here.
 - Nothing is guessed. What is not read completely becomes a `Hint`, the example moss shows instead.
 - `is_command` and `sentence` decide by the text alone whether a message is for this part. Such a message never goes to
   Claude, readable or not, because the name in it may be one the filter does not know yet.
@@ -2213,16 +2213,16 @@ def _readings(text: str) -> Iterator[bool]:
 # ---- what an entry says ------------------------------------------------------------------------------------------
 
 
-def is_health_entry(content: Fact | Rhythm | Stock, typed: str, is_health: Callable[[str], bool]) -> bool:
-    """Is the entry about health? A practice always is. Else the sentence is asked about and every text of the entry:
-    the sentence can say more ("alle 6 Monate"), the entry may come without one."""
+def entry_stays(content: Fact | Rhythm | Stock, typed: str, has_to_stay: Callable[[str], bool]) -> bool:
+    """Does the entry stay on this device? A practice always does. Else the sentence is asked about and every text of
+    the entry: the sentence can say more ("alle 6 Monate"), the entry may come without one."""
     if isinstance(content, Fact):
         if content.kind == "practice":
             return True
         texts = (content.name, *content.nicknames)
     else:
         texts = (content.text if isinstance(content, Rhythm) else content.label,)
-    return any([is_health(text) for text in (typed, *texts)])
+    return any([has_to_stay(text) for text in (typed, *texts)])
 
 
 def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: bool | None = None) -> str:

@@ -553,8 +553,10 @@ _SECRET: Final = re.compile(
     r"|\b(?:bekomm|krieg)\w* (?:\S+ ){0,3}von mir\b"
 )
 _WHOSE: Final = r"(?:mein|dein|eue?r|unser|sein|ihr)(?:e[rnm]?)?"
+_PARTNER: Final = r"(?:ehefrau|ehemann|partner(?:in)?)s?"
+MY_PARTNER: Final = re.compile(rf"\bmein(?:e[rnm]?)? (?:frau|mann|{_PARTNER})\b")  # in a folded text
 _PARENT_WORDS: Final = (  # a parent, whoever is listed
-    rf"{_WHOSE} (?:\w+e[nr]? )?(?:frau|mann)|(?:ehefrau|ehemann|partner(?:in)?)s?"
+    rf"{_WHOSE} (?:\w+e[nr]? )?(?:frau|mann)|{_PARTNER}"
     r"|(?:mam[ai]|pap[ai]|mutt(?:i|ern?)|vat(?:i|er))s?|schatz(?:e?s|is?)?|(?<!am )liebste[mnrs]?"
     r"|(?:ihr|uns) beiden?|elternteil\w*|fuereinander|gegenseitig"
 )
@@ -607,9 +609,12 @@ _OWN: Final = re.compile(rf"\b(?:{_WHOSE}|(?:mein|dein|eue?r|unser|sein|ihr)es)(
 _ANYBODY: Final = re.compile(rf"[dm]ich|[dm]ir|frau|herrn?|mann|beiden?|{_WHOSE}")  # "für dich": may be a parent
 
 
+_NIX: Final = re.compile(r"\bnix\b")
+
+
 def _fold(text: str) -> str:
-    """One spelling: no case, ä as ae, ß as ss, no accents."""
-    text = text.casefold().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    """One spelling: no case, ä as ae, ß as ss, no accents, and "nix" is "nichts"."""
+    text = _NIX.sub("nichts", text.casefold()).replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
@@ -897,6 +902,12 @@ def gift_for_the_day(texts: Sequence[str], names: Sequence[Name]) -> Receivers:
     reader = Reader(names)
     text = reader.read(*texts)
     return _named(text, _NOT_CLEAR, reader.parents) if _is_for_the_day(text) else None
+
+
+def is_a_present(texts: Sequence[str], names: Sequence[Name]) -> bool:
+    """Is this a present for a parent, with a word for it or only by its day? The one question for a text that Claude
+    was not asked about."""
+    return gift_for(texts, names) is not None or gift_for_the_day(texts, names) is not None
 
 
 def _is_for_the_day(text: _Text) -> bool:

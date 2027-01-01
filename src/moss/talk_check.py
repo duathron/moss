@@ -60,7 +60,12 @@ _BARE: Final = re.compile(r"(?<![\w.,:])\d+(?![\w:]|[.,]\d)(?! ?[%€])")
 _WORD: Final = re.compile(r"[^\W\d_]{2,}")
 _SMALL: Final = frozenset(
     "ab alt am an auf aus bei bis da das dem den der des die ein er es für im in ja mal mit nach neu nie nur ob ohne "
-    "so sie um und uns vom von vor was weg wer wie wir wo zu zum zur".split()
+    "so sie um und uns vom von vor was weg wer wie wir wo zu zum zur "
+    # with a capital only because they begin the text: "Etwas grillen"
+    "alle alles auch beim bitte dein deine diese diesen dieser dieses doch drei eine einen einer etwas euer eure hier "
+    "ihre immer irgendwas jede jeden jeder jedes jemand jetzt kein keine keinen mehr mein meine neue neuen neuer neues "
+    "nicht nichts noch oder ohne schon sehr sein seine unser unsere unter viel viele wegen welche wenn wieder zwei "
+    "über".split()
 )
 
 
@@ -75,15 +80,20 @@ def _numbers(said: when.Read) -> tuple[frozenset[int], frozenset[int]]:
 
 
 def names_it(said: str, texts: Iterable[str]) -> bool:
-    """Does a parent name this thing by a word of it or of its plan? "über" and "kaufen" name nothing."""
+    """Does a parent name this thing by a word of it or of its plan, also mistyped? "über" and "kaufen" name nothing."""
     heard = {word.casefold() for word in _WORD.findall(said)}
-    own = {word for text in texts for word in _WORD.findall(text)}
-    nouns = {word for word in own if word[0].isupper() and (len(word) > 3 or word.lower() not in _SMALL)}
-    # of a text all in small letters what is no everyday word
-    own = {word.casefold() for word in nouns or own if nouns or not (words.is_small_word(word) or words.is_verb(word))}
-    return any(
-        one == two or (min(len(one), len(two)) > 3 and (one in two or two in one)) for one in heard for two in own
-    )
+    own = {word for text in texts for word in _WORD.findall(text) if word.lower() not in _SMALL}
+    nouns = {word for word in own if word[0].isupper()}
+    # of a text all in small letters what is no everyday word, and a verb only if there is nothing else
+    plain = {word for word in own if not words.is_small_word(word)} or {word for word in own if words.is_verb(word)}
+    return any(_is_like(one, two.casefold()) for one in heard for two in nouns or plain)
+
+
+def _is_like(heard: str, own: str) -> bool:
+    """The same word, one in the other, or one slip away from it if what the parent wrote is no word."""
+    if heard == own or (min(len(heard), len(own)) > 3 and (heard in own or own in heard)):
+        return True
+    return min(len(heard), len(own)) > 4 and chat_plans._is_slip(heard, own) and not words.is_known(heard, False)
 
 
 # ---- what is known -----------------------------------------------------------------------------------------------
@@ -95,8 +105,9 @@ class Known:
     of one that the code cannot read, so another one may be meant; the line before the yes shows it. `typed`: what the
     parent has written, the new message first, `numbers`: those in each of them. `own`: this and the list without the
     titles of a calendar, which somebody else may have written. `said`: every text of the request, for what Claude
-    writes."""
+    writes. `new`: what the new message alone names."""
 
+    new: when.Read
     days: frozenset[date]
     times: frozenset[time]
     is_day_open: bool
@@ -129,6 +140,7 @@ def known(parent: Iterable[str], listed: Iterable[str], others: Iterable[str], n
     if not heard[0].times:
         times |= {at for text in listed for some in times_in(text) for at in some}
     return Known(
+        heard[0],
         frozenset(days),
         frozenset(times),
         # the last time a parent speaks of a day counts
@@ -219,19 +231,21 @@ def fault_of(
     return "claim" if claims(text, known.said, reminds=reminds) else None
 
 
-def is_own(text: str, known: Known, people: Iterable[str] = ()) -> bool:
+def is_own(text: str, known: Known, people: Iterable[str] = (), about: Iterable[str] = ()) -> bool:
     """May this be the text of something new? The parent has named the matter in this talk, and it holds only numbers
     and names that the parent, the list or the family has. A word that is on no list may be a name: one of the parent
-    has to be in it ("Reifentermin" beside "reifen")."""
-    if not any(names_it(one, [text]) for one in known.typed):
+    has to be in it ("Reifentermin" beside "reifen"). `about`: the titles of the things that the message is about: it
+    may have only their number, or "da"."""
+    about = tuple(about)
+    if not any(names_it(one, [text]) for one in (*known.typed, *about)):
         return False
-    said = " ".join((*known.own, *people)).lower()
+    said = " ".join((*known.own, *people, *about)).lower()
     if any(number not in re.findall(r"\d+", said) for number in re.findall(r"\d+", text)):
         return False
     heard = {word for word in re.findall(r"[^\W\d_]{4,}", said)}
     for word in re.findall(r"[^\W\d_]+", text):
         small = word.lower()
         if word[0].isupper() and not words.is_known(word, False) and small not in said:
-            if not any(one in small for one in heard):
+            if not any(_is_like(one, small) for one in heard):
                 return False
     return True

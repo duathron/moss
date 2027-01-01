@@ -44,7 +44,10 @@ from moss.cli_text import (
     HELP_ALL_TEXT,
     NOT_AGREED_TEXT,
     NOT_CHANGED_TEXT,
+    STAYS_STORED_TEXT,
     UNDONE_TEXTS,
+    WHAT_HOUR_TEXT,
+    WITH_YOU_TEXT,
 )
 from moss.late import Knew, Spoken
 from moss.scheduler import TZ
@@ -72,7 +75,7 @@ def home(tmp_path: Path) -> Iterator[Household]:
 
 def restart() -> None:
     """All that moss has in memory only."""
-    for memory_only in (talk._turns, receipt._texts, chat_plans._states):
+    for memory_only in (talk._turns, receipt._texts, chat_plans._states, protocol._left_out):
         memory_only.clear()
 
 
@@ -460,6 +463,228 @@ def test_a_question_goes_to_claude_if_the_code_finds_nothing(home: Household) ->
         w = world(raw("Dazu weiß ich nichts."))
         say(home, question, w)
         assert w.claude.reads == reads, question
+
+
+# ---- a right answer gets through, the wrong one beside it does not -------------------------------------------------
+
+SUNDAY, NIGHT = 4 * 24 * 60 + 15 * 60, 24 * 60 + 5 * 60  # in minutes from Tuesday, 20:15: Sunday 11:15, Thursday 01:15
+
+
+@pytest.mark.parametrize("is_right", [True, False])
+@pytest.mark.parametrize(
+    ("message", "what", "right", "line", "wrong", "minute"),
+    [
+        # the day of the thing itself, also if the message names another one
+        (
+            "die flötenstunde fängt erst um 18 uhr an, freitag ist ja frei",
+            "Flötenstunde Mika",
+            act("verschieben", tag="04.02.2027", zeit="18:00"),
+            "am Do 04.02. ist jetzt um 18:00 Uhr",
+            {"tag": "11.02.2027"},
+            0,
+        ),
+        (
+            "die flötenstunde fängt erst um 18 uhr an",
+            "Flötenstunde Mika",
+            act("verschieben", zeit="18:00"),
+            "am Do 04.02. ist jetzt um 18:00 Uhr",
+            {"zeit": None},
+            0,
+        ),
+        (
+            "papier steht draußen, freitag bin ich unterwegs",
+            "Papiertonne rausstellen",
+            act("erledigt"),
+            "ist erledigt, Mi 03.02.",
+            {"tag": "17.02.2027"},
+            0,
+        ),
+        (
+            "den kuchen lieber am samstag",
+            "Kuchen bestellen",
+            act("verschieben", tag="06.02.2027"),
+            "am Sa 06.02. dran",
+            {"tag": "08.03.2027"},  # its own day is no other one
+            0,
+        ),
+        (
+            "den kuchen lieber am samstag",
+            "Kuchen bestellen",
+            act("verschieben", tag="06.02.2027"),
+            "am Sa 06.02. dran",
+            {"tag": "20.02.2027"},  # a Saturday, but far from both days
+            0,
+        ),
+        (
+            "die flötenstunde am donnerstag fängt erst um 18 uhr an",
+            "Flötenstunde Mika",
+            act("verschieben", tag="04.02.2027", zeit="18:00"),
+            "am Do 04.02. ist jetzt um 18:00 Uhr",
+            {"zeit": None},  # nothing would change
+            0,
+        ),
+        (
+            "die flötenstunde ist schon morgen, um 18 uhr kommt oma",
+            "Flötenstunde Mika",
+            act("verschieben", tag="03.02.2027", zeit="17:00"),
+            "ist jetzt am Mi 03.02. um 17:00 Uhr",
+            {"zeit": "19:00"},
+            0,
+        ),
+        # Jonas is away from Monday the 15th to Friday the 19th
+        (
+            "jonas kommt erst samstag heim",
+            None,
+            act("abwesend", tag="15.02.2027", bis="20.02.2027", person="anderer Elternteil"),
+            "Jonas ist weg: Mo 15.02. bis Sa 20.02.",
+            {"bis": "21.02.2027"},
+            0,
+        ),
+        # the words for it
+        (
+            "schulkonfernz nicht vergessen, mittwoch um 9",
+            None,
+            act("erinnern", tag="03.02.2027", zeit="09:00", text="Schulkonferenz"),
+            "„Schulkonferenz“",
+            {"text": "Turnhalle"},
+            0,
+        ),
+        (
+            "fürs lager müssen wir noch etwas basteln",
+            None,
+            act("merken", text="Etwas basteln"),
+            "„Etwas basteln“",
+            {"text": "Etwas nähen"},
+            0,
+        ),
+        (
+            "meine frau bestellt den kuchen",
+            "Kuchen bestellen",
+            act("übergeben", person="anderer Elternteil"),
+            "Das macht Jonas",
+            {"person": "wer schreibt"},
+            0,
+        ),
+        # "next week" on a Sunday, and "tomorrow" in the night
+        (
+            "den kuchen in der kommenden woche",
+            "Kuchen bestellen",
+            act("verschieben", tag="17.02.2027"),
+            "am Mi 17.02. dran",
+            {"tag": "24.02.2027"},
+            SUNDAY,
+        ),
+        (
+            "denk morgen um 9 an die blumen",
+            None,
+            act("erinnern", tag="04.02.2027", zeit="09:00", text="Blumen"),
+            "am Do 04.02. um 09:00 Uhr",
+            {"tag": "06.02.2027"},
+            NIGHT,
+        ),
+    ],
+)
+def test_a_right_answer_gets_through_and_the_wrong_one_does_not(
+    home: Household,
+    message: str,
+    what: str | None,
+    right: dict[str, Any],
+    line: str,
+    wrong: dict[str, str | None],
+    minute: int,
+    is_right: bool,
+) -> None:
+    named = right if what is None else {**right, "sache": called(home, what)}
+    w = world(raw("", named if is_right else {**named, **wrong}))
+    w.wall.advance(minute * MINUTE)
+    told = say(home, message, w, minute)
+    assert (line in told, told.endswith(agreed.FITS_TEXT), w.claude.reads) == (is_right, is_right, 1)
+
+
+@pytest.mark.parametrize(("above", "fits"), [("Die Turnhalle ist noch frei.", True), ("Der Kuchen fehlt noch.", False)])
+def test_da_is_what_moss_has_named_right_above_it(home: Household, above: str, fits: bool) -> None:
+    remind = act("erinnern", tag="03.02.2027", zeit="09:00", text="Turnhalle anfragen")
+    w = world(raw(above), *[raw("", remind)] * 2)
+    say(home, "und was noch?", w)
+    assert ("„Turnhalle anfragen“" in say(home, "gib mir da morgen um 9 bescheid", w, 1)) is fits
+    assert "Turnhalle" not in say(home, "gib mir morgen um 9 wegen der kerzen bescheid", w, 2)  # that is something else
+
+
+def test_who_is_away_names_the_absence(home: Household) -> None:
+    mine = memory.Gathered("away", memory.Journey(date(2027, 2, 10), date(2027, 2, 12)))
+    keep.carry_out(home.conn, home.writer, mine, home.now)
+    w = world(*[raw("", act("streichen", called(home, "Anna ist weg")))] * 3)
+    for message, is_it in (
+        ("ich hab brot geholt", False),
+        ("jonas ist nicht weg", False),
+        ("ich fahr nicht weg", True),
+    ):
+        assert ("„Anna ist weg“" in say(home, message, w)) is is_it, message
+        restart()
+
+
+@pytest.mark.parametrize(
+    ("message", "day", "told"),
+    [
+        ("denk samstag an die blumen", "06.02.2027", "am Sa 06.02. um 08:00 Uhr: „Blumen“. Passt das?"),
+        ("denk heute an die blumen", "02.02.2027", WHAT_HOUR_TEXT),  # it is evening
+        ("denk morgen abend an die blumen", "03.02.2027", WHAT_HOUR_TEXT),
+    ],
+)
+def test_a_reminder_without_a_time_comes_at_eight(home: Household, message: str, day: str, told: str) -> None:
+    w = world(raw("", act("erinnern", tag=day, text="Blumen")))
+    assert say(home, message, w).endswith(told)
+
+
+@pytest.mark.parametrize("has_kino", [True, False])
+def test_a_time_that_the_parent_has_said_is_not_replaced(home: Household, has_kino: bool) -> None:
+    kino = act("eintragen", tag="05.02.2027", zeit="20:00", text="Kino")
+    flowers = act("erinnern", tag="06.02.2027", text="Blumen")
+    w = world(raw("", *([kino] if has_kino else []), flowers))
+    told = say(home, "freitag um 20 uhr kino, und denk samstag an die blumen", w)
+    assert ("08:00" in told) is has_kino and w.claude.reads == 1
+
+
+def test_the_first_sentence_has_to_be_read_before_a_part_takes_the_message(home: Household) -> None:
+    w = world(raw("Gut."), raw("Gut."))
+    assert say(home, "milch ist alle. die jacke hab ich umgetauscht", w) == "Gut." and w.claude.reads == 1
+    say(home, "Unser Hund heißt Bello. die jacke hab ich umgetauscht", w, 1)  # this one is read
+    assert w.claude.reads == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "stays"),
+    [
+        ("besorg jonas noch ein zelt zum geburtstag", True),
+        ("davon soll jonas nix mitbekommen", True),
+        ("jonas besorgt noch ein zelt zum geburtstag von mika", False),
+        ("jonas hat nix mitgebracht", False),
+    ],
+)
+def test_a_present_without_a_word_for_it_stays_here(home: Household, message: str, stays: bool) -> None:
+    w = world(raw("Gut."))
+    say(home, message, w)
+    assert w.claude.reads == (not stays)
+
+
+def test_a_step_with_a_way_in_it_is_no_address(home: Household) -> None:
+    party = next(one for one in operations.desk(home.conn, home.writer, home.now).things.values() if one.kind == "plan")
+    memory.add_step(home.conn, home.writer, party.number, "Platz im Garten schaffen", home.now)
+    w = world(raw("Gut."))
+    say(home, "wir treffen uns 12 Gartenstraße", w)
+    listed = [text for text in texts(w) if "im Garten schaffen" in text]
+    assert len(listed) == 1 and re.match(r"Schritt \d+: Platz im Garten", listed[0])
+    assert "Gartenstraße" not in texts(w)[0]
+
+
+def test_what_shall_not_be_told_stays_with_the_parent(home: Household) -> None:
+    w, secret = world(raw("Gut."), raw("", cake(home))), "verrat jonas nichts"
+    home.conn.execute("DELETE FROM undo")  # what this household was made of
+    say(home, "der grill ist bestellt", w)
+    assert say(home, secret, w, 1) == WITH_YOU_TEXT
+    say(home, "den kuchen bestellt jonas", w, 2)
+    say(home, "ja", w, 3)
+    assert say(home, secret, w, 4) == f"{WITH_YOU_TEXT} {STAYS_STORED_TEXT}"  # Jonas will read of the cake
 
 
 # ---- without an answer of Claude ---------------------------------------------------------------------------------

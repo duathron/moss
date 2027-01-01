@@ -1876,7 +1876,7 @@ def _sentence(text: str, today: date) -> Found | Hint | None:
                 next((part.own for part in read if part.own), None),
                 next((part.street for part in read if part.street), None),
             )
-        if whole is None and len(parts) > 1 and sign is _SENTENCE_END and parts[0] is not None:
+        if whole is None and len(parts) > 1 and sign is _SENTENCE_END and isinstance(parts[0], Found):
             return _sentence_hint("any")
     return whole
 

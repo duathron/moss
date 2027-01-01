@@ -1404,10 +1404,10 @@ _NUMBER_IN_FRONT: Final = (
         rf"(?:[0-9]{{1,4}}{_NUMBER_TAIL}|{_NUMBER_NAME})[^\w!?]{{1,4}}(?i:(?:in|an|auf)\s(?:der|dem)\s|am\s|im\s)?{_NOT_THERE}"
         rf"(?:(?:{_CAPITAL}\s){{1,2}}(?={_JOINED}))?{_STREET_BEHIND}"
     ),
-    # "12 Gartenstraße", but not "um 3 Spielplatz", "2 Kinder Spielplatz" or "1 Sitzplatz"
+    # "12 Gartenstraße", but not "um 3 Spielplatz", "2 Kinder Spielplatz", "1 Sitzplatz" or "Schritt 12: Weg suchen"
     re.compile(
         r"(?<![0-9])(?<![0-9][^\w\s])(?<!(?i:um)\s)(?<!(?i:ab)\s)(?<!(?i:bis)\s)(?<!(?i:gegen)\s)(?!1\s)"
-        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET_BEHIND}"
+        rf"[0-9]{{1,4}}{_NUMBER_TAIL}[^\w!?.:]{{1,4}}(?![^\W\d_]{{1,30}}\s[^\W\d_]{{0,30}}platz){_NOT_THERE}{_STREET_BEHIND}"
     ),
     re.compile(
         rf"(?<!\w)1[ ,]{{1,3}}(?:(?:{_JOINED}+[^\W\d_]{{0,30}}|[^\W\d_]{{1,30}})"

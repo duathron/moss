@@ -445,7 +445,7 @@ def _is_for_one(words: str, text: str, names: Sequence[privacy.Name], reader: th
     """Private, or a present? `words`: the text, folded."""
     return bool(
         _FOR_ONE.search(words)
-        or thinking.gift_for([text], names) is not None
+        or thinking.is_a_present([text], names)
         or reader.read(text).receivers()  # "für Jonas" can be a present without the word
     )
 

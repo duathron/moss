@@ -592,4 +592,5 @@ def test_hold_null_control_the_real_check_is_removed() -> None:
         *WITHOUT_HOLD,
         ("chat.py", "_understood_text"),
         ("chat.py", "_talk_with_claude"),
+        ("chat.py", "_release"),
     }

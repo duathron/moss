@@ -39,7 +39,7 @@ MONTHLY_LEAD: Final = 14
 STOCK_LEAD: Final = 3
 STOCK_BUFFER: Final = 3
 
-Command = Literal["hello", "questions", "skip", "end", "useful", "useless"]
+Command = Literal["hello", "questions", "skip", "end", "useful", "useless", "release"]
 Role = Literal["child", "parent", "relative", "other"]
 
 
@@ -2101,6 +2101,8 @@ _COMMANDS: Final[dict[str, Command]] = {
     "schluss": "end",
     "nuetzlich": "useful",
     "nichts dabei": "useless",
+    "frag claude": "release",  # `chat` takes it, see `confirm.release`
+    "ja frag claude": "release",
 }
 _WHAT: Final = re.compile(
     r"was\s+wei(?:ß|ss|s)t\s+du(?:\s+(?:schon|alles|denn|eigentlich|bisher|so|noch))*", re.IGNORECASE

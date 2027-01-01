@@ -428,6 +428,7 @@ COMMANDS = {
     "Was weißt du?": "Das weiß ich\n• Familie: „Erika Muster“, „Jonas Muster“\n• ",
     "Vergiss …": cli_text.FORGET_HINT,
     "Fragen": Q["self"],
+    "frag Claude": cli_text.RELEASE_NOTHING_TEXT,
     "Land unter": "Heute und morgen steht bei mir kein Schritt und kein Termin.",
     "Ich bin Dienstag bis Donnerstag weg": "Du bist weg von Di 19.01. bis Do 21.01.",
     "Kita zu: 7.5., 2.8. bis 20.8.": "Kita zu, 16 Tage\n",
@@ -484,7 +485,8 @@ def test_f32_the_help_names_nothing_else() -> None:
         "• Nächstes Mal, so: \n\n"
         "Nachfragen\n"
         "• Frag mich:  \n"
-        "• Wissen: , , \n\n"
+        "• Wissen: , , \n"
+        "• Bleibt etwas hier, das Claude lesen darf: \n\n"
         "Wenn es eng wird\n"
         "• Voller Tag: \n"
         "• Verreist: \n"

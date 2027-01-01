@@ -76,6 +76,7 @@ HELP_ALL_TEXT = message(
             [
                 "Frag mich: Was ist am Samstag? Wie lange reicht das Futter?",
                 "Wissen: Was weißt du?, Vergiss …, Fragen",
+                "Bleibt etwas hier, das Claude lesen darf: frag Claude",
             ],
         ),
         Part(
@@ -157,6 +158,14 @@ STAYS_HERE_LONG_TEXT = (
     "Etwas davon bleibt hier auf dem Gerät, darum schicke ich den Text nicht an Claude. Schreib mir in "
     "einem eigenen Satz, woran ich dich wann erinnern soll."
 )
+# the same, if only the small model has said so and the parent may decide otherwise
+RELEASE_TEXT = "Das könnte um Gesundheit oder Betreuung gehen, darum bleibt es hier. Soll ich trotzdem Claude fragen?"
+# beside another question: its "ja" is not for this
+RELEASE_HINT = "An Claude habe ich das nicht geschickt. Soll ich doch, schreib: frag Claude"
+RELEASE_KEPT_TEXT = "Gut, es bleibt hier."
+RELEASE_LATE_TEXT = "Deine Nachricht ist hier geblieben. Schick sie mir bitte noch einmal."
+RELEASE_REFUSED_TEXT = "Das muss doch hier bleiben, ich habe es nicht an Claude geschickt."
+RELEASE_NOTHING_TEXT = "Gerade gibt es keine Nachricht, die ich Claude noch zeigen könnte."
 HOUR_OR_HOUSE_TEXT = (
     "„{number}“: Ist das eine Uhrzeit oder eine Hausnummer? Weil ich es nicht weiß, schicke ich "
     "es nicht an Claude. Mit „Uhr“ ist es klar, zum Beispiel: Erinnere mich am Freitag um 19 Uhr "

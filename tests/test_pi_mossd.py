@@ -192,8 +192,9 @@ def test_the_overview_shows_no_foreign_file(pi):
     assert "letztes Zeichen:  noch keins" in good(pi.run("status"))
 
 
-def line_of(pi, name):
-    [line] = [line for line in good(pi.run("status")).splitlines() if line.startswith(name)]
+def line_of(pi, name, said=None):
+    """`said`: an overview that is there already. Each one takes seconds."""
+    [line] = [line for line in (said or good(pi.run("status"))).splitlines() if line.startswith(name)]
     return line
 
 
@@ -239,22 +240,29 @@ def test_the_overview_names_what_waits(pi):
     assert "FÄLLIG" in line_of(pi, "Neustart:")
 
 
-def test_the_overview_says_when_claude_cannot_be_asked(pi):
+RUNS = "moss: Der Chat über Signal läuft. Strg-C beendet ihn.\n"
+
+
+@pytest.mark.parametrize(
+    ("log", "words"),
+    [
+        (None, "der Schlüssel fehlt"),
+        (RUNS, "abgelegt, nichts beanstandet"),
+        (f"{access.NO_RELEASE}\n{RUNS}", "passt nicht zu dieser Version"),
+        (f"{access.NO_DOOR}\n{RUNS}", "Claude ist AUS"),
+        (f"{RUNS}moss: claude off until restart: key\n", "Claude ist AUS"),
+        ("moss: claude day ok\n", "steht nicht im Log"),  # the start is no longer in the log
+    ],
+    ids=["no key", "runs", "no release", "no door", "off", "no start"],
+)
+def test_the_overview_says_when_claude_cannot_be_asked(pi, log, words):
     folder = pi.data / "chat/.config/moss"
     (folder / "claude-release.json").touch()
     told(pi, chat={"InvocationID": "0f"})
-    runs = "moss: Der Chat über Signal läuft. Strg-C beendet ihn.\n"
-    assert "der Schlüssel fehlt" in line_of(pi, "Claude-Freigabe:")
-    (folder / "claude.env").touch()
-    for log, words in (
-        (runs, "abgelegt, nichts beanstandet"),
-        (f"{access.NO_RELEASE}\n{runs}", "passt nicht zu dieser Version"),
-        (f"{access.NO_DOOR}\n{runs}", "Claude ist AUS"),
-        (f"{runs}moss: claude off until restart: key\n", "Claude ist AUS"),
-        ("moss: claude day ok\n", "steht nicht im Log"),  # the start is no longer in the log
-    ):
+    if log is not None:
+        (folder / "claude.env").touch()
         (pi.folder / "journal").write_text(log)
-        assert words in line_of(pi, "Claude-Freigabe:"), log
+    assert words in line_of(pi, "Claude-Freigabe:")
 
 
 def test_the_overview_names_only_what_moss_has_named(pi):
@@ -590,17 +598,38 @@ def test_the_overview_says_whether_moss_can_enter_appointments(pi):
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text("{}")
     assert "sudo mossd calendar write N" in line_of(pi, "Eintragen:")
+
+
+@contextlib.contextmanager
+def entering(pi, waits):
+    """moss may enter appointments into a calendar, and one waits for that."""
+    good(pi.run("add", "parent", typed=f"{MIKA}\n"))
+    token = pi.data / "kalender/.config/moss/google-events-token.json"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text("{}")
     with contextlib.closing(store.open_store(pi.data / "daten/moss.db")) as conn:
         store.allow_calendar(conn, 1, "familie-muster", None)
         store.set_target(conn, 1)
-        assert line_of(pi, "Eintragen:").endswith("  geht, nichts wartet")
-        store.enter_appointment(conn, 1, ("2027-02-14", None, "10:00", "Kunstwort"), 60, 1, health=True)
-        assert line_of(pi, "Eintragen:").endswith("  geht, 1 warten auf Google")
-        for problem, command in (("login", "login-write"), ("refused", "show"), ("unreadable", "read")):
-            store.set_target_problem(conn, problem)
-            line = line_of(pi, "Eintragen:")
-            assert "1 warten auf Google" in line and line.endswith(f"sudo mossd calendar {command}")
-            assert "Kunstwort" not in line
+        if waits:
+            store.enter_appointment(conn, 1, ("2027-02-14", None, "10:00", "Kunstwort"), 60, 1, health=True)
+        yield conn
+
+
+@pytest.mark.parametrize(("waits", "says"), [(False, "nichts wartet"), (True, "1 warten auf Google")])
+def test_the_overview_says_how_many_appointments_wait(pi, waits, says):
+    with entering(pi, waits):
+        assert line_of(pi, "Eintragen:").endswith(f"  geht, {says}")
+
+
+@pytest.mark.parametrize(
+    ("problem", "command"), [("login", "login-write"), ("refused", "show"), ("unreadable", "read")]
+)
+def test_the_overview_says_what_helps_if_moss_cannot_enter_appointments(pi, problem, command):
+    with entering(pi, True) as conn:
+        store.set_target_problem(conn, problem)
+        line = line_of(pi, "Eintragen:")
+        assert "1 warten auf Google" in line and line.endswith(f"sudo mossd calendar {command}")
+        assert "Kunstwort" not in line
 
 
 # ---- backup
@@ -842,6 +871,7 @@ def test_every_bad_line_of_the_overview_names_the_command_that_repairs_it(pi):
     told = {f"moss-{name}.service": bad for name in ("calendar", "backup", "upload", "watch")}
     told |= {"moss-bridge.service": {"ActiveState": "failed"}, "moss-chat.service": {"ActiveState": "inactive"}}
     (pi.folder / "units.json").write_text(json.dumps(told))
+    said = good(pi.run("status"))
     for label, command in {
         "bridge:": "sudo mossd start",
         "chat:": "sudo mossd start",
@@ -852,11 +882,12 @@ def test_every_bad_line_of_the_overview_names_the_command_that_repairs_it(pi):
         "Monatslauf:": "sudo mossd monthly",
         "Claude-Freigabe:": "sudo mossd set claude-release",
     }.items():
-        assert command in line_of(pi, label), label
+        assert command in line_of(pi, label, said), label
     (pi.folder / "mounted").rename(pi.folder / "was-mounted")
     pi.image.touch()
-    assert "sudo mossd unlock" in line_of(pi, "Datenbereich:")
-    assert line_of(pi, "letztes Zeichen:").endswith("der Datenbereich ist zu")  # not `noch keins`
+    said = good(pi.run("status"))
+    assert "sudo mossd unlock" in line_of(pi, "Datenbereich:", said)
+    assert line_of(pi, "letztes Zeichen:", said).endswith("der Datenbereich ist zu")  # not `noch keins`
 
 
 # ---- for the parts that come later

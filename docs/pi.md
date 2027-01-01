@@ -393,7 +393,8 @@ Before there is any data (the steps above are not done yet) a new version comes 
 If you like, moss gets a small language model of its own, here on the Pi and without the internet. It is there to look at a text before
 that goes to Claude (if it finds something about a person's health, or about who looks after a child, the text stays
 here) and to read a sentence when Claude is not there. It does not find everything, and it does not say which of the two
-it has found: then moss only says that the text stays on the device, and asks whether Claude may read it all the same.
+it has found: then moss only says that it does not send the text and has noted nothing, and asks whether Claude may read
+it all the same.
 With a yes, or with `frag Claude` if something else waits for the yes, this one message goes to Claude and is part of the talk of
 that day, until midnight, `zurück` or `Vergiss`. What the fixed rules of moss find (health, something private, a present,
 who looks after a child) never goes, whatever a parent says. moss works without it as before, and no update asks you about it.

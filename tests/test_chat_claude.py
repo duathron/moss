@@ -19,6 +19,7 @@ from moss import (
     agreed,
     chat,
     chat_facts,
+    chat_over,
     chat_plans,
     confirm,
     keep,
@@ -47,8 +48,10 @@ from moss.cli_text import (
     HELP_ALL_TEXT,
     NOT_AGREED_TEXT,
     NOT_CHANGED_TEXT,
+    NOT_NOTED_TEXT,
     RELEASE_HINT,
     RELEASE_KEPT_TEXT,
+    RELEASE_OVER_TEXT,
     RELEASE_TEXT,
     STAYS_STORED_TEXT,
     UNDONE_TEXTS,
@@ -430,29 +433,25 @@ THING = "erinnere mich privat morgen um 9"
 
 
 @pytest.mark.parametrize(
-    ("asks", "then", "goes"),
+    ("asks", "then"),
     [
-        (TIME, "am donnerstag um 9", False),
-        (TIME, "irgendwann am nachmittag vielleicht", False),
-        (TIME, "9", False),
-        (TIME, "ja", False),
-        (TIME, "das konto ist bei der neuen bank", False),
-        (TIME, "jonas hat den kuchen schon bestellt", True),
-        (ENTER, "am freitag", False),
-        (ENTER, "das konto ist bei der neuen bank", False),
-        (ENTER, "jonas hat den kuchen schon bestellt", True),
-        (THING, "an das konto", False),
-        (THING, "jonas hat den kuchen schon bestellt", False),  # everything can be the answer
+        (TIME, "am donnerstag um 9"),
+        (TIME, "9"),
+        (TIME, "wenn jonas aus dem haus ist"),  # an answer that no rule can read as one
+        (ENTER, "am freitag"),
+        (ENTER, "sobald die unterschrift da ist"),
+        (THING, "an das konto"),
+        (THING, "egal, hauptsache jonas merkt nichts"),
     ],
 )
-def test_after_a_question_about_something_private_only_its_answer_stays(
-    home: Household, asks: str, then: str, goes: bool
-) -> None:
-    w = world(raw("Gut."))
+def test_whatever_comes_after_a_question_about_something_private_stays(home: Household, asks: str, then: str) -> None:
+    w = world(raw("Gut."), raw("Gut."))
     assert "?" in say(home, asks, w) and w.claude.reads == 0
     said = say(home, then, w, 1)
-    assert w.claude.reads == goes
+    assert w.claude.reads == 0
     assert "“ erinnern?" not in said or "Nur für dich." in said  # what comes of the answer is private too
+    restart()
+    assert say(home, "jonas hat den kuchen schon bestellt", w, 15).endswith("Gut.") and w.claude.reads == 1
 
 
 def test_an_answer_with_a_bare_hour_leads_to_the_next_private_question(home: Household) -> None:
@@ -969,6 +968,7 @@ def test_a_yes_that_is_not_for_this_question_releases_nothing(home: Household, s
             say(home, "und dann die tapeten", w, at + 1)
         elif case == "no":
             assert RELEASE_KEPT_TEXT in say(home, "nein", w, at + 1)
+            say(home, "nein", w, at + 1)  # nor shall moss keep it as a thought
         elif case == "unasked":
             confirm.drop_question(home.conn, home.writer)
         elif case == "lost":
@@ -1027,11 +1027,60 @@ def test_what_ends_a_release_and_what_it_does_not_cover(home: Household, small: 
     if end == "midnight":
         w.wall.now += timedelta(days=1)
     else:
-        say(home, end, w, 3)
+        assert RELEASE_OVER_TEXT in say(home, end, w, 3)
+        assert RELEASE_OVER_TEXT not in say(home, end, w, 4)  # nothing is released any more
     later = 24 * 60 if end == "midnight" else 16  # moss may have asked what it shall forget: that waits ten minutes
     say(home, "und dann die tapeten", w, later)
     assert w.claude.reads > 1 and not any(PIG in one for one in texts(w))
     assert say(home, PIG, w, later + 1) == RELEASE_TEXT
+
+
+def test_after_a_no_moss_offers_to_keep_it_and_that_yes_is_only_for_this(home: Household, small: Small) -> None:
+    w = guarded()
+    assert say(home, "und das ferkel?", w, -9) == RELEASE_TEXT  # nothing that moss would keep
+    assert say(home, "nein", w, -8) == f"{RELEASE_KEPT_TEXT} {NOT_NOTED_TEXT}"
+    assert "Notiert ist noch nichts." in say(home, PIG, w, 1)
+    assert say(home, "nein", w, 2) == f"{RELEASE_KEPT_TEXT}\n{chat_over.KEEP_TEXT}" and PIG not in stored(home)
+    say(home, "ja", w, 3)
+    assert PIG in stored(home) and w.claude.reads == 0
+    say(home, "und dann die tapeten", w, 4)
+    assert w.claude.reads == 1 and "Gedanken" not in str(texts(w))  # the offer is about what stays here
+
+
+def test_silence_or_another_message_keeps_nothing(home: Household, small: Small) -> None:
+    w, before = guarded(), stored(home)
+    say(home, PIG, w, 40)
+    say(home, "und dann die tapeten", w, 41)
+    say(home, "ja", w, 42)
+    assert stored(home) == before and not any("ferkel" in one for n in range(w.claude.reads) for one in texts(w, n))
+
+
+def test_no_sentence_denies_what_claude_has_read(home: Household, small: Small) -> None:
+    small.ill = ("ferkel", "Ferkel")
+    denies = "nicht an Claude"
+    w = guarded(raw("", act("mitdenken", text="Ferkel")))
+    assert denies in say(home, PIG, w, 1)
+    assert "mitdenken?" in say(home, "ja", w, 2)
+    said = say(home, "ja", w, 3)
+    assert "Dazu frage ich Claude jetzt nicht." in said and denies not in said and w.claude.reads == 1
+    restart()
+    assert denies in say(home, "plane ferkel am 5.3.", w, 20)  # null control: nothing is released
+
+
+@pytest.mark.parametrize("before", ["nothing", "late", "crossed"])
+def test_an_order_with_nothing_to_release_is_not_in_the_talk(home: Household, small: Small, before: str) -> None:
+    w, at, knew = guarded(), 1, None
+    say(home, "und dann die tapeten", w, at)
+    if before != "nothing":
+        say(home, PIG, w, 2)
+        at = 15 if before == "late" else 3
+    if before == "crossed":
+        knew = Knew(home.now, lambda made: made + 1, lambda number: None)
+    assert say(home, "frag Claude", w, at + 1, knew=knew) != "Gut." and w.claude.reads == 1
+    say(home, "und der teppich", w, at + 2)
+    assert w.claude.reads == 2 and "und dann die tapeten" in str(texts(w))
+    assert not any("frag" in one or "zeigen könnte" in one or "noch einmal" in one for one in texts(w))
+    assert (GAP_TEXT in texts(w)) == (before != "nothing")
 
 
 def test_a_release_that_claude_has_not_answered_still_counts(home: Household, small: Small) -> None:

@@ -681,18 +681,19 @@ def undone_on_error(conn: sqlite3.Connection, member_id: int) -> Iterator[None]:
         raise
 
 
-# ---- "Soll ich trotzdem Claude fragen?" ----------------------------------------------------------------------------
+# ---- "Soll ich Claude trotzdem fragen?" ----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, repr=False)
 class Held:
     """A message that only the small model keeps on this device, so this parent may release it. `at`: when it was
     written, and when moss has asked. `by_yes`: a yes releases it. If not, something else waits for the yes, and only
-    the command `frag Claude` does."""
+    the command `frag Claude` does. `thought`: after a no it offers to keep the message as a thought, where moss can."""
 
     text: str
     at: int
     by_yes: bool
+    thought: Callable[[int], str | None] | None = None
 
 
 _held: dict[int, Held] = {}  # only in memory: the text is in no file

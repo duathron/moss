@@ -129,6 +129,10 @@ def is_released(member_id: int, text: str, now: int) -> bool:
     return any(one_form(one.text) == one_form(text) for one in turns)
 
 
+def has_released(member_id: int, now: int) -> bool:
+    return any(one is not None and one.is_released for one in _so_far(member_id, now))
+
+
 def end_releases(member_id: int, now: int) -> tuple[str, ...]:
     """After `zurück` and `Vergiss …`: what was released is a gap. These texts stay here again."""
     turns = _so_far(member_id, now)

@@ -133,8 +133,8 @@ of a visit to the doctor, because the parents want to see it there. It never goe
 - If a small language model answers at `~/.config/moss/modell/socket` on the same device, moss asks it two things. Behind
   the word lists: has this text to stay here, because it is about someone's health or says who looks after a child? A yes
   keeps it from Claude, a no changes nothing, and moss does not say which of the two it was. It does not find all of
-  them. If only this model keeps a message here, moss asks whether Claude may read it all the same, and a yes of the
-  parent who wrote it, or `frag Claude`, lets this one message go, for the talk of that day. What the word lists and
+  them. If only this model keeps a message here, moss says that it has noted nothing and asks whether Claude may
+  read it all the same. A yes of the parent who wrote it, or `frag Claude`, lets this one message go, for the talk of that day. What the word lists and
   the other fixed rules find is not asked about and never goes. The model also says what a message means that Claude
   does not read. It never decides for a parent, and without it all is as before.
 - Before a new plan (`plane ...`) goes to Claude, moss asks about words in its title that the filter does not know: an

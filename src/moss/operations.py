@@ -652,8 +652,7 @@ MEANS: Final[dict[str, str]] = {
     "annehmen": "Der Vorschlag gilt.",
     "ablehnen": "Der Vorschlag fällt weg.",
     "behalten": "Der Gedanke bleibt stehen.",
-    "erinnern": "Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt. Ohne zeit kommt sie um 08:00. "
-    "Soll sie heute kommen und ist es schon später, frag nach der Uhrzeit.",
+    "erinnern": "Eine neue Erinnerung. person bekommt sie, ohne Angabe wer schreibt. Ohne zeit kommt sie um 08:00.",
     "merken": "Ein Gedanke ohne Tag, der nicht verloren gehen soll.",
     "abwesend": "Jemand ist weg, vom tag an und bis zum Tag in bis.",
     "ergänzen": "Ein neuer Schritt in einem Plan, der schon läuft. tag nur, wenn einer genannt ist.",

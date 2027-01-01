@@ -492,6 +492,7 @@ def read(raw: str, made: Request, desk: Desk) -> Talk | None:
     changed: list[tuple[dict, int]] = []  # an absence nobody has named, and its number
     wanted = data["vorschlag"]
     for one in wanted[:MOST_ACTS]:
+        one = _in_the_evening(one, made, desk)
         act = _lost_time(one, wanted, made, known, desk.now) or _act(one, made, desk, known)
         if isinstance(act, Act) and act.name in _NEW and not _is_wanted(made, known):
             dropped.append(f"{act.name}: nobody has asked")
@@ -651,6 +652,27 @@ def _shape(raw: str) -> dict | None:
     return data
 
 
+def _in_the_evening(one: dict, made: Request, desk: Desk) -> dict:
+    """ "am freitag abend", without an hour: the usual one of `parse`, unless it is over already."""
+    if one["art"] != "erinnern" or one["zeit"] or not one["tag"]:
+        return one
+    told = next((text for text in (made.read[0], *made.waiting) if _speaks_of_a_time(text, desk.now)), "")
+    if when.read(told, desk.now).times or not (parts := _parts_of_the_day(told)) or not parts <= {*parse._EVENING}:
+        return one
+    at, day = time(*(parse._default_clock("abends") or ())), _read_day(one["tag"], made.filtered, desk)
+    is_over = day is not None and datetime.combine(day, at, TZ).timestamp() <= desk.now
+    return one if is_over else {**one, "zeit": f"{at:%H:%M}"}
+
+
+def _speaks_of_a_time(text: str, now: int) -> bool:
+    said = when.read(text, now)
+    return bool(said.times) or said.is_time_open
+
+
+def _parts_of_the_day(text: str) -> set[str]:
+    return {*re.findall(r"\w+", text.lower())} & {*parse._PARTS}
+
+
 def _lost_time(one: dict, wanted: Sequence[dict], made: Request, known: talk_check.Known, now: int) -> str | None:
     """A reminder without a time gets its usual one, but not if the parent has said a time that no operation has, in
     this message or in one that moss has asked back about. "morgen früh" is that usual one."""
@@ -662,7 +684,7 @@ def _lost_time(one: dict, wanted: Sequence[dict], made: Request, known: talk_che
         return any(given.isdisjoint(f"{at:%H:%M}" for at in some) for some in said.times)
 
     def is_open(text: str, said: when.Read) -> bool:
-        parts = {*re.findall(r"\w+", text.lower())} & {*parse._PARTS}
+        parts = _parts_of_the_day(text)
         return said.is_time_open and not (parts and parts <= {*parse._MORNING})
 
     if is_lost(known.new):
@@ -670,8 +692,8 @@ def _lost_time(one: dict, wanted: Sequence[dict], made: Request, known: talk_che
     if known.new.times or known.new.is_time_open:
         return "without zeit" if is_open(made.read[0], known.new) else None
     for text in made.waiting:
-        said = when.read(text, now)
-        if said.times or said.is_time_open:  # the latest one counts
+        if _speaks_of_a_time(text, now):  # the latest one counts
+            said = when.read(text, now)
             return "without zeit" if is_lost(said) or is_open(text, said) else None
     return None
 

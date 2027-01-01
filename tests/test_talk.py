@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import date
+from datetime import date, time
 from functools import partial
 from typing import Any
 
@@ -771,6 +771,21 @@ def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> No
     days = [(one.first_on, one.last_on) for one in keep.absences(home.conn, home.writer, first, date.max)
             if one.member_id == home.writer]  # fmt: skip
     assert days == [(first, date(2027, 2, 19)), (date(2027, 3, 1), date(2027, 3, 2))]
+
+
+def test_an_evening_without_an_hour_is_six_o_clock(home: Household) -> None:
+    for message, day, at in (
+        ("erinner mich am freitag abend an den kuchen", "05.02.2027", time(18)),
+        ("erinner mich am freitag abend um 8 an den kuchen", "05.02.2027", "zeit left out"),
+        ("erinner mich am freitag mittag an den kuchen", "05.02.2027", "without zeit"),
+        ("erinner mich heute abend an den kuchen", "02.02.2027", "without zeit"),  # it is 20:15, so moss asks
+        ("erinner mich am freitag früh an den kuchen", "05.02.2027", time(8)),
+    ):
+        found = checked(home, message, raw("", act("erinnern", tag=day, text="Kuchen")))
+        if isinstance(at, str):
+            assert (found.acts, found.dropped[0]) == ((), f"erinnern: {at}"), message
+        else:
+            assert [one.at for one in found.acts] == [at], message
 
 
 def test_something_new_is_wanted_by_the_parent(home: Household) -> None:

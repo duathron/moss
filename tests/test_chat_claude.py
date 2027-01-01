@@ -673,7 +673,8 @@ def test_who_is_away_names_the_absence(home: Household) -> None:
     [
         ("denk samstag an die blumen", "06.02.2027", "am Sa 06.02. um 08:00 Uhr: „Blumen“. Passt das?"),
         ("denk heute an die blumen", "02.02.2027", WHAT_HOUR_TEXT),  # it is evening
-        ("denk morgen abend an die blumen", "03.02.2027", WHAT_HOUR_TEXT),
+        ("denk morgen abend an die blumen", "03.02.2027", "am Mi 03.02. um 18:00 Uhr: „Blumen“. Passt das?"),
+        ("denk morgen mittag an die blumen", "03.02.2027", WHAT_HOUR_TEXT),
     ],
 )
 def test_a_reminder_without_a_time_comes_at_eight(home: Household, message: str, day: str, told: str) -> None:
@@ -694,7 +695,8 @@ def test_a_time_that_the_parent_has_said_is_not_replaced(home: Household, has_ki
     ("before", "asked", "zeit", "told"),
     [
         ("denkst du um 18 uhr mit an den kuchen", "An welchem Tag?", None, WHAT_HOUR_TEXT),
-        ("denkst du abends mit an den kuchen", "An welchem Tag?", None, WHAT_HOUR_TEXT),
+        ("denkst du mittags mit an den kuchen", "An welchem Tag?", None, WHAT_HOUR_TEXT),
+        ("denkst du abends mit an den kuchen", "An welchem Tag?", None, "um 18:00 Uhr: „Kuchen“. Passt das?"),
         ("denkst du um 18 uhr mit an den kuchen", "An welchem Tag?", "18:00", "um 18:00 Uhr: „Kuchen“. Passt das?"),
         ("denkst du morgens mit an den kuchen", "An welchem Tag?", None, "um 08:00 Uhr: „Kuchen“. Passt das?"),
         ("um 18 uhr hab ich den kuchen gegessen", "Lecker.", None, "um 08:00 Uhr: „Kuchen“. Passt das?"),  # it is over

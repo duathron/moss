@@ -61,6 +61,7 @@ GATHERED_LEFT_OUT = {
     "later": "a thought that waits until Sunday; `merken` keeps it at once",
     "care": "who looks after a child never goes out",
     "goes": "the same",
+    "talk": "what Claude proposed itself",
 }
 
 

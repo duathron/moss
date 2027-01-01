@@ -361,6 +361,22 @@ def _ended(text: str) -> str:
 
 def _claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loose: bool) -> str | None:
     """`loose`: "Schwimmen macht Jonas" may be about a step too, so everything else comes first."""
+    if (meant := _meant(conn, member_id, text, now, loose=loose)) is None:
+        return None
+    said, things = meant
+    if said.who == "?":
+        return _who_text(conn, member_id, said, things, now)
+    return (_not_any_more if said.is_not else _ask)(conn, member_id, said, things, now)
+
+
+def is_said(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
+    """Who goes to an appointment that moss knows, or the question who does. Changes nothing."""
+    return (
+        _offered(conn, member_id, text, now) is not None or _meant(conn, member_id, text, now, loose=False) is not None
+    )
+
+
+def _meant(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loose: bool):
     if keep.other_parent(conn, member_id) is None or not memory.lists_intact(conn):
         return None
     family = _family(conn, member_id)
@@ -377,11 +393,7 @@ def _claim(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, loo
         return None  # it may be the answer to a question of a plan
     things = _things(conn, member_id, said, family, now)
     things = [one for one in things if not chat_plans._is_health(conn, member_id, one.title, asks=False)]
-    if not things:
-        return None
-    if said.who == "?":
-        return _who_text(conn, member_id, said, things, now)
-    return (_not_any_more if said.is_not else _ask)(conn, member_id, said, things, now)
+    return (said, things) if things else None
 
 
 def claim(

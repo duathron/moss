@@ -34,7 +34,7 @@ YES: Final = frozenset({"ja", "Ja", "JA", "ja.", "Ja.", "JA.", "ja!", "Ja!", "JA
 NO: Final = frozenset({"nein", "Nein", "NEIN", "nein.", "Nein.", "NEIN.", "nein!", "Nein!", "NEIN!"})
 _YES_WORDS: Final = frozenset("ja jo jep jup passt genau richtig stimmt ok okay 👍 ✅".split())
 _NO_WORDS: Final = frozenset(("nein", "nee", "ne", "nö", "doch nicht", "lieber nicht", "👎", "❌"))
-_BESIDE_JA: Final = frozenset("bitte gern gerne genau klar passt danke".split())
+_BESIDE_JA: Final = frozenset("bitte gern gerne genau klar passt danke mach mache".split())
 _BESIDE_NO: Final = frozenset(("danke",))
 # What "Passt das so?" invites. A "nicht" never stands in a yes: the message has to be one of these from end to end.
 _FITS: Final = r"(?:das |es |so )?(?:passt|stimmt)"
@@ -87,6 +87,28 @@ _STEP: Final[dict[str, EntryOutcome]] = {
 }
 
 
+@dataclass(frozen=True, repr=False)
+class Agreed:
+    """What the yes to a proposal of Claude did (`agreed.carry`). `done`: a line for each operation, empty if nothing
+    was changed: then `differs` says what is not any more as it was, or nothing if it did not work. `can_go_back`:
+    `zurück` takes at least one of them back. `stays`: what it does not, with the command that helps, and `way_out`
+    these commands alone. `entered`: the appointment for the calendar. `accepted`: the number of the one proposal that
+    was accepted, if that was all."""
+
+    done: tuple[str, ...] = ()
+    differs: tuple[str, ...] = ()
+    can_go_back: bool = False
+    stays: tuple[str, ...] = ()
+    way_out: tuple[str, ...] = ()
+    entered: tuple[keep.Done, ...] = ()
+    accepted: int | None = None
+    is_final: bool = False
+
+
+# Given by `chat`, because what an operation is stands above this file.
+type Carry = Callable[[sqlite3.Connection, int, memory.Proposed, int], Agreed]
+
+
 @dataclass(frozen=True)
 class Answer:
     """`action`: what the answered short question was about. `lost`: what this message left unanswered and therefore
@@ -107,7 +129,8 @@ class Answer:
 
     `unsure`: an "ok" where only a `ja` counts. Nothing is done and the question still waits. `for_member`: the other
     parent, who gets what was saved. `chosen`: what became of the things that were picked, see `choose`. `saved_id`: the
-    number of what was saved.
+    number of what was saved. `agreed`: what the yes to a proposal of Claude did, `proposed`: that proposal, whatever
+    the message said.
     """
 
     outcome: Outcome | EntryOutcome
@@ -127,6 +150,8 @@ class Answer:
     chosen: tuple[keep.Chosen, ...] = field(default=(), compare=False, repr=False)
     saved_id: int | None = field(default=None, compare=False, repr=False)
     is_private: bool = field(default=False, compare=False)
+    agreed: Agreed | None = field(default=None, compare=False, repr=False)
+    proposed: memory.Proposed | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -193,7 +218,8 @@ def _is_unseen(conn: sqlite3.Connection, member_id: int, number: int, now: int) 
     return memory.marker(conn, f"shown-{member_id}-{number}") is None
 
 
-def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Answer:
+def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, carry: Carry | None = None) -> Answer:
+    """`carry`: carries out a proposal of Claude, in this transaction. Without it a yes to one does nothing."""
     has_lapsed = False
     conn.execute("BEGIN IMMEDIATE")  # outside the try: a busy database raises before any transaction exists
     try:
@@ -245,6 +271,12 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
                 result = Answer("kept", None, asked.action)
             elif asked.options:  # `choose` is the way to a yes
                 result = Answer("entry_failed", None, asked.action)
+            elif asked.gathered is not None and isinstance(asked.gathered.content, memory.Proposed):
+                if carry is None:
+                    result = Answer("entry_failed", None, asked.action)
+                else:
+                    agreed = carry(conn, member_id, asked.gathered.content, now)
+                    result = Answer("carried_out", None, asked.action, agreed=agreed)
             elif asked.gathered is not None:
                 done = keep.carry_out(conn, member_id, asked.gathered, now)
                 result = Answer("carried_out", None, asked.action, done=done)
@@ -282,6 +314,9 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
             else:
                 result = Answer("dropped", None)
             result = replace(result, about="alarm")
+        if question is not None and question.gathered is not None:
+            content = question.gathered.content
+            result = replace(result, proposed=content if isinstance(content, memory.Proposed) else None)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:  # a stop can come right after the COMMIT
@@ -289,6 +324,7 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Ans
         raise
     if (
         has_lapsed
+        or result.agreed is not None
         or result.outcome == "forgotten"
         or (result.done is not None and result.done.kind in ("forget", "care"))
     ):
@@ -353,7 +389,11 @@ def _unsure(conn: sqlite3.Connection, member_id: int, said: Said, now: int) -> A
     offered, question = _open(conn, member_id)
     if question is not None:
         gathered = None if question.gathered is None else question.gathered.kind
-        if said.yes and "forget" in (question.action, gathered) and _is_alive(question.asked_at, now):
+        content = None if question.gathered is None else question.gathered.content
+        is_final = "forget" in (question.action, gathered) or (
+            isinstance(content, memory.Proposed) and content.is_final
+        )
+        if said.yes and is_final and _is_alive(question.asked_at, now):
             about, entry_id, step_id = _subject(conn, member_id, question)
             return Answer("unsure", None, "forget", about=about, entry_id=entry_id, step_id=step_id)
     elif offered is not None and receipt.came_between(conn, member_id, offered[2], now):
@@ -446,6 +486,13 @@ def thoughts_asked_about(conn: sqlite3.Connection, member_id: int, *, for_both: 
     if question is None or question.gathered is None or question.gathered.kind != "thoughts":
         return ()
     return tuple(map(str, question.gathered.content or ())) if question.gathered.for_both is for_both else ()
+
+
+def asks_about_a_talk(conn: sqlite3.Connection, member_id: int) -> memory.Proposed | None:
+    """What Claude has proposed last, also if its ten minutes are over. Changes nothing."""
+    question = _open(conn, member_id)[1]
+    content = None if question is None or question.gathered is None else question.gathered.content
+    return content if isinstance(content, memory.Proposed) else None
 
 
 def asks_about_thoughts(conn: sqlite3.Connection, member_id: int) -> bool:

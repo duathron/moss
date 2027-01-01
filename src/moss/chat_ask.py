@@ -1508,6 +1508,13 @@ def _answer(reader: _Reader, text: str) -> str | None:
     return _shoe_text(reader, query) if form is _SHOE else _stock_text(reader, rest, query, counted=form is _HOW_MUCH)
 
 
+def has_not_found(reply: str) -> bool:
+    """Is this answer only that there is nothing by the name of the question?"""
+    texts = (NOTHING_ABOUT_TEXT, NOTHING_AHEAD_TEXT, NO_OPEN_STEP_TEXT, NOTHING_OF_IT_TEXT)
+    first = reply.partition("\n")[0]  # below it may stand how far the calendar goes
+    return any(first.startswith(head) and first.endswith(end) for head, end in (one.split("{name}") for one in texts))
+
+
 def claim(
     conn: sqlite3.Connection,
     member_id: int,

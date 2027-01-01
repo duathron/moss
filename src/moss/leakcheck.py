@@ -18,6 +18,7 @@ import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterator, Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import IO, Final, Self, cast
 
@@ -119,6 +120,7 @@ def _text(data: bytes) -> str:
 # ---------------------------------------------------------------- folding, terms, candidates
 
 
+@lru_cache(maxsize=4096)  # only single characters are kept, no text
 def _fold_char(char: str) -> str:
     out: list[str] = []
     for part in unicodedata.normalize("NFKD", char):
@@ -147,7 +149,7 @@ def _fold_lines(text: str) -> tuple[str, list[int]]:
 
 
 def fold(text: str) -> str:
-    return _fold_lines(text)[0]
+    return "".join(map(_fold_char, text))
 
 
 def normalize_term(term: str) -> str:

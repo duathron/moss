@@ -133,6 +133,12 @@ def claim(
     return _ask(conn, member_id, *found, now) if isinstance(found, tuple) else found
 
 
+def is_order(text: str, now: int) -> bool:
+    """ "Ich bin 12. bis 14.3. weg", with days that are clear."""
+    away = _AWAY.fullmatch(" ".join(text.split()))
+    return away is not None and isinstance(_days(away[1], now), tuple)
+
+
 # ---- both, or the other one --------------------------------------------------------------------------------------
 
 

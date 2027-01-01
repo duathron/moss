@@ -753,6 +753,14 @@ _FORGET_THAT: Final = re.compile(
 )
 
 
+def lets_go(typed: str) -> bool:
+    """The forms of `not_any_more` and of `plane das privat`. Decided by the text alone."""
+    folded = thinking._fold(typed)
+    text = " ".join(re.findall(r"\w+", folded))
+    forms = (_NOT_ANY_MORE.fullmatch(text), _FORGET_THAT.fullmatch(text), _PLAN_THAT.match(folded))
+    return any(form is not None for form in forms)
+
+
 def not_any_more(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:
     """`zurück` or "nein" right after the order, and "vergiss das" also below another reply that says it still waits:
     there the other two are about that reply. With its words it goes at any time, see `chat_known.ask_to_forget`."""

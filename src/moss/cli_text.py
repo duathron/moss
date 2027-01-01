@@ -119,10 +119,11 @@ FIRST_CONTACT_TEXT = below(
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
-    "Was ich nicht selbst verstehe oder wobei ich weiterdenken soll, liest Claude, ein "
-    "Sprachmodell von Anthropic in den USA. Namen, die ich kenne, ersetze ich vorher durch "
-    "Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. Gespeichert wird nur, was "
-    "du mit ja bestätigst."
+    "Was kein fester Befehl ist oder wobei ich weiterdenken soll, liest Claude, ein "
+    "Sprachmodell von Anthropic in den USA. Dazu schicke ich unser Gespräch von heute, was bei "
+    "euch offen ist und die Termine der nächsten 30 Tage. Namen, die ich kenne, ersetze ich vorher "
+    "durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. Gespeichert wird nur, "
+    "was du mit ja bestätigst."
 )
 
 PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
@@ -266,7 +267,11 @@ UNDONE_TEXTS = {
     "care": "Nichts geändert.",
     "goes": "Nichts geändert.",
     "enter": "Eingetragen ist nichts.",
+    "talk": "Davon ist nichts gespeichert.",
 }
+NOT_CHANGED_TEXT = "Darum habe ich nichts geändert. Schreib mir kurz, was jetzt gelten soll."
+KEEP_REST_TEXT = "Noch nicht gespeichert: {what}. Soll ich mir das merken?"
+NOT_AGREED_TEXT = "Den Vorschlag von eben habe ich nicht gespeichert."  # above the reply to a command instead of a yes
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."
 NOT_TOUCHED_TEXT = "Das hat sich inzwischen geändert, ich lasse es so: {left}."

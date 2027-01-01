@@ -62,6 +62,16 @@ def _is_thanks(words: list[str]) -> bool:
     return not _THANKS.isdisjoint(words) and {*words} <= _BESIDE_THANKS
 
 
+def is_polite(text: str) -> bool:
+    return _polite(chat_plans._words(text)) is not None
+
+
+def is_greeting(text: str) -> bool:
+    """A hello, "bin wieder da" or "was kannst du", and nothing else."""
+    said = " ".join(chat_plans._words(text))
+    return any(form.fullmatch(said) for form in (_BACK, _WHAT_YOU_DO, _DAY_HELLO, _HELLO))
+
+
 def _polite(words: list[str]) -> str | None:
     """To thanks and a goodbye. They mean the same whatever moss has asked."""
     said = " ".join(words)

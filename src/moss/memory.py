@@ -94,7 +94,7 @@ Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
-GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes", "enter"]
+GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes", "enter", "talk"]
 Action = Literal["activate", "forget", "choice"] | StepAction | GatheredKind
 OptionAction = Literal["done", "drop", "move", "wait", "take", "give", "forget", "stock", "did"]
 UndoAction = Literal[
@@ -354,12 +354,33 @@ class Entering:
 
 
 @dataclass(frozen=True, repr=False)
+class Left:
+    """Something of the talk that is not stored. `is_own`: the parent has named it, else it is about a thing of moss."""
+
+    text: str
+    is_own: bool
+
+
+@dataclass(frozen=True, repr=False)
+class Proposed:
+    """What Claude has proposed, for one yes to all of it. `acts` as `operations.pack` writes them, `lines` as the
+    parent has read them. `is_final`: something in it cannot be taken back. `lapses`: what would be lost without a yes,
+    `rest`: what was open beside it already."""
+
+    acts: str
+    lines: tuple[str, ...]
+    is_final: bool
+    lapses: tuple[Left, ...] = ()
+    rest: tuple[Left, ...] = ()
+
+
+@dataclass(frozen=True, repr=False)
 class Gathered:
     """`content` is None once the ten minutes are over (`clear_gathered`): the kind says which one it was. `for_both`:
     these `thoughts` are something done, and after the yes the other parent reads them too."""
 
     kind: GatheredKind
-    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | Entering | None
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | Entering | Proposed | None
     for_both: bool = False
 
 
@@ -371,6 +392,7 @@ _GATHERED: Final[dict[str, Any]] = {
     "forget": Gone,
     "goes": AskedGoes,
     "enter": Entering,
+    "talk": Proposed,
 }
 
 
@@ -1866,7 +1888,7 @@ def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, 
     # `astuple` goes all the way down: lists of lists of numbers, days and words
     plain = astuple(replace(gathered, content=content))[1]
     whole = {_FOR_BOTH: plain} if gathered.for_both else plain
-    stored = None if content is None else json.dumps(whole, default=date.isoformat, ensure_ascii=False)
+    stored = None if content is None else json.dumps(whole, default=_iso_text, ensure_ascii=False)
     with _transaction(conn):
         _drop_questions(conn, member_id)
         conn.execute(
@@ -1874,6 +1896,10 @@ def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, 
             (member_id, gathered.kind, question.asked_at, stored),
         )
     return True
+
+
+def _iso_text(value: date | time) -> str:
+    return value.isoformat()
 
 
 def _in_form(content: Any) -> Any:
@@ -1910,7 +1936,7 @@ def _unpacked(value: Any, hint: Any) -> Any:
     if is_dataclass(hint) and isinstance(hint, type):
         hints = get_type_hints(hint)
         return hint(*(_unpacked(one, hints[f.name]) for one, f in zip(value, fields(hint), strict=True)))
-    return date.fromisoformat(value) if hint is date else value
+    return hint.fromisoformat(value) if hint in (date, time) else value
 
 
 def _to_gathered(row: tuple[Any, ...]) -> Question:

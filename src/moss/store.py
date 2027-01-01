@@ -716,6 +716,17 @@ BEGIN SELECT RAISE(ABORT, 'entry status path'); END""",
         "INSERT INTO gathered SELECT * FROM gathered_before",
         "DROP TABLE gathered_before",
     ),
+    (  # version 23 (part W13-2): what Claude has proposed waits for the yes like every question, as one more kind
+        "ALTER TABLE gathered RENAME TO gathered_before",
+        """CREATE TABLE gathered (
+  member_id INTEGER PRIMARY KEY REFERENCES member(id),
+  kind TEXT NOT NULL CHECK (kind IN ('thoughts', 'later', 'away', 'care', 'forget', 'goes', 'enter', 'talk')),
+  asked_at INTEGER NOT NULL CHECK (asked_at BETWEEN 0 AND 253402300799),
+  content TEXT CHECK (content IS NULL OR length(content) BETWEEN 1 AND 100000)
+) STRICT""",
+        "INSERT INTO gathered SELECT * FROM gathered_before",
+        "DROP TABLE gathered_before",
+    ),
 )
 
 

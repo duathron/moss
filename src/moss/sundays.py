@@ -291,13 +291,10 @@ def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: 
     """`settling.take`, with the questions of a Sunday and the commands of this file before it."""
     text = " ".join(chat_plans._words(typed))
     is_command = missed(typed) is not None or any(form.match(text) for form in (_OVERVIEW, _TURNED, _SETTING))
-    is_alone = _ALONE.fullmatch(text) is not None and "?" not in typed
-    if was.evening in _STEPS and not is_command:  # only the words that the question has offered, nothing around them
-        may_count = is_alone or (not was.has_other and _OFFERED.fullmatch(text) is not None)
-        step = _step(was.evening, typed) if may_count else None
-        if step is not None:
-            with memory._transaction(conn):
-                return _take(conn, member_id, was.evening, step, now)
+    is_alone = _is_alone(typed)
+    if was.evening in _STEPS and (step := _evening_step(typed, was)) is not None:
+        with memory._transaction(conn):
+            return _take(conn, member_id, was.evening, step, now)
     open_one = was.evening or was.topic
     if is_alone and open_one in _STEPS and _step(open_one, typed) is None:  # "zu viel" to "zu früh oder zu spät?"
         return Reply(settling._again(conn, member_id, open_one, now))
@@ -312,6 +309,35 @@ def answer(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: 
     return settling.take(conn, member_id, typed, now, was) if said is None else said
 
 
+def _is_alone(typed: str) -> bool:
+    return _ALONE.fullmatch(" ".join(chat_plans._words(typed))) is not None and "?" not in typed
+
+
+def _evening_step(typed: str, was: Before) -> int | None:
+    """To the question of this evening only the words that it has offered, nothing around them."""
+    text = " ".join(chat_plans._words(typed))
+    if was.evening not in _STEPS or missed(typed) is not None:
+        return None
+    if any(form.match(text) for form in (_OVERVIEW, _TURNED, _SETTING)):
+        return None
+    may_count = _is_alone(typed) or (not was.has_other and _OFFERED.fullmatch(text) is not None)
+    return _step(was.evening, typed) if may_count else None
+
+
+def is_answer(typed: str, was: Before) -> bool:
+    """Would `answer` read this as one of a question of a Sunday? Changes nothing."""
+    open_one = was.evening or was.topic
+    if _evening_step(typed, was) is not None or (_is_alone(typed) and open_one in _STEPS):
+        return True
+    return was.topic in _STEPS and _step(was.topic, typed) is not None
+
+
+def is_setting(typed: str) -> bool:
+    """`Einspielen`, `Vorschläge: weniger`, `Vorlauf: später`. Decided by the text alone."""
+    text = " ".join(chat_plans._words(typed))
+    return "?" not in typed and (_OVERVIEW.fullmatch(text) is not None or _setting(text) is not None)
+
+
 def _command(conn: sqlite3.Connection, member_id: int, typed: str, text: str, now: int) -> Reply | None:
     """`Einspielen`, `Vorschläge: weniger`, `Vorlauf: später`, `Gefehlt: ...`: at any time, whatever is asked."""
     if (said := missed(typed)) is not None:  # first of all, also as a question: it never goes to Claude
@@ -320,19 +346,24 @@ def _command(conn: sqlite3.Connection, member_id: int, typed: str, text: str, no
         return None
     if (shown := _OVERVIEW.fullmatch(text)) is not None:
         return Reply(overview(conn, member_id, now)) if shown["again"] is None else _begin_again(conn, member_id, now)
+    if (found := _setting(text)) is None:
+        return None
+    topic, step, count = found
+    return _take(conn, member_id, topic, step, now) if count is None else _take_amount(conn, member_id, count, now)
+
+
+def _setting(text: str) -> tuple[Topic, int, int | None] | None:
+    """What is set, by which step or to which number."""
     found = _TURNED.fullmatch(text) or _SETTING.fullmatch(text)
     if found is None:
         return None
     topic: Topic = "lead" if found["what"] == "vorlauf" else "amount"
     if topic == "amount" and found["said"] in _COUNTS:
-        return _take_amount(conn, member_id, _COUNTS[found["said"]], now)
+        return topic, 0, _COUNTS[found["said"]]
     word = found["said"]
     if topic == "lead":  # "mehr Vorlauf"
         word = {"mehr": "frueher", "weniger": "spaeter"}.get(word, word)
-    for step, form in _STEPS[topic].items():
-        if form.fullmatch(word):
-            return _take(conn, member_id, topic, step, now)
-    return None
+    return next(((topic, step, None) for step, form in _STEPS[topic].items() if form.fullmatch(word)), None)
 
 
 def missed(typed: str) -> str | None:

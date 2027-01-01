@@ -255,6 +255,9 @@ _SPOKEN: Final = (
     chat_plans.WHICH_ONE_TEXT,
     chat_wait.HOW_TEXT,
     chat_wait.UNREAD_DAY_TEXT,
+    cli_text.NOT_AGREED_TEXT,
+    cli_text.NOT_CHANGED_TEXT,
+    cli_text.KEEP_REST_TEXT,
     settling.FAMILY_TEXT,
     settling.HEAD_TEXT,
     settling.TIME_TEXT,
@@ -275,6 +278,12 @@ _SPOKEN: Final = (
 )
 _SHOWN: Final = {HELP_TEXT: "(die Hilfe)", HELP_ALL_TEXT: "(die Hilfe)", CLAUDE_NOTICE: ""}  # too long for an entry
 _SENTENCES: Final = re.compile(r"\n|(?<=[^\W\d][.?!])\s+")  # not behind the number in "am 5. Juli"
+
+
+def free_answer(does: Iterable[str]) -> str:
+    """What stands in the file for an answer of Claude: never its words, only what it would do after a yes."""
+    kinds = ", ".join(dict.fromkeys(does))
+    return f"(freie Antwort, Vorschlag: {kinds})" if kinds else "(freie Antwort)"
 
 
 def _texts_in(value: object) -> Iterator[str]:
@@ -691,8 +700,17 @@ def offer_again(conn: sqlite3.Connection, member_id: int, thoughts: tuple[str, .
     return ONCE_MORE_TEXT.format(thoughts=", ".join(map(quote, thoughts)))
 
 
+def _said(typed: str) -> str:
+    return " ".join(w for w in chat_plans._words(one_form(typed)) if w not in chat_plans._PARTICLES)
+
+
+def is_about(typed: str) -> bool:
+    """Is this message a command of this file? Decided by the text alone."""
+    return any(form.fullmatch(_said(typed)) for form in (_SHOW, _SWITCH, _REPORT))
+
+
 def _claimed(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Reply | None:
-    said = " ".join(w for w in chat_plans._words(one_form(typed)) if w not in chat_plans._PARTICLES)
+    said = _said(typed)
     switch, report = _SWITCH.fullmatch(said), _REPORT.fullmatch(said)
     info = receipt.LastText("info", now)
     if switch is not None and "?" not in typed:

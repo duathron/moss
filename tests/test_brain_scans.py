@@ -588,4 +588,8 @@ def test_hold_null_control_the_real_check_is_removed() -> None:
     files = real_sources()
     changed = files["chat.py"].replace("held = chat_facts.hold(", "held = chat_facts.claim(")
     assert changed != files["chat.py"]
-    assert calls_past_the_hold(files | {"chat.py": changed}) == {*WITHOUT_HOLD, ("chat.py", "_understood_text")}
+    assert calls_past_the_hold(files | {"chat.py": changed}) == {
+        *WITHOUT_HOLD,
+        ("chat.py", "_understood_text"),
+        ("chat.py", "_talk_with_claude"),
+    }

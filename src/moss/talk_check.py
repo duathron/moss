@@ -8,7 +8,7 @@ must not say that something is stored, sent or done.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Final
@@ -188,8 +188,27 @@ def claims(text: str, said: Iterable[str], *, reminds: bool) -> bool:
     return False
 
 
-def fault_of(text: str, known: Known, days: Iterable[date], times: Iterable[time], *, reminds: bool) -> str | None:
-    """Why the text of an answer cannot be shown, None if it can. `days` and `times`: of the operations beside it."""
+# Where somebody can be reached: as the filter calls it, or a number that it has let pass
+_CONTACT: Final = re.compile(
+    r"(?<!\w)(?:TELEFON|EMAIL|LINK|ADRESSE|KENNZEICHEN|KENNNUMMER)_[1-9]\d*|(?<![\w.])(?:\+|00?)[1-9][\d /()-]{4,}\d"
+)
+
+
+def fault_of(
+    text: str,
+    known: Known,
+    days: Iterable[date],
+    times: Iterable[time],
+    *,
+    reminds: bool,
+    written: Callable[[str], str] = lambda placeholder: placeholder,
+) -> str | None:
+    """Why the text of an answer cannot be shown, None if it can. `days` and `times`: of the operations beside it.
+    `written`: what a placeholder stands for. A number or an address out of the title of an appointment, which somebody
+    else may have written, never stands there as the word of moss."""
+    for one in _CONTACT.findall(text):
+        if not any(one in own or written(one) in own for own in known.own):
+            return "contact"
     said_days = {day for one in known.said for some in written_days(one, known.today) for day in some}
     said_days |= {*days, *known.days, known.today}
     if not known.is_day_open and any(not some & said_days for some in written_days(text, known.today)):

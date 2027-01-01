@@ -44,6 +44,10 @@ HOMES: dict[str, set[tuple[str, str]]] = {
         ("feedback.py", "_may_i"),  # only the offer to keep the last message as a thought; it comes back afterwards
     },
 }
+# what the yes to a proposal of Claude calls, by the names of the table of operations: `agreed.carry` alone uses it, and
+# only `confirm.answer` calls that (`test_chat_claude`)
+for _name in ("activate", "reject", "carry_out", "carry_out_options"):
+    HOMES[_name].add(("agreed.py", ""))
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 CHAT_MODULES |= {"chat_match.py", "chat_dates.py"}
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")

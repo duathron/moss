@@ -3722,6 +3722,9 @@ _QUIET: Final = re.compile(  # beside the words of `thinking._SECRET`
     r"|(?:weiter)?sagen|(?:weiter)?erzaehl\w*)\b"
     r"|\bohne dass (?:\S+ ){1,4}(?:be?merk\w*|merk(?:en|t)|weiss|wissen|erfaehrt|erfahren|sieht|sehen|mitbek\w*"
     r"|mitkrieg\w*)\b"
+    # whoever it is that shall not hear of it: "erzähl jonas nichts davon", "das soll mama nicht lesen"
+    r"|\b(?:erzaehl|erzahl|verrat|petz|plauder)\w* (?:\S+ ){0,4}nichts?\b"
+    r"|\b(?:muss|soll\w*|darf|braucht?) (?:\S+ ){1,3}nichts? (?:\S+ )?(?:hoeren|lesen)\b"
     r"|\bgeht (?:\S+ ){0,2}nur mich\b|\bgeht (?:\S+ ){1,3}nichts an\b"
     r"|\bnicht fuer (?:ihn|(?:den |meinen )?(?:mann|papa)|(?:die |meine )?(?:frau|mama))\b"
 )
@@ -5732,6 +5735,30 @@ def shortly_answered(conn: sqlite3.Connection, member_id: int, text: str, now: i
     known = keep.plan_questions(conn, member_id).get((number, question))
     is_a_guess = known is not None and known.told_on is not None  # then a "nein" is about what moss plans with
     return None if is_a_guess else number
+
+
+def is_answer(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:
+    """Is this an answer to the questions of a plan? With the letter of one at any time, else only while they are the
+    last thing moss has said. Changes nothing."""
+    shown, talk = _state(member_id).shown, talk_with(member_id)
+    if shown is None or talk is None:
+        return False
+    text, names = _one_form(text), [p.name for p in _parents(conn, member_id) if p.name is not None]
+    if command(text, names) is not None:
+        return False
+    if shortly_answered(conn, member_id, text, now) is not None:
+        return True
+    if _MARK.match(text):
+        parts = split_answer(text, talk.letters)
+        return parts is not None and parts[0].letter is not None
+    if not _is_last_said(conn, member_id, shown, now):
+        return False
+    talk = replace(talk, since=now) if _is_still_asked(conn, member_id, shown, text, now) else talk
+    if _is_something_else(conn, member_id, shown.number, text, talk, now):
+        return False
+    active = memory.entries(conn, member_id, "plan", "active")
+    is_other = partial(chat_facts.is_command, is_asked=True)
+    return reading(text, talk, now=now, parents=names, active=active, is_other=is_other) is not None
 
 
 _NOT_NEEDED: Final = re.compile(

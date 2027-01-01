@@ -11,7 +11,7 @@ import pytest
 from llm_world import EngineWorld, FakeClock, ScriptedClaude, make_engine
 from local_world import Small
 
-from moss import brain, claude, local, memory, operations, talk, talk_probe
+from moss import brain, chat_plans, claude, local, memory, operations, talk, talk_probe
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
 from moss.talk import GAP_TEXT, NoTalk, Talk
@@ -119,6 +119,17 @@ def test_a_number_is_only_that_of_the_thing(home: Household) -> None:
         assert isinstance(say(home, message, world(raw("Gut.", wanted))), NoTalk if dropped else Talk), message
 
 
+def test_a_weekday_is_the_one_beside_the_thing(home: Household) -> None:
+    hall = called(home, "Turnhalle anfragen")  # Monday, 8 February
+    for message, day, holds in (
+        ("donnerstag reicht doch auch", "11.02.2027", True),  # not only this week's
+        ("mittwoch reicht doch auch", "11.02.2027", False),
+        ("donnerstag reicht doch auch", "18.02.2027", False),
+    ):
+        found = checked(home, message, raw("", act("verschieben", hall, tag=day)))
+        assert (len(found.lines), found.dropped) == ((1, ()) if holds else (0, ("verschieben: tag not said",)))
+
+
 # ---- what goes out -------------------------------------------------------------------------------------------------
 
 
@@ -171,6 +182,30 @@ def test_a_message_that_stays_here_goes_neither_alone_nor_in_the_talk(home: Hous
     assert isinstance(say(home, "was ist offen?", w), Talk)
     assert texts(w)[2:5] == [GAP_TEXT, "Gespräch, Elternteil.\ndie Blumen sind da", "Gespräch, du.\nGut, die Blumen."]
     assert not any(secret in text for text in texts(w))
+
+
+@pytest.mark.parametrize(
+    ("text", "is_one"),
+    [
+        ("die seife ist da, erzähl jonas nichts davon", True),
+        ("erzahl jonas nichts", True),
+        ("das muss jonas nicht wissen", True),
+        ("das soll mama nicht lesen", True),
+        ("ich muss noch was lesen", False),
+        ("erzähl mal was vom kuchen", False),
+    ],
+)
+def test_who_shall_not_hear_of_it(text: str, is_one: bool) -> None:
+    assert chat_plans.is_to_keep(text) is is_one
+
+
+def test_a_number_out_of_a_title_is_not_a_word_of_moss(home: Household) -> None:
+    home.conn.execute(
+        "UPDATE appointment SET title = ? WHERE title = 'Schulkonferenz'", ("Schulkonferenz, Fragen: 0203 5550199",)
+    )
+    for message, holds in (("wann ist die konferenz", False), ("die 0203 5550199 ist die schule, oder", True)):
+        found = say(home, message, world(raw("Ruf die 0203 5550199 an.")))
+        assert isinstance(found, Talk if holds else NoTalk), message
 
 
 @pytest.mark.parametrize("own", [None, ("geschenk",)])

@@ -1,0 +1,386 @@
+"""Part W13-2: a talk with Claude in the chat: who answers, the one yes, and what happens if Claude does not answer."""
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from llm_world import EngineWorld
+from test_talk import OSTSEE, act, called, raw, texts, world
+
+from moss import (
+    agreed,
+    chat,
+    chat_facts,
+    chat_plans,
+    confirm,
+    memory,
+    more,
+    operations,
+    protocol,
+    protocol_file,
+    receipt,
+    store,
+    switch,
+    talk,
+    talk_probe,
+)
+from moss.assign_probe import Household
+from moss.channel import Inbound
+from moss.channels.cli import CLI_LOCAL
+from moss.claude import Failed
+from moss.cli_text import (
+    BACK_HINT,
+    BEFORE_QUESTION_TEXT,
+    CLAUDE_NOTICE,
+    ENTRY_FAILED_TEXT,
+    HELP_ALL_TEXT,
+    NOT_AGREED_TEXT,
+    NOT_CHANGED_TEXT,
+    UNDONE_TEXTS,
+)
+from moss.late import Knew
+from moss.scheduler import TZ
+
+MINUTE = 60
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Iterator[Household]:
+    with talk_probe.household() as made:
+        made.conn.execute("VACUUM INTO ?", (str(tmp_path / "moss.sqlite3"),))
+    (tmp_path / "moss.sqlite3").chmod(0o600)
+    with closing(store.open_store(tmp_path / "moss.sqlite3")) as conn:
+        found = replace(made, conn=conn)
+        conn.execute("UPDATE reminder SET done_at = done_at - 999999 WHERE outcome = 'sent'")  # no reminder rings
+        restart()
+        for member in (found.writer, found.other):
+            for text in ("Hallo", *["Überspringen"] * 6):  # the questions about the family
+                say(found, text, None, -20, who=member)
+            assert not chat_facts.asked_at(conn, member, found.now)
+        restart()
+        yield found
+        restart()
+
+
+def restart() -> None:
+    """All that moss has in memory only."""
+    for memory_only in (talk._turns, talk._left, receipt._texts, chat_plans._states):
+        memory_only.clear()
+
+
+def say(
+    home: Household,
+    text: str,
+    w: EngineWorld | None,
+    minute: int = 0,
+    *,
+    who: int | None = None,
+    knew: Knew | None = None,
+) -> str:
+    at = datetime.fromtimestamp(home.now + minute * MINUTE, TZ)
+    engine, member = None if w is None else w.engine, home.writer if who is None else who
+    out = chat.respond(home.conn, member, Inbound(CLI_LOCAL, text), at, engine=engine, knew=knew)
+    return "\n\n".join(one.text for one in out)
+
+
+def stored(home: Household) -> str:
+    """All of the store but the question that waits."""
+    lines = (line for line in home.conn.iterdump() if not re.match(r'INSERT INTO "(?:question|gathered|meta)"', line))
+    return "\n".join(lines)
+
+
+def cake(home: Household) -> dict[str, Any]:
+    return act("übergeben", called(home, "Kuchen bestellen"), person="anderer Elternteil")
+
+
+REMIND = act("erinnern", tag="05.02.2027", zeit="09:00", text="Bücherei")
+BOOKS = "erinner mich am freitag um 9 an die bücherei und den kuchen bestellt jonas"
+
+# ---- who answers -------------------------------------------------------------------------------------------------
+
+# What the help of moss says, each line once. A new line of the help without an example here turns the test red.
+EXAMPLES = (
+    *("ja", "nein", "plane Sommerfest am 5. Juli", "zeig 14", "antwort 14: 8 Kinder", "erledigt 37"),
+    *("verschiebe 37 auf Freitag", "ich 37", "37 wartet", "vorbereiten 14: Einladung", "erledigt", "später"),
+    *("Erinnere mich morgen um 15 Uhr an das Paket", "Papiermüll jeden Mittwoch", "Regel: freitags Pizza"),
+    *("Kopf leeren: Turnbeutel, Geschenk", "Beim nächsten Schwimmen: Badekappe einpacken", "Was ist am Samstag?"),
+    *("Wie lange reicht das Futter?", "Was weißt du?", "Vergiss 14", "Fragen", "Land unter", "Pause", "Weiter"),
+    *("Ich bin Dienstag bis Donnerstag weg", "Kita zu: 7.5., 2.8. bis 20.8.", "Einspielen", "Protokoll an"),
+    *("Feedback: Termin wird nicht erkannt", "Hilfe alles", "zurück", "Was ist offen?"),
+)
+
+
+def test_every_command_of_the_help_is_for_the_code(home: Household) -> None:
+    assert set(switch.FORMS) == set(more._FRONT)
+    w = world()
+    for line in HELP_ALL_TEXT.splitlines()[1:]:
+        if re.search(r"[:?,]", line):
+            assert any(one.partition(":")[0].partition(" 14")[0] in line for one in EXAMPLES), line
+    for n, text in enumerate(EXAMPLES):
+        if text in ("ja", "nein", "erledigt", "später"):  # only while something waits: below
+            continue
+        restart()
+        say(home, text, w, 20 * n)
+        assert w.claude.reads == 0, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("wann machen wir eigentlich pause im garten, und was ist am samstag?", "das mit 37 wartet noch oder"),
+        *("ich dachte das land unter lied singen die am freitag", "er hat erledigt gesagt aber stimmt das auch"),
+        *("hilfe ich hab den turnbeutel vergessen was nun", "vielleicht plane ich das sommerfest doch nicht"),
+        *("ja aber erst am freitag", "ja", "nein", "ok", "danke"),
+    ],
+)
+def test_the_same_words_in_a_sentence_are_for_claude(home: Household, text: str) -> None:
+    w = world(raw("Das sehe ich auch so."))
+    assert say(home, text, w).startswith("Das sehe ich auch so.") and w.claude.reads == 1
+    assert texts(w)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("Kopf leren: Seife, Steuer", "Kopf leeren: Seife, Steuer", "Feedback: Seife fehlt", "Protokoll aus"),
+        *("das ist privat: Seife besorgen", "die Seife für Jonas, erzähl jonas nichts davon"),
+        *("Geschenk für Jonas: Seife", "Mika hat Fieber, Seife kaufen", "Betreuung 7.5.: Seife"),
+    ],
+)
+def test_what_stays_here_goes_nowhere_also_not_with_the_next_message(home: Household, text: str) -> None:
+    w = world(raw("Gut."))
+    say(home, text, w)
+    assert w.claude.reads == 0
+    say(home, "gut, dann reicht das für heute erst mal", w, 20)
+    assert w.claude.reads == 1
+    for word in ("Seife", "Steuer", "Fieber"):
+        assert word not in w.claude.calls[0].body.decode()
+
+
+# ---- the yes -----------------------------------------------------------------------------------------------------
+
+
+def test_one_yes_carries_out_all_of_it_and_nothing_before(home: Household) -> None:
+    w, before = world(raw("Gern.", REMIND, cake(home))), stored(home)
+    asked = say(home, BOOKS, w)
+    lines = ("Ich erinnere dich am Fr 05.02. um 09:00 Uhr: „Bücherei“", "„Kuchen bestellen“: Das macht Jonas")
+    assert asked.startswith("Gern.") and all(f"• {line}" in asked for line in lines)
+    assert asked.endswith(agreed.ALL_FIT_TEXT) and stored(home) == before
+    restart()  # the question is in the store
+    done = say(home, "ja", w, 1)
+    assert all(f"• {line}" in done for line in lines) and BACK_HINT in done and "Vergiss Erinnerung" in done
+    after = stored(home)
+    assert after.count("Bücherei") > before.count("Bücherei") and after != before
+    assert "für dich" in say(home, "was ist offen?", None, 2, who=home.other)
+    say(home, "zurück", w, 3)  # the step, not the reminder: that is what the reply has said
+    assert stored(home).count("Bücherei") == after.count("Bücherei")
+    assert w.claude.reads == 1
+
+
+@pytest.mark.parametrize(("answer", "minute"), [("nein", 1), ("ja", 11), ("Was ist offen?", 1)])
+def test_without_a_yes_in_time_nothing_is_done(home: Household, answer: str, minute: int) -> None:
+    w, before = world(raw("", cake(home)), raw("Worauf bezieht sich das?")), stored(home)
+    say(home, "den kuchen bestellt jonas", w)
+    told = say(home, answer, w, minute)
+    if answer == "Was ist offen?":
+        assert NOT_AGREED_TEXT in told
+    if minute == 11:
+        assert UNDONE_TEXTS["talk"] in told
+    assert say(home, "ja", w, minute + 1).startswith("Worauf")  # and a later yes finds nothing
+    assert stored(home) == before
+
+
+def test_what_the_other_parent_did_meanwhile_stops_all_of_it(home: Household) -> None:
+    w = world(raw("", REMIND, cake(home)))
+    say(home, BOOKS, w)
+    number = called(home, "Kuchen bestellen").partition(" ")[2]
+    say(home, f"ich {number}", None, 1, who=home.other)
+    before = stored(home)
+    told = say(home, "ja", w, 2)
+    assert told.startswith("„Kuchen bestellen“: Das macht inzwischen Jonas.") and NOT_CHANGED_TEXT in told
+    assert stored(home) == before
+
+
+@pytest.mark.parametrize("is_loud", [True, False])
+def test_a_fault_in_the_middle_leaves_nothing_behind(
+    home: Household, monkeypatch: pytest.MonkeyPatch, is_loud: bool
+) -> None:
+    w = world(raw("", REMIND, cake(home)))
+    say(home, BOOKS, w)
+    before = stored(home)
+    last = [call for call in _calls(home) if call.is_needed][-1].store
+    assert last != "scheduler.add_reminder"  # something is done before it
+    monkeypatch.setitem(agreed._CALLED, last, _fails if is_loud else lambda *_, **__: None)
+    if not is_loud:
+        monkeypatch.setitem(operations._WORKED, last, bool)
+    assert say(home, "ja", w, 1).startswith(ENTRY_FAILED_TEXT)
+    assert stored(home) == before
+
+
+def _fails(*_: object, **__: object) -> None:
+    raise memory.EntryError
+
+
+def _calls(home: Household) -> tuple[operations.Call, ...]:
+    waiting = confirm.asks_about_a_talk(home.conn, home.writer)
+    assert waiting is not None
+    found = operations.calls(operations.unpack(waiting.acts), operations.desk(home.conn, home.writer, home.now))
+    assert not isinstance(found, str)
+    return tuple(found)
+
+
+def test_only_the_yes_calls_the_functions_of_the_table() -> None:
+    assert set(agreed._CALLED) == {name for row in operations.TABLE for name in row.store}
+    files = {path.name: path.read_text("utf-8") for path in Path(agreed.__file__).parent.glob("*.py")}
+    assert not [name for name, source in files.items() if "agreed._CALLED" in source or "agreed import" in source]
+    assert files["agreed.py"].count("_CALLED[") == 1 and files["agreed.py"].count("_carried(") == 2
+    users = {name: len(re.findall(r"\bagreed\.carry\b|\bcarry\b.*import", source)) for name, source in files.items()}
+    assert {name: n for name, n in users.items() if n and name != "operations.py"} == {"chat.py": 1, "confirm.py": 1}
+    assert "answered = confirm.answer(conn, member_id, typed, now_ts, agreed.carry)" in files["chat.py"]
+
+
+def test_the_reply_says_what_cannot_be_taken_back(home: Household) -> None:
+    first, second = (called(home, one) for one in OSTSEE)
+    w = world(raw("", act("ablehnen", first), act("annehmen", second)), raw("", REMIND))
+    say(home, "nimm die fahrt, die andere ostsee kann weg", w)
+    told = say(home, "ja", w, 1)
+    assert agreed.NO_WAY_BACK_TEXT in told and BACK_HINT not in told
+    before = stored(home)
+    say(home, "zurück", w, 2)
+    assert stored(home) == before  # and nothing older is taken back instead
+    say(home, "erinner mich am freitag um 9 an die bücherei, und zwar", w, 3)
+    assert agreed.NO_WAY_BACK_TEXT not in say(home, "ja", w, 4)
+    assert "Vergiss Erinnerung" in say(home, "zurück", w, 5)
+
+
+def test_a_new_appointment_goes_to_the_calendar(home: Household) -> None:
+    w = world(raw("", act("eintragen", tag="18.02.2027", zeit="15:30", text="Friseur")))
+    say(home, "am 18.2. um halb vier friseur", w)
+    told = say(home, "ja mach", w, 1)
+    assert agreed.NO_WAY_BACK_TEXT not in told and "Google" in say(home, "zurück", None, 1)
+    assert "In Google steht es in etwa zwei Minuten" in told and told.count("Gut") == 1
+    assert "Friseur" in say(home, "Was ist am 18.2.?", None, 2, who=home.other)
+
+
+def test_something_deleted_for_good_needs_a_plain_yes_and_ends_the_talk(home: Household) -> None:
+    thing = called(home, "Schwimmkurs für den Sommer suchen")
+    w = world(raw("", act("streichen", thing)))
+    before = stored(home)
+    say(home, "den schwimmkurs brauchen wir nicht mehr", w)
+    say(home, "ok", w, 1)
+    assert stored(home) == before and talk._turns
+    assert "gelöscht" in say(home, "ja", w, 2)
+    assert "Schwimmkurs" not in stored(home) and not talk._turns.get(home.writer)
+
+
+# ---- nothing gets lost -------------------------------------------------------------------------------------------
+
+
+def test_what_was_open_is_read_by_claude_and_asked_once_after_the_yes(home: Household) -> None:
+    w = world(raw("", REMIND, left=("hundefutter fehlt auch",)), raw("Am Donnerstag."), raw("", REMIND))
+    say(home, "erinner mich am freitag um 9 an die bücherei, hundefutter fehlt auch", w)
+    say(home, "und was meinst du zum donnerstag", w, 1)
+    head = json.dumps(texts(w), ensure_ascii=False)
+    assert (
+        f"{talk.NOT_STORED}" in head and "hundefutter fehlt auch" in head and "Bücherei, Fr 05.02., 09:00 Uhr" in head
+    )
+    say(home, "ach so, dann die bücherei doch", w, 2)
+    told = say(home, "ja", w, 3)
+    assert told.count("hundefutter fehlt auch") == 1 and told.count("Bücherei") == 1
+    say(home, "ja", w, 4)
+    assert "hundefutter" in say(home, "zeig gedanken", w, 5)
+    assert "hundefutter" not in say(home, "zeig gedanken", None, 5, who=home.other)
+    assert w.claude.reads == 3
+
+
+def test_after_a_no_or_a_thank_you_the_rest_is_still_there(home: Household) -> None:
+    for answer, reads in (("nein", 1), ("danke dir", 2)):
+        restart()
+        w = world(raw("", REMIND, left=("hundefutter fehlt auch",)), raw("Gern."), raw("Gut."))
+        say(home, "erinner mich am freitag um 9 an die bücherei, hundefutter fehlt auch", w)
+        say(home, answer, w, 1)
+        assert w.claude.reads == reads
+        say(home, "und was meinst du zum donnerstag", w, 2)
+        unsaved = [one.removeprefix(talk.NOT_STORED) for one in texts(w) if one.startswith(talk.NOT_STORED)]
+        assert unsaved == ["hundefutter fehlt auch"] if answer == "nein" else len(unsaved) == 2
+
+
+def test_a_question_goes_to_claude_if_the_code_finds_nothing(home: Household) -> None:
+    for question, reads in (("Wann ist die Schulkonferenz?", 0), ("Wann ist das Fußballspiel?", 1)):
+        w = world(raw("Dazu weiß ich nichts."))
+        say(home, question, w)
+        assert w.claude.reads == reads, question
+
+
+# ---- without an answer of Claude ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lost", [Failed("net"), Failed("timeout"), Failed("refusal"), "kein json", raw("Ist notiert.")]
+)
+def test_a_lost_request_leaves_the_old_answer_and_sends_nothing_more(home: Household, lost: Any) -> None:
+    text, before = "was meinst du, reicht das so für die garage", stored(home)
+    w = world(lost)
+    told = say(home, text, w)
+    assert w.claude.reads == 1 and stored(home) == before and told.strip()
+    assert told.startswith(("Nachdenken kann ich gerade nicht.", "Da komme ich nicht mit."))
+
+
+def test_without_the_release_nothing_goes_out(home: Household) -> None:
+    w = world(talks=True)
+    w.engine = chat.brain.Engine(w.engine.door, False, w.engine.health, w.engine.wall, True, None, False)
+    assert say(home, "was meinst du, reicht das so für die garage", w) and w.claude.reads == 0
+
+
+# ---- two quick messages ------------------------------------------------------------------------------------------
+
+
+def test_a_free_sentence_that_crossed_goes_on_with_the_talk(home: Household) -> None:
+    w = world(raw("", REMIND), raw("", REMIND | {"zeit": "10:00"}))
+    say(home, "erinner mich am freitag um 9 an die bücherei, und zwar", w)
+    late = Knew(home.now - 5, lambda at: at, lambda number: None)
+    told = say(home, "nee besser um 10", w, knew=late)
+    assert "10:00 Uhr" in told and BEFORE_QUESTION_TEXT not in told
+    before = stored(home)
+    assert BEFORE_QUESTION_TEXT in say(home, "ja", w, knew=late)  # nobody knows what it was for
+    assert stored(home) == before
+    w = world(raw("Soll Jonas den Kuchen bestellen?"))
+    say(home, "und der kuchen, den schaff ich nicht", w, 20)
+    late = Knew(home.now + 20 * MINUTE - 5, lambda at: at, lambda number: None)
+    assert BEFORE_QUESTION_TEXT in say(home, "ja", w, 20, knew=late) and w.claude.reads == 1
+
+
+# ---- what is written down ----------------------------------------------------------------------------------------
+
+
+def test_the_notice_is_true_while_claude_is_there(home: Household) -> None:
+    assert CLAUDE_NOTICE in say(home, "Hilfe", world()) and CLAUDE_NOTICE not in say(home, "Hilfe", None)
+
+
+def test_the_protocol_has_the_kinds_and_not_the_words(home: Household, tmp_path: Path) -> None:
+    w = world(raw("Der Kuchen ist Jonas sicher recht.", cake(home)), raw("Gut."))
+    say(home, "Protokoll an", w)
+    say(home, "den kuchen bestellt jonas", w, 1)
+    with closing(sqlite3.connect(protocol_file.path_of(tmp_path / "moss.sqlite3"))) as file:
+        [(by, reply)] = file.execute("SELECT by, reply FROM note").fetchall()
+    assert (by, reply) == ("claude", protocol.free_answer(["übergeben"])) and "Kuchen" not in reply
+    assert talk._turns[home.writer]
+    say(home, "Protokoll aus", w, 2)
+    assert not talk._turns.get(home.writer)  # nobody writes down, so nothing stays for Claude either
+
+
+def test_a_receipt_is_for_the_reminder_unless_claude_has_asked(home: Household) -> None:
+    [number] = home.conn.execute("SELECT id FROM reminder WHERE outcome = 'sent'").fetchone()
+    home.conn.execute("UPDATE reminder SET done_at = ? WHERE id = ?", (home.now - 60, number))
+    w = world(raw("Soll Jonas den Kuchen bestellen?"), raw("", cake(home)))
+    say(home, "ich schaff das mit dem kuchen nicht", w)
+    assert agreed.FITS_TEXT in say(home, "ja", w, 1) and w.claude.reads == 2
+    say(home, "nein", w, 2)
+    assert "Schuhe" in say(home, "erledigt", w, 3) and w.claude.reads == 2

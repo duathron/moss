@@ -11,9 +11,10 @@ returns the names with their arguments. Whoever has the yes carries them out, al
 """
 
 import itertools
+import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import astuple, dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final, Literal
 from zlib import crc32
@@ -267,12 +268,13 @@ class Act:
 @dataclass(frozen=True, repr=False)
 class Call:
     """A function of the store, as `module.function`, and what it gets behind the connection. `is_needed`: if it does
-    not work (`worked`), nothing of the whole proposal is done."""
+    not work (`worked`), nothing of the whole proposal is done. `of`: the place of its operation in the proposal."""
 
     store: str
     values: tuple[Any, ...]
     named: Mapping[str, Any] = field(default_factory=dict)
     is_needed: bool = True
+    of: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -945,14 +947,28 @@ def calls(acts: Sequence[Act], desk: Desk) -> tuple[Call, ...] | str:
             return CHANGED
         if row_of(act).fault(act, desk) is not None:
             return CHANGED
-    ordered = sorted(acts, key=_rank)
+    ordered = sorted(enumerate(acts), key=lambda one: _rank(one[1]))
     told = {act.thing.number for act in acts if act.thing is not None and act.thing.kind == "alarm"}
     over = {one.number: one for act in acts for one in _same_alarms(act, desk) if one.number not in told}
     ends = [
         Call("keep.carry_out_options", (desk.me, (Option("done", reminder_id=n),), desk.now), is_needed=False)
         for n in over
     ]
-    return (*(call for act in ordered for call in row_of(act).calls(act, desk)), *ends)
+    return (*(replace(call, of=n) for n, act in ordered for call in row_of(act).calls(act, desk)), *ends)
+
+
+def pack(acts: Sequence[Act]) -> str:
+    """For the store, until the yes. What Claude has read of a thing does not belong to it."""
+    bare = [act if act.thing is None else replace(act, thing=replace(act.thing, listed=None)) for act in acts]
+    return json.dumps([astuple(act) for act in bare], default=lambda value: value.isoformat(), ensure_ascii=False)
+
+
+def unpack(stored: str) -> tuple[Act, ...]:
+    """A `ValueError` or a `TypeError` for what no version of moss has written."""
+    acts: tuple[Act, ...] = memory._unpacked(json.loads(stored), tuple[Act, ...])
+    if not all((act.name, None if act.thing is None else act.thing.kind) in ROWS for act in acts):
+        raise ValueError("an operation that is not in the table")
+    return acts
 
 
 # When did a function of the store do what it was asked for?

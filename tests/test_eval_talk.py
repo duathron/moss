@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -161,6 +161,9 @@ def test_the_size_of_the_set_counts(et: ModuleType, best: Played) -> None:
     small = play(et, talk_set.talks(1))
     assert (small.part["n"], small.part["n_none"]) == (best.part["n"] // TIMES, best.part["n_none"] // TIMES)
     assert not release.talk_ok(small.part)
+
+
+def test_what_is_wanted_everywhere_leaves_none_out(et: ModuleType, best: Played) -> None:
     wanted = play(et, [one for one in talk_set.talks(1) if one["topic"] in talk_set.WANTED])
     assert wanted.part["n_none"] == 0 and wanted.part["right"] == wanted.part["n"]
     assert not release.talk_ok(best.part | {"n_none": 0}) and not release.talk_ok(best.part | {"household": ""})
@@ -343,9 +346,23 @@ class Bench:
         return self.run("--key", "no file", "--most-usd", most)
 
 
+@pytest.fixture(scope="module")
+def request_hash() -> str:
+    """The real one. It takes more than a second, and a run asks for it twice."""
+    return talk_probe.request_hash()
+
+
 @pytest.fixture
-def bench(et: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Iterator[Bench]:
-    """Three talks, one of them over two days. The transport knows the right answers in their order."""
+def bench(
+    et: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    request_hash: str,
+) -> Iterator[Bench]:
+    """Three talks, one of them over two days. The transport knows the right answers in their order. The script gets the
+    hash that is known already, in place of its `talk_probe`; the module itself stays as it is."""
+    monkeypatch.setattr(et, "talk_probe", SimpleNamespace(request_hash=lambda: request_hash))
     talks = [one for one in talk_set.talks(1) if one["topic"] in ("danke", "geheim", "reise")]
     talks.sort(key=lambda one: one["topic"] == "reise")
     talk_set.write(tmp_path / "set", talks)
@@ -395,6 +412,18 @@ def test_another_state_takes_another_folder(bench: Bench) -> None:
     assert bench.ask() == (2, "talk: abort other_state\n")
     (bench.folder / "set" / "lagen.json").write_text("{}")
     assert bench.ask() == (2, "talk: abort sums\n")
+
+
+def test_a_run_whose_source_has_changed_has_no_result(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, request_hash: str
+) -> None:
+    """The hash is asked for once more at the end, and there it counts."""
+    bench.ask()
+    hashes = iter([request_hash, HASH])
+    monkeypatch.setattr(bench.et, "talk_probe", SimpleNamespace(request_hash=lambda: next(hashes)))
+    code, said = bench.ask()
+    assert code == 2 and said.endswith("talk: abort source_changed\n")
+    assert not (bench.folder / "out" / "judge.jsonl").exists()
 
 
 def test_the_verdicts_are_joined_and_the_part_is_written(bench: Bench) -> None:

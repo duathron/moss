@@ -108,14 +108,18 @@ class Desk:
         )
 
 
-def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
+def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[str, ...] = ()) -> Desk:
     """Everything open that this parent may see and that may go out. What is private, about health or a present is not
-    in it, so no number leads there. Raises `brain.Damaged` or a `ValueError` for a damaged row."""
+    in it, so no number leads there. `offered`: see `protocol.only_for_one`. Raises `brain.Damaged` or a `ValueError`
+    for a damaged row."""
     found, family, listed, hidden = chat_match.for_claude(conn, member_id, now)
     other = keep.other_parent(conn, member_id)
     names = {parent.id: parent.name for parent in chat_plans._parents(conn, member_id)}
-    today, is_private = datetime.fromtimestamp(now, TZ).date(), protocol.only_for_one(conn, member_id, now)
-    is_private_by_rule = protocol.only_for_one(conn, member_id, now, by_rule=True)
+    today, is_private = (
+        datetime.fromtimestamp(now, TZ).date(),
+        protocol.only_for_one(conn, member_id, now, offered=offered),
+    )
+    is_private_by_rule = protocol.only_for_one(conn, member_id, now, offered=offered, by_rule=True)
 
     def is_for_one(text: str) -> bool:
         return is_private(text) or chat_plans.is_to_keep(text)
@@ -128,7 +132,8 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int) -> Desk:
     kept = {}
     numbers = itertools.count(FIRST_APPOINTMENT)
     for one in things:
-        if one.listed and _may_be_told(one.listed, family[0], is_for_one):
+        told = one.listed and (replace(one.listed, text=one.text) if one.kind == "absence" else one.listed)
+        if one.listed and told and _may_be_told(told, family[0], is_for_one):  # an absence without its days
             number = next(numbers) if one.kind == "appointment" else one.number
             kept[one.kind, one.number] = replace(one, listed=replace(one.listed, number=str(number)))
     return Desk(

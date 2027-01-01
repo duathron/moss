@@ -522,7 +522,11 @@ def test_t11_a_flag_of_the_wrong_type_is_an_error(bad: dict[str, object]) -> Non
 def test_w13_null_control_a_default_would_be_seen() -> None:
     fields = Piece.__dataclass_fields__.values()
     # without a word about it no word in a text is Claude's own, and nothing was hidden there before
-    assert [(f.name, f.default) for f in fields if f.default is not f.default_factory] == [("own", ()), ("hidden", ())]
+    assert [(f.name, f.default) for f in fields if f.default is not f.default_factory] == [
+        ("own", ()),
+        ("hidden", ()),
+        ("number", ""),
+    ]
 
 
 # ---- T12, T13: numbers and planted placeholders -----------------------------------------------------------------

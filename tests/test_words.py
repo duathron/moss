@@ -490,7 +490,7 @@ def test_a_name_stands_once_in_the_two_removal_files() -> None:
 def test_the_supplement_is_short_and_adds_only_what_is_missing() -> None:
     extra = lines("extra.txt")
     base = {word for name in PARTS for word in lines(name)}
-    assert len(extra) <= 800, "extra.txt"
+    assert len(extra) <= 900, "extra.txt"
     assert sum(word in base for word in extra) == 0, "extra.txt"
     assert sum(not words.is_known(word, False) for word in extra) == 0, "extra.txt"  # none is a removed name
 

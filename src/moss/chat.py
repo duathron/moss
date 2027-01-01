@@ -94,6 +94,7 @@ from moss.cli_text import (
     CROSSED_TEXT,
     DAMAGED_TEXT,
     DISCARDED_TEXT,
+    DONE_SO_TEXT,
     DOWN_TEXT,
     DROPPED_PREFIX,
     ENTRY_EXPIRED_PREFIX,
@@ -252,7 +253,8 @@ class _Turn:
     lost: str = ""  # Claude was asked and has not answered, for this reason: nothing more goes out for this message
     free: str = ""  # what Claude has written in the reply, with the lines and the question below it
     does: tuple[str, ...] = ()  # the kinds of operations in it, for the protocol
-    own: tuple[str, ...] | None = None  # these three: see `talk.Turn`
+    short: str = ""  # these four: see `talk.Turn`
+    own: tuple[str, ...] | None = None
     open: tuple[str, ...] = ()
     proposed: tuple[str, ...] = ()
     is_secret: bool = False  # "das ist geheim", "erzähl jonas nichts davon"
@@ -1545,7 +1547,10 @@ def _go_on_with_the_talk(
     may_stand &= not switch.stays_by_form(conn, member_id, text, now)
     may_stand &= chat_facts.hold(conn, member_id, one_form(text), now, is_message=True) is None
     reply = turn.free if turn.is_released and turn.free else turn.reply  # only what Claude knows is released with it
-    said = talk.Turn(text, reply, turn.own, turn.open, turn.proposed, now, turn.is_released)
+    beside = "" if turn.own is None else " ".join((reply or "").replace(turn.free, " ").split())
+    said = talk.Turn(
+        text, reply, turn.own, turn.open, turn.proposed, now, turn.is_released, short=turn.short, beside=beside
+    )
     people = chat_plans._names(conn, member_id).values() if turn.is_secret else ()
     talk.note(member_id, said, may_stand=may_stand, is_secret=turn.is_secret, people=people)
 
@@ -1810,7 +1815,9 @@ def respond(
                 turn.is_entering = True
                 if answered.done.days:
                     turn.said = receipt.LastText("info", now_ts, about="enter")
-            if more is None and answered.agreed is not None and answered.agreed.done:
+            if answered.agreed is not None and answered.agreed.done:
+                turn.short = DONE_SO_TEXT
+            if more is None and turn.short:
                 left_over = partial(_ask_for_the_rest, conn, member_id, now_ts)
                 more = _safely(conn, member_id, left_over, None)
                 turn.is_unread = turn.asks = more is not None

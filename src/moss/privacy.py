@@ -111,6 +111,8 @@ class Piece:
     `own`: the words in it that Claude wrote itself (`memory.own_texts`), only for a text of Claude that nobody changed.
     `hidden`: what the filter hid when this text, or the plan it belongs to, was made (`memory.hidden_values`). It stays
     hidden, and wins over `own`.
+    `number`: the one that the program has put before its thing ("124" in "Schritt 124: Halle anfragen"). It is no day
+    and no year, whatever stands behind it, so nobody looks at it there.
     """
 
     text: str
@@ -119,10 +121,13 @@ class Piece:
     creator: int
     own: tuple[str, ...] = ()
     hidden: tuple[Hidden, ...] = ()
+    number: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
             raise TypeError("piece needs a text")
+        if not isinstance(self.number, str) or re.fullmatch(r"(?:[1-9][0-9]{0,5})?", self.number) is None:
+            raise TypeError("the number of a thing has up to six digits")
         if type(self.private) is not bool or type(self.health) is not bool or type(self.creator) is not int:
             raise TypeError("piece needs private, health and creator")
         if type(self.own) is not tuple or not all(isinstance(word, str) for word in self.own):
@@ -3063,6 +3068,12 @@ def _once_hidden(hidden: Iterable[Hidden], index: _Index, plain: Collection[str]
     return tuple(names)
 
 
+def _without_number(text: str, number: str) -> tuple[str, str]:
+    """ "Schritt: Halle anfragen" and "Schritt" for "Schritt 124: Halle anfragen", if that is the number."""
+    found = re.match(rf"([^\W\d_]+) {number}(?=:)", text) if number else None
+    return (text, "") if found is None else (found[1] + text[found.end() :], found[1])
+
+
 def _outgoing(
     run: str,
     pieces: Sequence[Piece],
@@ -3086,6 +3097,7 @@ def _outgoing(
     own: list[tuple[str, ...]] = []
     hidden: list[tuple[Name, ...]] = []
     read: list[tuple[int, str, list[_Item], frozenset[str]]] = []
+    labels: dict[int, str] = {}
     first_block: str | None = None
     for position, piece in enumerate(pieces):
         block = _blocked(run, piece, names, asked_by)
@@ -3094,7 +3106,7 @@ def _outgoing(
                 return NotSent(block)
             first_block = first_block or block
             continue
-        s = _normalize(piece.text)
+        s, label = _without_number(_normalize(piece.text), piece.number)
         once = _once_hidden(piece.hidden, index, plain)
         here, days = index, births
         if once:
@@ -3114,6 +3126,7 @@ def _outgoing(
                 items[n] = i._replace(kind="UNBEKANNT", key=typed_so.lower(), value=typed_so)
         hidden.append(once)
         read.append((position, s, items, _own_items(piece, items, here)))
+        labels[position] = label
     # A word that stays blocked in one text is blocked in all, with any ending of a name. The words beside one that goes
     # back were judged as if it were blocked, so it opens no other.
     stay = [i.value for _, _, items, free in read for i in items if i.kind and _fold(i.value) not in free]
@@ -3125,6 +3138,10 @@ def _outgoing(
         for n in back:
             items[n] = items[n]._replace(kind=None)
         text, spots = _render(s, items, numbers)
+        if (label := labels[position]) and text.startswith(f"{label}:"):
+            number = pieces[position].number
+            text = f"{label} {number}{text[len(label) :]}"
+            spots = (*spots[: len(label)], *[spots[len(label)]] * len(number), *spots[len(label) :])
         texts.append(text)
         if run == "verstehen":  # stored entries go back with the name of the list, so nothing is kept for them
             typed.append((s, spots))
@@ -3319,28 +3336,48 @@ def mended(filtered: Filtered) -> Filtered:
     """
     if type(filtered) is not Filtered:
         raise TypeError("not a filtered value")
-    message, listed = filtered.texts[0], filtered.texts[1:]
-    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
-    index = _Index((*filtered.names, *(name for names in filtered.hidden for name in names)))
-    readable = {word for text in listed for word in _LETTERS.findall(_ONE_PLACEHOLDER.sub(" ", text))}
-    words = list(_SENT_WORD.finditer(message))
+    readable = {word for text in filtered.texts[1:] for word in _LETTERS.findall(_ONE_PLACEHOLDER.sub(" ", text))}
     new: dict[str, str] = {}
-    for n, found in enumerate(words):
-        placeholder = found.group()
-        if not placeholder.startswith("UNBEKANNT_") or sum(one.group() == placeholder for one in words) > 1:
-            continue
-        around = message[max(found.start() - 1, 0) : found.start()] + message[found.end() : found.end() + 1]
-        if not _MAY_TOUCH.issuperset(around) or any(placeholder in _ONE_PLACEHOLDER.findall(text) for text in listed):
-            continue
-        typed = back[placeholder]
-        if not typed.isalpha() or _on_a_list(typed) or index.is_inside(typed):
-            continue
-        if _is_beside_a_name(reversed(words[:n])) or _is_beside_a_name(words[n + 1 :]):
+    for placeholder, typed in _no_names(filtered, 0):
+        stands = [found for text in filtered.texts for found in _ONE_PLACEHOLDER.findall(text) if found == placeholder]
+        if len(stands) > 1:
             continue
         fits = {word for word in readable if _is_meant(typed.casefold(), word.casefold())}
         if len({word.casefold() for word in fits}) == 1:
             new[placeholder] = min(fits)  # with its capital, if the list has both
     return _with_words(filtered, new) if len(new) == 1 else filtered
+
+
+def without_placeholders(text: str) -> str:
+    return _ONE_PLACEHOLDER.sub(" ", text)
+
+
+def no_names(filtered: Filtered, texts: Iterable[int]) -> tuple[str, ...]:
+    """The hidden words of these texts, in small letters, that may be a slip of the pen: nothing says that one is a
+    name, wherever in the request it stands. "donerstag" is none beside "Frau Donerstag" in an earlier message."""
+    back: Mapping[str, str] = filtered._back  # type: ignore[attr-defined]
+    found = {n: [typed.casefold() for _, typed in _no_names(filtered, n)] for n in range(len(filtered.texts))}
+    stands = Counter(back[one].casefold() for text in filtered.texts for one in _ONE_PLACEHOLDER.findall(text))
+    free = Counter(word for some in found.values() for word in some)
+    return tuple(dict.fromkeys(word for n in texts for word in found[n] if free[word] == stands[word]))
+
+
+def _no_names(filtered: Filtered, text: int) -> Iterator[tuple[str, str]]:
+    """Each unknown word of this text, with its placeholder. Not one that is on any list of names, has a listed name in
+    it, or stands beside a title, a name or a second unknown word."""
+    sent, back = filtered.texts[text], filtered._back  # type: ignore[attr-defined]
+    index = _Index((*filtered.names, *(name for names in filtered.hidden for name in names)))
+    words = list(_SENT_WORD.finditer(sent))
+    for n, found in enumerate(words):
+        placeholder = found.group()
+        around = sent[max(found.start() - 1, 0) : found.start()] + sent[found.end() : found.end() + 1]
+        if not placeholder.startswith("UNBEKANNT_") or not _MAY_TOUCH.issuperset(around):
+            continue
+        typed = back[placeholder]
+        if not typed.isalpha() or _on_a_list(typed) or index.is_inside(typed):
+            continue
+        if not (_is_beside_a_name(reversed(words[:n])) or _is_beside_a_name(words[n + 1 :])):
+            yield placeholder, typed
 
 
 def _is_beside_a_name(words: Iterable[re.Match[str]]) -> bool:

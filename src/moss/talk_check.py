@@ -8,7 +8,7 @@ must not say that something is stored, sent or done.
 """
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Final
@@ -99,6 +99,40 @@ def _is_like(heard: str, own: str) -> bool:
     return min(len(heard), len(own)) > 4 and chat_plans._is_slip(heard, own) and not words.is_known(heard, False)
 
 
+# ---- a slip of the pen --------------------------------------------------------------------------------------------
+
+# Beside the words of the list, which are in the request anyway. A closed list: no word is added because one was missed.
+_MEANT: Final = (
+    *(one.capitalize() for one in (*parse._WEEKDAYS, *parse._MONTHS)),
+    *"heute morgen übermorgen Woche Wochenende".split(),
+    *"erledigt fertig streichen gestrichen löschen absagen abgesagt verschieben verschoben verlegen verlegt".split(),
+    *"übernehmen übernimmt warten wartet bestellen bestellt kaufen gekauft besorgen besorgt bezahlen bezahlt".split(),
+    *"behalten ablehnen annehmen erinnern erinnere Erinnerung merken vergessen Kalender Termin eintragen".split(),
+)
+_SHORTEST: Final = 5  # letters: a shorter word is one slip away from too many others
+
+
+def guess(typed: str, listed: Iterable[str]) -> str | None:
+    """The one word that this unknown one may be a slip for: one letter wrong, or a "ch" at its end for a "g". Nobody
+    mistypes the first letter. None if no word fits or more than one. `listed`: the words of the lines beside it."""
+    small = typed.casefold()
+    if len(small) < _SHORTEST:
+        return None
+    forms = (small, f"{small[:-2]}g") if small.endswith("ch") else (small,)
+    fits = {
+        word.casefold(): word
+        for word in (*listed, *_MEANT)
+        if word[0].casefold() == small[0]
+        and any(form == word.casefold() or chat_plans._is_slip(form, word.casefold()) for form in forms)
+    }
+    return next(iter(fits.values())) if len(fits) == 1 else None
+
+
+def as_meant(text: str, guesses: Mapping[str, str]) -> str:
+    """What a parent has written, with the words that Claude reads as guesses."""
+    return re.sub(r"[^\W\d_]+", lambda m: guesses.get(m[0].casefold(), m[0]), text)
+
+
 # ---- what is known -----------------------------------------------------------------------------------------------
 
 
@@ -134,8 +168,11 @@ class Known:
         return self.is_time_open or at in self.times
 
 
-def known(parent: Iterable[str], listed: Iterable[str], others: Iterable[str], now: int) -> Known:
-    """`parent`: the message and what this parent has written before it. `listed`: the lines of the list as they went
+def known(
+    parent: Iterable[str], listed: Iterable[str], others: Iterable[str], now: int, typed: Iterable[str] = ()
+) -> Known:
+    """`parent`: the message and what this parent has written before it, `typed` the same with its slips of the pen.
+    `listed`: the lines of the list as they went
     out: a day that the filter has hidden there is not one of them. `others`: what else stands in the request."""
     parent, listed, others = tuple(parent), tuple(listed), tuple(others)
     today = datetime.fromtimestamp(now, TZ).date()
@@ -157,7 +194,7 @@ def known(parent: Iterable[str], listed: Iterable[str], others: Iterable[str], n
         any(one.is_day_open or any(day >= today for day in one.days) for one in heard),
         parent,
         tuple(map(_numbers, heard)),
-        (*parent, *listed),
+        (*parent, *typed, *listed),
         (*parent, *listed, *others),
         now,
     )

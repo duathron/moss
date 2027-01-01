@@ -2578,6 +2578,7 @@ def typed_texts(conn: sqlite3.Connection, member_id: int, now: int) -> Iterator[
     for one in _Desk(conn, member_id, now).open_things:
         yield one.text
         yield one.title
+    yield from (one.text for one in keep.thoughts(conn, member_id) if one.is_shared and not one.is_report)
 
 
 def _names(conn: sqlite3.Connection, member_id: int) -> _Family:

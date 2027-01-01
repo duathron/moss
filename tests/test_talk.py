@@ -15,6 +15,7 @@ from local_world import Small
 from moss import (
     agreed,
     brain,
+    chat_match,
     chat_plans,
     claude,
     confirm,
@@ -23,12 +24,14 @@ from moss import (
     local,
     memory,
     operations,
+    privacy,
     talk,
+    talk_check,
     talk_probe,
 )
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
-from moss.cli_text import NOT_SURE_TEXT
+from moss.cli_text import DONE_SO_TEXT, NOT_SURE_TEXT
 from moss.talk import GAP_TEXT, NoTalk, Talk, Turn
 
 DAY = 24 * 3600
@@ -345,7 +348,7 @@ DROPS = "die Tropfen sind da"
     [
         (Turn(DROPS, "Aha."), [GAP_TEXT]),
         (Turn("und sonst", DROPS), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
-        (Turn("und sonst", DROPS, ("da",)), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),  # Claude has said it
+        (Turn("und sonst", f"Gut.\n{DROPS}", (), beside=DROPS), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
         (Turn("und sonst", "Tropfen!"), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
         (Turn("und sonst", "Gern.", proposed=(DROPS,)), ["Gespräch, Elternteil.\nund sonst", GAP_TEXT]),
     ],
@@ -473,6 +476,163 @@ def test_a_name_hidden_in_one_text_is_hidden_in_all(home: Household) -> None:
     assert isinstance(say(home, turns[1], w), Talk) and "vogel" not in "".join(texts(w)).lower()
 
 
+def test_a_slip_of_the_pen_goes_as_a_guess_and_the_typed_word_never(home: Household) -> None:
+    """Claude and the code read the same word. Only one of the closed list, or of the lines of this request."""
+    hall = called(home, "Turnhalle anfragen")
+    for message, guessed, typed in (
+        ("die turnhalle am donerstag", "UNBEKANNT_1, vielleicht: Donnerstag.", "donerstag"),
+        ("die turnhalle donnerstach", "UNBEKANNT_1, vielleicht: Donnerstag.", "donnerstach"),
+        ("die turnhale am donnerstag", "UNBEKANNT_1, vielleicht: Turnhalle.", "turnhale"),
+    ):
+        w = world(raw("", act("verschieben", hall, tag="11.02.2027")))
+        found = say(home, message, w)
+        assert isinstance(found, Talk) and len(found.lines) == 1, message
+        assert guessed in texts(w) and typed not in w.claude.calls[0].body.decode().lower()
+    found = checked(home, "die turnhalle am donerstag", raw("", act("verschieben", hall, tag="12.02.2027")))
+    assert found.dropped == ("verschieben: tag not said",)
+
+
+def test_no_guess_for_what_may_be_a_name_or_stays_here(home: Household, small: Small) -> None:
+    local.here().hold(["das mit dem donerstag"])
+    names = [privacy.Name("person", "Donerstag", (), "andere", None)]
+
+    def guessed(message: str, turn: Turn | None = None, people: list[privacy.Name] | None = None) -> str:
+        desk = operations.desk(home.conn, home.writer, home.now)
+        desk = replace(desk, family=([*desk.family[0], *(people or [])], desk.family[1]))
+        turns = [] if turn is None else talk._still_harmless(home.conn, home.writer, message, home.now, desk, [turn])
+        made = talk.build(message, desk, turns, None, [turn.text] if turn and None in turns else [])
+        assert isinstance(made, talk.Request) and "donerstag" not in "".join(made.filtered.texts).lower()
+        return " ".join(text for text in made.filtered.texts if "vielleicht:" in text)
+
+    assert guessed("kommt donerstag") == "UNBEKANNT_1, vielleicht: Donnerstag."
+    assert guessed("kommt donerstag", Turn("das mit dem donerstag", "Gut.")) == ""  # it stands in a gap too
+    assert guessed("kommt donerstag", Turn("die blumen", "Gut.")) != ""
+    assert guessed("kommt donerstag", Turn("frau donerstag ist da", "Gut.")) == ""  # a name in another message
+    inside = [privacy.Name("person", "Onersta", (), "andere", None)]
+    assert guessed("kommt donerstag", people=names) == guessed("kommt donerstag", people=inside) == ""
+    for message in ("frau donerstag kommt", "kommt Hilde Donerstag", "die Xylpha donerstag", "kommt donerstagmann"):
+        assert guessed(message) == "", message
+    for word in ("sonntagg", "freitak", "ubrig", "montak"):  # "montak" and "mittag" are not one slip apart
+        assert talk_check.guess(word, []) in ("Sonntag", "Freitag", "Montag", None)
+    assert talk_check.guess("kisten", ["Kasten", "Kosten"]) is None and talk_check.guess("kisten", ["Kasten"])
+
+
+def test_who_is_away_goes_with_the_days_and_nothing_else(home: Household, small: Small) -> None:
+    """The small model is not asked about a line that the program makes, and a private "Dienstag" holds back no day."""
+    small.ill = ("weg",)
+    for days in ((date(2027, 3, 1), date(2027, 3, 2)), (date(2027, 3, 8), date(2027, 3, 8))):
+        keep._go_away(home.conn, home.writer, memory.Journey(*days), home.now)
+    home.conn.execute("UPDATE absence SET note = 'Kur wegen Rücken, Hilde holt Mika'")
+    w = with_small(raw("Gut."))
+    assert isinstance(say(home, "was ist offen?", w), Talk)
+    assert [re.sub(r"^Abwesend \d+: ", "", one) for one in texts(w) if one.startswith("Abwesend")] == [
+        "ELTERNTEIL_2 ist weg, Montag, 15.02.2027 bis Freitag, 19.02.2027",
+        "ELTERNTEIL_1 ist weg, Montag, 01.03.2027 bis Dienstag, 02.03.2027",
+        "ELTERNTEIL_1 ist weg, Montag, 08.03.2027",
+    ]
+    assert not any("weg" in asked for asked in small.judged())
+
+
+STAYS = "Geschenk für Jonas am donerstag"
+
+
+@pytest.mark.parametrize(
+    "way",
+    [
+        Turn(STAYS, "Gut.", ()),
+        Turn(STAYS, "Gut.", (), short=DONE_SO_TEXT),
+        Turn("und sonst", STAYS),
+        Turn("ja", STAYS, short=DONE_SO_TEXT),
+        Turn("und sonst", f"Gut.\n{STAYS}", (), beside=STAYS),
+        Turn(STAYS, "Gut.", (), open=(STAYS,)),
+        Turn(STAYS, "Gut.", (), proposed=(STAYS,)),
+        "thought",
+        "waiting",
+        "absence",
+        None,
+    ],
+)
+def test_what_has_to_stay_leaves_on_no_way(home: Household, way: Turn | str | None) -> None:
+    """Not as it is, not as a guess for a slip in it, not in the fixed sentence and not as a mark."""
+    w = world(*[raw("Gut.")] * 3)
+    if isinstance(way, Turn):
+        talk.note(home.writer, replace(way, at=home.now), may_stand=True)
+    elif way == "thought":
+        home.conn.execute(
+            "INSERT INTO thought (text, member_id, shared, day, origin, state) "
+            "VALUES (?, ?, 0, '2027-02-02', 'parent', 'kept')",
+            (STAYS, home.writer),
+        )
+    elif way == "waiting":
+        assert confirm.gather(home.conn, home.writer, memory.Gathered("thoughts", (STAYS,)), home.now)
+    elif way == "absence":
+        home.conn.execute("UPDATE absence SET note = ?", (STAYS,))
+    else:
+        assert say(home, STAYS, w) == NoTalk("private") and w.claude.reads == 0
+    for text in ("was ist offen?", "die blumen sind da"):
+        assert isinstance(say(home, text, w), Talk)
+        sent = "\n".join(texts(w)).lower()
+        assert text in sent and not any(word in sent for word in ("geschenk", "donerstag", "vielleicht:"))
+
+
+def test_a_waiting_thought_is_private_if_claude_has_not_read_it(home: Household) -> None:
+    assert confirm.gather(home.conn, home.writer, memory.Gathered("thoughts", ("die laterne flicken",)), home.now)
+    w = world(raw("Gut."), raw("Gut."))
+    for own, is_known in ((None, False), ((), True)):
+        talk.end()
+        talk.note(home.writer, Turn("ich muss die laterne flicken", "Gut.", own, at=home.now), may_stand=True)
+        found = say(home, "was braucht man für die laterne", w)
+        assert isinstance(found, Talk) if is_known else found == NoTalk("private")
+
+
+def test_a_thought_has_been_looked_at_before_it_is_needed(home: Household) -> None:
+    seen = [*chat_match.typed_texts(home.conn, home.writer, home.now)]
+    both = [one for one in keep.thoughts(home.conn, home.writer) if one.is_shared and not one.is_report]
+    assert both and {one.text for one in both} <= {*seen}
+    assert not [one for one in keep.thoughts(home.conn, home.writer) if not one.is_shared and one.text in seen]
+
+
+def test_a_number_of_the_program_is_never_taken_for_a_hidden_day(home: Household) -> None:
+    desk = operations.desk(home.conn, home.writer, home.now)
+    hall = next(one for one in desk.things.values() if one.text == "Turnhalle anfragen")
+    assert hall.listed
+    names = [privacy.Name("person", "Xaver", (), "andere", date(1980, 4, 12))]
+    for text, number, sent in (
+        ("Turnhalle anfragen", 124, "124"),
+        ("Geburtsurkunde suchen", 124, "124"),
+        ("Geburtsurkunde suchen", 1204, "999"),  # the door lets no number with four digits out
+    ):
+        other = replace(hall, number=number, text=text, listed=replace(hall.listed, number=str(number), text=text))
+        known = replace(desk, things={("step", number): other}, family=([*desk.family[0], *names], ()))
+        made = talk.build("und was ist damit", known, [])
+        assert isinstance(made, talk.Request) and claude.may_pass(claude.TALK, made.filtered, desk.today)
+        [(line, thing)] = made.listed
+        assert line.startswith(f"Schritt {sent}: {text}") and thing is other, text
+        assert made.thing(line.partition(":")[0]) is other
+
+
+@pytest.mark.parametrize(
+    ("turn", "left"),
+    [
+        (Turn("und sonst", f"Aha, {DROPS}.", ()), f"Gespräch, du.\nAha, {DROPS}."),  # Claude has written it
+        (Turn("ja", f"Gut. „{DROPS}“", short=DONE_SO_TEXT), f"Gespräch, du.\n{DONE_SO_TEXT}"),
+        (Turn("ja", "Gut. Ein Geschenk für Jonas", short=DONE_SO_TEXT), f"Gespräch, du.\n{DONE_SO_TEXT}"),
+        (Turn("ja", f"Gut. „{DROPS}“"), GAP_TEXT),
+        (Turn("und sonst", "Gut.\nDein Geschenk für Jonas", (), beside="Dein Geschenk für Jonas"), GAP_TEXT),
+        (Turn(DROPS, "Gut, dann weiter.", (), short=DONE_SO_TEXT), GAP_TEXT),  # the message itself has to stay
+        (Turn("ein Geschenk für Jonas", "Gut.", (), short=DONE_SO_TEXT), GAP_TEXT),
+    ],
+)
+def test_a_gap_stands_only_for_what_claude_may_not_know(home: Household, small: Small, turn: Turn, left: str) -> None:
+    """A gap stands only where the parent wrote, or moss answered from, something that Claude may not know."""
+    w = with_small(raw("Gut."), raw("Gut."))
+    talk.note(home.writer, replace(turn, at=home.now), may_stand=True)
+    for _ in range(2):  # also once the small model has looked
+        assert isinstance(say(home, "was ist offen?", w), Talk)
+        assert [text for text in texts(w) if text.startswith("Gespräch")][-1] == left
+        assert "Geschenk" not in "".join(texts(w)) and (turn.own == () or "Tropfen" not in "".join(texts(w)))
+
+
 def test_a_message_the_door_refuses_stops_only_itself(home: Household) -> None:
     refused, w = "wir kommen so 19h", world(raw("Gut."), raw("Gut."))
     assert say(home, refused, w) == NoTalk("blocked") and w.claude.reads == 0
@@ -593,7 +753,7 @@ def test_of_two_with_one_name_the_parent_says_which(home: Household) -> None:
 def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> None:
     now, first = home.now, date(2027, 2, 15)
     keep._go_away(home.conn, home.writer, memory.Journey(first, date(2027, 2, 17)), now)
-    keep._go_away(home.conn, home.writer, memory.Journey(date(2027, 3, 8), date(2027, 3, 8)), now)
+    keep._go_away(home.conn, home.writer, memory.Journey(date(2027, 3, 1), date(2027, 3, 2)), now)
     things = operations.desk(home.conn, home.writer, now).things.values()
     old, other = (f"Abwesend {one.number}" for one in things if one.kind == "absence" and one.owner == "me")
     talk.note(home.writer, Turn("ich bin am 15.2. auf der fortbildung", "Gut.", (), at=now), may_stand=True)
@@ -610,7 +770,7 @@ def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> No
     assert confirm.answer(home.conn, home.writer, "ja", now + 1, agreed.carry).agreed
     days = [(one.first_on, one.last_on) for one in keep.absences(home.conn, home.writer, first, date.max)
             if one.member_id == home.writer]  # fmt: skip
-    assert days == [(first, date(2027, 2, 19)), (date(2027, 3, 8), date(2027, 3, 8))]
+    assert days == [(first, date(2027, 2, 19)), (date(2027, 3, 1), date(2027, 3, 2))]
 
 
 def test_something_new_is_wanted_by_the_parent(home: Household) -> None:

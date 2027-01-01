@@ -820,6 +820,45 @@ def test_which_of_two_with_one_name_is_asked_and_then_done(home: Household) -> N
     assert chairs() == [feast]
 
 
+def test_words_that_moss_asks_about_make_no_gap(home: Household) -> None:
+    """A thought that waits for its yes is no secret before Claude, which has read those very words. Once it is kept
+    for the parent alone it is one."""
+    message = "und den tee dafür besorg ich"
+    w = world(raw("", left=(message,)), raw("Gut."), raw("Gut."))
+    assert "„und den tee dafür besorg ich“" in say(home, message, w)
+    say(home, "die blumen sind da", w, 1)
+    assert f"Gespräch, Elternteil.\n{message}" in texts(w) and GAP_TEXT not in texts(w)
+    home.conn.execute(
+        "INSERT INTO thought (text, member_id, shared, day, origin, state) "
+        "VALUES (?, ?, 0, '2027-02-02', 'parent', 'kept')",
+        (message, home.writer),
+    )
+    say(home, "und sonst?", w, 2)
+    assert not any("tee" in text for text in texts(w)) and GAP_TEXT in texts(w)
+
+
+def test_what_moss_adds_to_an_answer_of_claude_is_told_apart(home: Household) -> None:
+    reply = "Gern.\n\nEin Geschenk für Jonas?"
+    for own, beside in (((), "Ein Geschenk für Jonas?"), (None, "")):
+        turn = chat._Turn(None, reply=reply, free="Gern.", own=own, talks=True)
+        chat._go_on_with_the_talk(home.conn, home.writer, "und sonst", home.now, turn, may_stand=True)
+        found = talk._turns[home.writer][1][-1]
+        assert found is not None and found.beside == beside
+
+
+def test_after_the_yes_claude_knows_that_it_is_done(home: Household, small: Small) -> None:
+    small.ill = ()
+    step = called(home, "Turnhalle anfragen")
+    w = world(raw("", act("erledigt", step)), raw("Gut."))
+    say(home, "turnhalle ist gemacht", w)
+    small.ill = ("anfragen“ ist",)
+    w.engine = replace(w.engine, here=local.here())
+    assert "Turnhalle anfragen" in say(home, "ja", w, 1)
+    say(home, "danke, und sonst?", w, 2)
+    course = [text for text in texts(w) if text.startswith("Gespräch")]
+    assert course[-2:] == ["Gespräch, Elternteil.\nja", "Gespräch, du.\nGut, mache ich so."]
+
+
 def test_forget_it_is_about_the_talk_and_forget_a_name_is_the_command(home: Household) -> None:
     w = world(*[raw("Gut, dann lassen wir das.")] * 3)
     for n, text in enumerate(("vergiss es, hat sich erledigt", "vergiss das", "ach vergiss es einfach")):

@@ -252,6 +252,7 @@ NO_TEXT_TEXT = "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen
 
 # The memory (part V3): the answers to `ja`, `nein` and `ja 14`. No text names the number: one that does not exist and
 # one that belongs to the other parent read the same.
+DONE_SO_TEXT = "Gut, mache ich so."  # only for Claude, for an answer that names what has to stay here
 PLANNED_TEXT = "Gut, eingeplant."  # to a "passt": it is clear which plan is meant
 ACTIVATED_TEXTS = {
     "plan": "Gut, „{text}“ ist eingeplant.",

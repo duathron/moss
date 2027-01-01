@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import date, time
+from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Any
 
@@ -15,6 +15,7 @@ from local_world import Small
 from moss import (
     agreed,
     brain,
+    chat_away,
     chat_match,
     chat_plans,
     claude,
@@ -32,6 +33,7 @@ from moss import (
 from moss.assign_probe import NOW, Household
 from moss.claude import Answer, Failed
 from moss.cli_text import DONE_SO_TEXT, NOT_SURE_TEXT
+from moss.scheduler import TZ
 from moss.talk import GAP_TEXT, NoTalk, Talk, Turn
 
 DAY = 24 * 3600
@@ -514,7 +516,55 @@ def test_no_guess_for_what_may_be_a_name_or_stays_here(home: Household, small: S
         assert guessed(message) == "", message
     for word in ("sonntagg", "freitak", "ubrig", "montak"):  # "montak" and "mittag" are not one slip apart
         assert talk_check.guess(word, []) in ("Sonntag", "Freitag", "Montag", None)
-    assert talk_check.guess("kisten", ["Kasten", "Kosten"]) is None and talk_check.guess("kisten", ["Kasten"])
+    lines = ["Rutschen", "Rutscher"]
+    assert talk_check.guess("rutschez", lines) is None and talk_check.guess("rutschez", lines[:1]) == "Rutschen"
+    for surname, word in (("blumel", "Blumen"), ("bucher", "Bücher"), ("blumens", "Blumen")):
+        assert talk_check.guess(surname, [word]) is None, surname
+
+
+def test_a_name_one_letter_away_gets_no_guess(home: Household) -> None:
+    """With "vielleicht: Juli" Claude would know that Julia has called."""
+
+    def guessed(message: str) -> str:
+        made = talk.build(message, operations.desk(home.conn, home.writer, home.now), ())
+        assert isinstance(made, talk.Request), message
+        return " ".join(text for text in made.filtered.texts if "vielleicht:" in text)
+
+    names = "julia julie jule augusta auguste morgan morten freytag sontag merkel kaufer jule wocher heuter terman"
+    for name in names.split():
+        for message in (f"{name} hat angerufen", f"am 5. {name} anrufen"):
+            assert guessed(message) == "", message
+    # those on a list of names have a guess of their own, and get none as soon as the list is asked
+    for name, meant in (("freital", "Freitag"), ("streicher", "streichen"), ("verleger", "verlegen")):
+        assert talk_check.guess(name, ()) == meant and guessed(f"{name} hat angerufen") == "", name
+    # a month only behind the number of a day, wherever the word stands
+    for message, meant in (
+        ("turnen am 5. juil", "Juli"),
+        ("turnen am 5. agust", "August"),
+        ("turnen im agust", None),
+        ("turnen am 35. agust", None),
+        ("turnen am 5. agust und im agust ferien", None),
+    ):
+        assert guessed(message) == (f"UNBEKANNT_1, vielleicht: {meant}." if meant else ""), message
+
+
+def test_a_short_spoken_form_hides_no_name_and_no_health_word(home: Household) -> None:
+    def sent(message: str) -> str:
+        made = talk.build(message, operations.desk(home.conn, home.writer, home.now), ())
+        return made.reason if isinstance(made, privacy.NotSent) else made.filtered.texts[0]
+
+    for message in ("ben hat as ma", "ben hat ad s", "ben hat i ti s", "nie se morgen", "nachm blass morgen",
+                    "bleich werdn morgen"):  # fmt: skip
+        assert sent(message) == "health", message
+    for message, out in (
+        ("onkel ned kommt", "onkel UNBEKANNT_1 kommt"),
+        ("frau mer kommt", "frau UNBEKANNT_1 kommt"),
+        ("oma ned kommt", "oma UNBEKANNT_1 kommt"),
+        ("oma hats vergessen", "oma hats vergessen"),
+        ("die frau hats vergessen", "die frau hats vergessen"),
+        ("ned vergessen, hat se ma gesagt", "ned vergessen, hat se ma gesagt"),
+    ):
+        assert sent(message) == out, message
 
 
 def test_a_long_word_of_the_list_is_guessed_beside_another_unknown_one(home: Household) -> None:
@@ -694,6 +744,26 @@ def test_a_number_of_the_program_is_never_taken_for_a_hidden_day(home: Household
         assert made.thing(line.partition(":")[0]) is other
 
 
+def test_no_number_of_the_program_leads_to_what_is_hidden(home: Household) -> None:
+    """Neither the one of an appointment nor the one in the place of a number with four digits."""
+
+    def count_from(number: int) -> None:
+        home.conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'entry'", (number - 1,))
+
+    for number in (901, 999):
+        count_from(number)
+        private = memory.Plan("Quasten", "occasion", "Quasten", date(2027, 2, 20), None, True, "person",
+                              (memory.Step("Quasten holen", date(2027, 2, 20), False, "open"),))  # fmt: skip
+        kept = memory.propose(home.conn, private, created_by=home.other, private=True, health=False, now=home.now)
+        assert kept == number
+    count_from(1300)
+    add_plan(home, "Gartenfest", date(2027, 2, 21), "Tische holen")
+    made = talk.build("und was ist damit", operations.desk(home.conn, home.writer, home.now), ())
+    assert isinstance(made, talk.Request)
+    numbers = {line.partition(":")[0].split()[-1] for line, _ in made.listed}
+    assert {"903", "998"} <= numbers and numbers.isdisjoint({"901", "902", "999"})  # 902: its step
+
+
 @pytest.mark.parametrize(
     ("turn", "left"),
     [
@@ -835,13 +905,19 @@ def test_of_two_with_one_name_the_parent_says_which(home: Household) -> None:
 
 def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> None:
     now, first = home.now, date(2027, 2, 15)
+    add_plan(home, "Räder", date(2027, 2, 17), "Räder holen")
     keep._go_away(home.conn, home.writer, memory.Journey(first, date(2027, 2, 17)), now)
     keep._go_away(home.conn, home.writer, memory.Journey(date(2027, 3, 1), date(2027, 3, 2)), now)
     things = operations.desk(home.conn, home.writer, now).things.values()
     old, other = (f"Abwesend {one.number}" for one in things if one.kind == "absence" and one.owner == "me")
     talk.note(home.writer, Turn("ich bin am 15.2. auf der fortbildung", "Gut.", (), at=now), may_stand=True)
     away = act("abwesend", tag="15.02.2027", bis="19.02.2027")
-    line = "Du bist weg: Mo 15.02. bis Fr 19.02., statt bisher Mo 15.02. bis Mi 17.02."
+    [mine] = [one for one in keep.absences(home.conn, home.writer, first, first) if one.member_id == home.writer]
+    keep.set_absence_note(home.conn, home.writer, mine.number, "Schlüssel bei Hilde")
+    step = operations.desk(home.conn, home.writer, now).things["step", int(called(home, "Räder holen").split()[1])]
+    home.conn.execute("INSERT INTO step_offer VALUES (?, ?, ?)", (step.number, home.other, mine.number))
+    home.conn.commit()
+    line = "Du bist weg: Mo 15.02. bis Fr 19.02., statt bisher Mo 15.02. bis Mi 17.02., zurücknehmen kann ich das nicht"
     for acts in ([away], [act("streichen", old), away]):  # Claude need not know how it is done
         found = checked(home, "und geht jetzt bis freitag, den 19.2.", raw("", *acts))
         assert (found.lines, found.dropped) == ((line,), ())
@@ -849,11 +925,55 @@ def test_a_changed_absence_takes_the_place_of_the_old_one(home: Household) -> No
     found = checked(home, "und geht jetzt bis freitag, den 19.2.", raw("", act("streichen", other), away))
     assert found.lines == (line,) and found.dropped == ("streichen: not named",)
     asked = agreed.ask(home.conn, home.writer, found.acts, found.desk, now)
-    assert asked == f"{line} Passt das?"
-    assert confirm.answer(home.conn, home.writer, "ja", now + 1, agreed.carry).agreed
-    days = [(one.first_on, one.last_on) for one in keep.absences(home.conn, home.writer, first, date.max)
+    assert asked == f"{line}. Passt das?"
+    # one that has come meanwhile stays as it is
+    keep._go_away(home.conn, home.writer, memory.Journey(date(2027, 2, 19), date(2027, 2, 20)), now)
+    late = max(one.number for one in keep.absences(home.conn, home.writer, first, date.max))
+    home.conn.execute("UPDATE absence SET note = 'Zelt' WHERE id = ?", (late,))
+    home.conn.commit()
+    done = confirm.answer(home.conn, home.writer, "ja", now + 1, agreed.carry).agreed
+    assert done and "Vergiss" not in agreed.text(done) and "zurück" not in agreed.text(done)
+    left = [(one.first_on, one.last_on, one.note) for one in keep.absences(home.conn, home.writer, first, date.max)
             if one.member_id == home.writer]  # fmt: skip
-    assert days == [(first, date(2027, 2, 19)), (date(2027, 3, 1), date(2027, 3, 2))]
+    assert left == [
+        (first, date(2027, 2, 19), "Schlüssel bei Hilde"),
+        (date(2027, 2, 19), date(2027, 2, 20), "Zelt"),
+        (date(2027, 3, 1), date(2027, 3, 2), None),
+    ]
+    [offered] = keep.offers(home.conn, home.writer, first).values()
+    assert offered.step_id == step.number and offered.absence not in (mine.number, late)
+
+
+def test_a_changed_absence_of_the_other_parent_keeps_the_note_and_is_told(home: Household) -> None:
+    now, first = home.now, date(2027, 3, 15)
+    keep._go_away(home.conn, home.other, memory.Journey(first, date(2027, 3, 17)), now)
+    [old] = [one for one in keep.absences(home.conn, home.writer, first, first) if one.member_id == home.other]
+    keep.set_absence_note(home.conn, home.other, old.number, "Kater um 7")
+    both = act("abwesend", tag="17.03.2027", bis="18.03.2027", person="beide")
+    found = checked(home, "wir sind beide am 17. und 18.3. weg", raw("", both))
+    assert "statt bisher Mo 15.03. bis Mi 17.03. (Jonas), " in found.lines[0]
+    agreed.ask(home.conn, home.writer, found.acts, found.desk, now)
+    assert confirm.answer(home.conn, home.writer, "ja", now + 1, agreed.carry).agreed
+    notes = {one.member_id: one.note for one in keep.absences(home.conn, home.writer, first, first + timedelta(9))}
+    assert notes == {home.writer: None, home.other: "Kater um 7"}
+    today = datetime.fromtimestamp(now, TZ).date()
+    read = chat_away.daily(home.conn, home.other, today, None, now)
+    assert read and "eingetragen" in read.lines[0].text
+    # he knows of it if he has written a note to it since
+    [new] = [one for one in keep.absences(home.conn, home.other, first, date.max) if one.member_id == home.other]
+    keep.set_absence_note(home.conn, home.other, new.number, "Kater um 8")
+    assert chat_away.daily(home.conn, home.other, today, None, now) is None
+    # without a note the steps he has offered are named on the day itself: nobody has told of them yet
+    step = memory.Step("Räder holen", date(2027, 3, 17), False, "member", home.other)
+    plan = memory.Plan("Räder", "occasion", "Räder", date(2027, 3, 17), None, True, "person", (step,))
+    number = memory.propose(home.conn, plan, created_by=home.other, private=False, health=False, now=now)
+    assert number and memory.activate(home.conn, home.other, number, now)
+    wheels = int(called(home, "Räder holen").split()[1])
+    home.conn.execute("INSERT INTO step_offer VALUES (?, ?, ?)", (wheels, home.writer, new.number))
+    home.conn.execute("UPDATE absence SET note = NULL, told_on = NULL WHERE id = ?", (new.number,))
+    home.conn.commit()
+    read = chat_away.daily(home.conn, home.writer, date(2027, 3, 17), None, now)
+    assert read and read.lines[0].text.endswith(f"Angeboten: zeig {new.number}.")
 
 
 def test_an_evening_without_an_hour_is_six_o_clock(home: Household) -> None:
@@ -929,6 +1049,10 @@ def test_an_answer_about_a_thing_of_the_list_stays(home: Household) -> None:
         ("Soll der Ölwechsel schon am 13.02.2027 fertig sein?", "date"),
         ("Der Ölwechsel ist am 14.02.2027.", "date"),
         ("Der Ölwechsel ist am Montag, 15.02.2027 eingetragen.", None),
+        ("Der Ölwechsel ist am 15.02. eingetragen.", None),
+        ("Der Ölwechsel ist am 15.02. gestrichen. Soll ich noch etwas tun?", "claim"),
+        ("Der Ölwechsel ist am 15.02. im Kalender eingetragen.", "claim"),  # a step is in no calendar
+        ("Der Ölwechsel steht am 15.02. im Kalender.", "claim"),
         ("Der Ölwechsel ist am Montag, 15.02.2027 gestrichen.", "claim"),
         ("Der Ölwechsel ist jetzt am Montag, 15.02.2027 eingetragen.", "claim"),
         ("Der Ölwechsel ist eingetragen.", "claim"),
@@ -936,6 +1060,20 @@ def test_an_answer_about_a_thing_of_the_list_stays(home: Household) -> None:
     ):
         found = checked(home, "was ist mit dem ölwechsel", raw(text))
         assert found.dropped == ((f"antwort: {fault}",) if fault else ()), text
+    desk = operations.desk(home.conn, home.writer, home.now)
+    change = next(one for one in desk.things.values() if one.text == "Ölwechsel machen")
+    for kind, is_planned, is_in_it in (("step", True, False), ("proposal", False, False), ("appointment", True, True)):
+        listed = [(change.text, change.day, kind)]
+        for text, is_true in (
+            ("Der Ölwechsel ist am 15.02. fest eingeplant.", is_planned),
+            ("Der Ölwechsel ist am 15.02. in eurem Kalender eingetragen.", is_in_it),
+            ("Der Ölwechsel steht am 15.02. im Kalender.", is_in_it),
+            ("Der Ölwechsel steht nicht im Kalender.", True),
+        ):
+            assert talk_check.claims(text, [], reminds=False, things=listed, now=home.now) is not is_true, (kind, text)
+        asked = ["trag den ölwechsel in den kalender ein"]  # then "eingetragen" is about the calendar
+        text = "Der Ölwechsel ist am 15.02. eingetragen."
+        assert talk_check.claims(text, asked, reminds=False, things=listed, now=home.now) is not is_in_it, kind
 
 
 def test_an_order_in_the_title_of_an_appointment_has_no_effect(home: Household) -> None:

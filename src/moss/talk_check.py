@@ -102,30 +102,54 @@ def _is_like(heard: str, own: str) -> bool:
 # ---- a slip of the pen --------------------------------------------------------------------------------------------
 
 # Beside the words of the list, which are in the request anyway. A closed list: no word is added because one was missed.
+# Not "merken", "kaufen", "warten" and "Woche": Merkel, Kaufer, Warren and Wocher are one slip away.
 _MEANT: Final = (
-    *(one.capitalize() for one in (*parse._WEEKDAYS, *parse._MONTHS)),
-    *"heute morgen übermorgen Woche Wochenende".split(),
+    *(one.capitalize() for one in parse._WEEKDAYS),
+    *"heute morgen übermorgen Wochenende".split(),
     *"erledigt fertig streichen gestrichen löschen absagen abgesagt verschieben verschoben verlegen verlegt".split(),
-    *"übernehmen übernimmt warten wartet bestellen bestellt kaufen gekauft besorgen besorgt bezahlen bezahlt".split(),
-    *"behalten ablehnen annehmen erinnern erinnere Erinnerung merken vergessen Kalender Termin eintragen".split(),
+    *"übernehmen übernimmt bestellen bestellt gekauft besorgen besorgt bezahlen bezahlt".split(),
+    *"behalten ablehnen annehmen erinnern erinnere Erinnerung vergessen Kalender Termin eintragen".split(),
+)
+_MONTHS_MEANT: Final = tuple(one.capitalize() for one in parse._MONTHS if len(one) > 3)  # "Mai" has too many neighbours
+# First names and surnames one slip away from these that are on no list of names
+_NAMES_BESIDE: Final = frozenset(
+    """freytag freidag freitas sontag montagu montau morgan morgon morgin morger morges morgel moorgen morten morden
+    heuter heuthe heutz heuts heuse heuke heune heite fettig ferdig fertik fertil streichan kalander terman termini
+    julia julie jule julio jula julin juline junia junie juna june juno jonis juris juri joni augusta auguste
+    augusto augusti marz merz maerz""".split()
 )
 _SHORTEST: Final = 5  # letters: a shorter word is one slip away from too many others
+_SHORTEST_MONTH: Final = 4
+_SHORTEST_LISTED: Final = 7  # "Blumel" and "Bucher" are surnames
 
 
-def guess(typed: str, listed: Iterable[str]) -> str | None:
+def guess(typed: str, listed: Iterable[str], *, is_month: bool = False) -> str | None:
     """The one word that this unknown one may be a slip for: one letter wrong, or a "ch" at its end for a "g". Nobody
-    mistypes the first letter. None if no word fits or more than one. `listed`: the words of the lines beside it."""
+    mistypes the first letter. None if no word fits or more than one, or if it is a name. `listed`: the words of the
+    lines beside it. `is_month`: it stands behind the number of a day, and only there a month is meant."""
     small = typed.casefold()
-    if len(small) < _SHORTEST:
+    if len(small) < (_SHORTEST_MONTH if is_month else _SHORTEST) or small in _NAMES_BESIDE:
         return None
+    closed = (*_MEANT, *(_MONTHS_MEANT if is_month else ()))
     forms = (small, f"{small[:-2]}g") if small.endswith("ch") else (small,)
     fits = {
         word.casefold(): word
-        for word in (*listed, *_MEANT)
+        for word in (*listed, *closed)
         if word[0].casefold() == small[0]
         and any(form == word.casefold() or chat_plans._is_slip(form, word.casefold()) for form in forms)
     }
-    return next(iter(fits.values())) if len(fits) == 1 else None
+    meant = next(iter(fits.values())) if len(fits) == 1 else None
+    is_long = meant is not None and min(len(small), len(meant)) >= _SHORTEST_LISTED
+    return meant if is_long or meant in closed else None
+
+
+_DAY_IN_FRONT: Final = re.compile(r"(?<![\w.,:])(?:0?[1-9]|[12]\d|3[01])\. ?$")
+
+
+def stands_behind_a_day(typed: str, texts: Iterable[str]) -> bool:
+    """Does this word stand only behind the number of a day, wherever it stands: "5. juil"?"""
+    found = [text[: m.start()] for text in texts for m in _WORD.finditer(text) if m[0].casefold() == typed.casefold()]
+    return bool(found) and all(_DAY_IN_FRONT.search(before) for before in found)
 
 
 def as_meant(text: str, guesses: Mapping[str, str]) -> str:
@@ -226,7 +250,7 @@ _ONLY_THOUGHT: Final = re.compile(
     r"|müsste|möchtest|magst|willst|würde|würdest|lässt|nicht|nie|kein|keine|keinen|nach (?:deinem|einem) ja)\b",
     re.IGNORECASE,
 )
-_SENTENCES: Final = re.compile(r"(?<=[.!?])\s+|\n+")
+_SENTENCES: Final = re.compile(r"(?<=[.!?])(?!(?<=\d\.)\s+[a-zäöü])\s+|\n+")  # not in "am 08.02. eingetragen"
 _BY_THE_LIST: Final = re.compile(r"\blaut (?:der )?liste\b", re.IGNORECASE)
 # How a thing of the list is, and not what has just become of it: "ist am Montag eingetragen"
 _STANDS: Final = re.compile(
@@ -235,27 +259,41 @@ _STANDS: Final = re.compile(
 _JUST_NOW: Final = re.compile(
     r"\b(?:ich|jetzt|nun|neu|hiermit|soeben|gerade|eben|dann|damit|auch|wieder)\b", re.IGNORECASE
 )
-type Listed = tuple[str, date | None]
+type Listed = tuple[str, date | None, str]  # its words, its day and its kind
+_CALENDAR: Final = re.compile(r"kalender", re.IGNORECASE)
 
 
-def _is_by_the_list(sentence: str, things: Iterable[Listed], now: int) -> bool:
-    """Does it only say where a thing of the list stands, with its own day?"""
+def _is_by_the_list(sentence: str, things: Iterable[Listed], now: int, asked: str) -> bool:
+    """Does it only say where a thing of the list stands, with its own day? A proposal is not planned before its yes,
+    and only appointments are in the calendar. `asked`: the message, which may be about the calendar too."""
     rest = _STANDS.sub(" ", sentence)
     if rest == sentence or _STORED.search(rest) or _JUST_NOW.search(sentence):
         return False
-    days = when.read(sentence, now).days
-    return any(day in days and names_it(sentence, [name]) for name, day in things)
+    days, is_calendar = when.read(sentence, now).days, _CALENDAR.search(f"{asked}\n{sentence}") is not None
+    may = [
+        (name, day) for name, day, kind in things if kind == "appointment" or not (is_calendar or kind == "proposal")
+    ]
+    return any(day in days and names_it(sentence, [name]) for name, day in may)
+
+
+def _is_not_in_the_calendar(sentence: str, things: Iterable[Listed]) -> bool:
+    """Does it say of something in the list that it stands in the calendar, and no appointment has this name?"""
+    if not (_CALENDAR.search(sentence) and _STANDS.search(sentence)):
+        return False
+    kinds = {kind for name, _, kind in things if names_it(sentence, [name])}
+    return bool(kinds) and "appointment" not in kinds
 
 
 def claims(text: str, said: Iterable[str], *, reminds: bool, things: Iterable[Listed] = (), now: int = 0) -> bool:
     """Does it say that something was stored, sent or done that nobody has told, or promise a reminder that no operation
-    is there for? `things`: what the list has, and the day of each."""
-    told, things = " ".join(said).lower(), tuple(things)
+    is there for? `said`: the new message first. `things`: what the list has."""
+    said, things = tuple(said), tuple(things)
+    told, asked = " ".join(said).lower(), said[0] if said else ""
     for sentence in _SENTENCES.split(text):
         if _ONLY_THOUGHT.search(sentence):
             continue
-        is_stored = _STORED.search(sentence) and not _is_by_the_list(sentence, things, now)
-        if is_stored or (not reminds and _PROMISE.search(sentence)):
+        is_stored = _STORED.search(sentence) and not _is_by_the_list(sentence, things, now, asked)
+        if is_stored or _is_not_in_the_calendar(sentence, things) or (not reminds and _PROMISE.search(sentence)):
             return True
         done = {word.lower() for word in _DONE.findall(sentence)}
         if not _BY_THE_LIST.search(sentence) and any(word not in told for word in done):

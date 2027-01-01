@@ -473,12 +473,17 @@ def absences(conn: sqlite3.Connection, viewer: Viewer, first: date, last: date) 
 
 
 def set_absence_note(conn: sqlite3.Connection, actor: int, number: int, note: str) -> bool:
-    """Only for the one who travels. It takes the place of an earlier one, and the other parent gets all of it anew."""
+    """Only for the one who travels. It takes the place of an earlier one, and the other parent gets all of it anew. Who
+    writes a note to what the other parent has entered knows of it, and need not be told."""
     with memory._transaction(conn):
         row = conn.execute("SELECT note FROM absence WHERE id = ? AND member_id = ?", (number, actor)).fetchone()
         if row is None:
             return False
-        conn.execute("UPDATE absence SET note = ?, told_on = NULL WHERE id = ?", (memory._text(note, 500), number))
+        conn.execute(
+            "UPDATE absence SET note = ?, told_on = iif(from_member IS NULL, NULL, ifnull(told_on, first_on)) "
+            "WHERE id = ?",
+            (memory._text(note, 500), number),
+        )
         memory.end_undo(conn, actor)
         if row[0] is not None:
             _mark_scrub(conn)
@@ -991,6 +996,7 @@ def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: in
             "INSERT INTO absence (id, member_id, first_on, last_on, from_member) VALUES (?, ?, ?, ?, ?)",
             (number, who, _iso(journey.first_on), _iso(journey.last_on), None if who == member_id else member_id),
         )
+        _take_over(conn, number, who, journey.instead)
     moved, ended, left = _put_off(conn, member_id, journey.moves, now)
     offered, not_offered = [], []
     for one in journey.offers:
@@ -1000,6 +1006,19 @@ def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: in
         conn.execute("INSERT OR REPLACE INTO step_offer VALUES (?, ?, ?)", (one.step_id, one.to, numbers[0]))
         offered.append((one.step_id, one.to))
     return Done("away", tuple(numbers), moved=moved, offered=tuple(offered), ended=ended, left=(*left, *not_offered))
+
+
+def _take_over(conn: sqlite3.Connection, number: int, who: int, olds: Sequence[int]) -> None:
+    """The new absence of this person gets the notes of the old ones and the steps that are offered for them."""
+    notes = []
+    for old in olds:
+        row = conn.execute("SELECT note FROM absence WHERE id = ? AND member_id = ?", (old, who)).fetchone()
+        if row is None:
+            continue
+        notes += [row[0]] if row[0] is not None else []
+        conn.execute("UPDATE step_offer SET absence_id = ? WHERE absence_id = ?", (number, old))
+    if notes:  # an `EntryError` if they are too long together: then the old ones stay
+        conn.execute("UPDATE absence SET note = ? WHERE id = ?", (memory._text("; ".join(notes), 500), number))
 
 
 def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:

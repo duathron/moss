@@ -498,15 +498,16 @@ def _means_health_together(words: Sequence[str]) -> bool:
     return False
 
 
-def _with_pronouns(line: str, names: Sequence[Name]) -> list[str]:
-    """The folded words of a line, with "ihm" for each name: a listed one, or a word nobody knows ("Leons Knie")."""
+def _with_pronouns(line: str, names: Sequence[Name], *, spoken: bool = False) -> list[str]:
+    """The folded words of a line, with "ihm" for each name: a listed one, or a word nobody knows ("Leons Knie").
+    `spoken`: a short spoken form too, which may have one in it ("isser blass")."""
     persons = [n for n in names if n.art.casefold() == "person"]
     called = {_fold(part) for n in persons for written in (n.name, *n.spitznamen) for part in written.split()}
     own = _health_pairs().whole  # "oma" says more than a pronoun
 
     def shown(word: str) -> str:
         folded = _fold(word)
-        unknown = word.isalpha() and len(word) > 2 and not _allowed_word(word, True)
+        unknown = word.isalpha() and len(word) > 2 and (not _allowed_word(word, True) or (spoken and _is_spoken(word)))
         return "ihm" if folded not in own and (folded in called or unknown) else folded
 
     return [shown(word) for word in _PART.findall(line)]
@@ -704,10 +705,12 @@ def is_health(text: str, names: Sequence[Name]) -> bool:
     normal, health = _health_list()
     # each word as typed, then once more with the words joined that a hyphen or the end of a line cuts
     words = [*_PART.findall(folded), "#", *_PART.findall(_HYPHEN.sub("", folded))]
+    # and those that a blank has torn: "as ma"
+    words += [part for first, second in _torn_words(text) for part in ("#", first + second)]
     seen = f" {' '.join('#' if w in normal else w for w in words)} "
     if any(word in seen for word in health) or _doctor_visit(frozenset(words)):
         return True
-    if any(_means_health_together(_with_pronouns(clause, names)) for clause in _SENTENCE.split(text)):
+    if any(_means_health_together(_with_pronouns(clause, names, spoken=True)) for clause in _SENTENCE.split(text)):
         return True
     joined = _CUT.sub("", text)
     if _is_nearly_health(text if joined == text else f"{text}\n{joined}", names):
@@ -733,6 +736,11 @@ _TITLES: Final = frozenset(
 )
 _FAMILY_TITLES: Final = frozenset("familie familien fam tante onkel".split())
 _KIN: Final = frozenset("oma opa omi opi mama papa mami papi mutter vater bruder schwester cousin cousine".split())
+# the short spoken forms that are names too: "oma ned", but "oma hats"
+_SPOKEN_NAMES: Final = frozenset(
+    """anner dat de det ham hamma i jap jau jez jup ma mer ned nem nen ner nes nit oki s scho se simma son wa wos
+    yo""".split()
+)
 # everyday words that nobody uses as the small form of a name (of Kira, Mara, Mady, Bruno, Jack, Mats, Sol, Hahn,
 # Platz and Wurst); every other word with "chen" or "lein" belongs to the listed name
 _NO_SMALL_FORM: Final = frozenset(
@@ -2672,7 +2680,7 @@ def _is_name_context(before: str, gap: str, word: str, small: bool) -> bool:
     Behind a bare title a small common surname counts too: "mit frau kurz", but not "die frau kommt" ("the title").
     """
     if before in ("title", "the title"):
-        named = word[0].isupper() or _is_noun(word) or (before == "title" and _surname(word))
+        named = word[0].isupper() or _is_noun(word) or (before == "title" and (_surname(word) or _is_spoken(word)))
         return _AFTER_TITLE.fullmatch(gap) is not None and named
     if _AFTER_NAME.fullmatch(gap) is None or _fold(word) in _WEEKDAYS:
         return False
@@ -2875,7 +2883,9 @@ def _items(
         # "Mika zum Ball" stays, "Mia vom Berg" does not; behind a title every noun is a name ("Frau zum Ball")
         way = "title" not in before and previous is not None and previous.folded in _NOBLE_TO
         way = way and token.folded not in _LAND and _allowed_word(word, False)
-        if before and not title and not way and _is_name_context(before, gap, word, small):
+        of_kin = previous is not None and previous.folded in _KIN and token.folded in _SPOKEN_NAMES
+        of_kin = of_kin and previous is not None and _AFTER_NAME.fullmatch(s, previous.end, token.start) is not None
+        if of_kin or (before and not title and not way and _is_name_context(before, gap, word, small)):
             items.append(unknown)
             before, before_end = "title" if len(word) == 1 else "unknown", token.end  # "Frau A. Koch"
             continue

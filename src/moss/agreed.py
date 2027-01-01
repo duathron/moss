@@ -99,6 +99,7 @@ def carry(conn: sqlite3.Connection, member_id: int, proposed: Proposed, now: int
 def _carried(conn: sqlite3.Connection, acts: Sequence[Act], calls: Sequence[operations.Call], desk: Desk) -> Agreed:
     memory.end_undo(conn, desk.me)  # so what is noted from here on is of these operations
     stays, ways, entered, can_go_back, is_told = list[str](), list[str](), list[keep.Done](), False, False
+    changed = [*operations.replaced(acts, desk).values()]  # without its line there is no way back to the old days
     for call in calls:
         before = len(memory.undos(conn, desk.me, desk.now))
         result = _CALLED[call.store](conn, *call.values, **call.named)
@@ -110,6 +111,9 @@ def _carried(conn: sqlite3.Connection, acts: Sequence[Act], calls: Sequence[oper
         is_noted = len(memory.undos(conn, desk.me, desk.now)) > before
         can_go_back |= is_noted
         if is_noted or call.of is None or not call.is_needed or operations.is_final(acts[call.of], desk):
+            continue
+        if acts[call.of] in changed:
+            stays.append("die Abwesenheit")
             continue
         ways += (way := _way_out(acts[call.of], call, result))
         named = (

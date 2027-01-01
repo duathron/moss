@@ -80,7 +80,8 @@ class Desk:
     """All that an operation of this parent needs to know. `other`: None if there is not exactly one other parent.
     `has_calendar`: moss can enter an appointment. `is_for_one`: the one question whether a text is a present, only for
     one parent (`protocol.only_for_one`) or to be kept quiet, for the list, a new text and the talk. `is_by_rule`: the
-    same without what only the small model has kept here today: a parent may release that."""
+    same without what only the small model has kept here today: a parent may release that. `taken`: every number that
+    leads to something, also to what this parent may not see."""
 
     me: int
     other: int | None
@@ -93,6 +94,7 @@ class Desk:
     has_calendar: bool
     is_for_one: Callable[[str], bool] = field(compare=False)
     is_by_rule: Callable[[str], bool] = field(compare=False)
+    taken: frozenset[int] = field(default=frozenset(), compare=False)
 
     @property
     def today(self) -> date:
@@ -130,7 +132,8 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[s
     things = [*_of_the_list(conn, member_id, now, other, found, listed), *_entries(conn, member_id, now)]
     things += [*_others(conn, member_id, today, names), *_appointments(conn, today, family[0])]
     kept = {}
-    numbers = itertools.count(FIRST_APPOINTMENT)
+    taken = memory.numbers_in_use(conn)
+    numbers = (number for number in itertools.count(FIRST_APPOINTMENT) if number not in taken)
     for one in things:
         told = one.listed and (replace(one.listed, text=one.text) if one.kind == "absence" else one.listed)
         if one.listed and told and _may_be_told(told, family[0], is_for_one):  # an absence without its days
@@ -148,6 +151,7 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[s
         store.target_calendar(conn) is not None,
         is_for_one,
         is_by_rule,
+        taken,
     )
 
 
@@ -450,7 +454,8 @@ def _go_away(act: Act, desk: Desk) -> tuple[Call, ...]:
     assert act.day is not None  # noqa: S101 - `needs`
     other = () if desk.other is None else (desk.other,)
     who = {"me": (), "other": other, "both": (desk.me, *other)}[act.who or "me"]
-    return _gathered(act, desk, "away", Journey(act.day, act.last or act.day, who=who))
+    olds = tuple(replaced([act], desk))
+    return _gathered(act, desk, "away", Journey(act.day, act.last or act.day, who=who, instead=olds))
 
 
 def _let_go(act: Act, desk: Desk) -> tuple[Call, ...]:
@@ -1026,7 +1031,10 @@ def lines(acts: Sequence[Act], desk: Desk) -> tuple[str, ...]:
         gone = [one.thing for one in acts if one.thing and not _stands_alone(one, olds)]
         was = [one for one in gone if olds[one.number] == act]
         days = [" bis ".join(_day(day, desk) for day in dict.fromkeys((one.day, one.last)) if day) for one in was]
-        found.append(line(act, desk) + (f", statt bisher {' und '.join(days)}" if days else ""))
+        if act.who == "both":  # whose days go
+            whose = ["du" if one.owner == "me" else desk.other_name for one in was]
+            days = [f"{one} ({who})" for one, who in zip(days, whose, strict=True)]
+        found.append(line(act, desk) + (f", statt bisher {' und '.join(days)}{_STAYS}" if days else ""))
     return tuple(found)
 
 
@@ -1051,12 +1059,17 @@ def calls(acts: Sequence[Act], desk: Desk) -> tuple[Call, ...] | str:
             return CHANGED
     ordered = sorted(enumerate(acts), key=lambda one: _rank(one[1]))
     told = {act.thing.number for act in acts if act.thing is not None and act.thing.kind == "alarm"}
+    # only an old absence that goes hands its note over, not one that has come meanwhile
+    gone = {act.thing.number for act in acts if act.thing is not None and act.thing.kind == "absence"}
+    seen = replace(
+        desk, things={key: one for key, one in desk.things.items() if one.kind != "absence" or one.number in gone}
+    )
     over = {one.number: one for act in acts for one in _same_alarms(act, desk) if one.number not in told}
     ends = [
         Call("keep.carry_out_options", (desk.me, (Option("done", reminder_id=n),), desk.now), is_needed=False)
         for n in over
     ]
-    return (*(replace(call, of=n) for n, act in ordered for call in row_of(act).calls(act, desk)), *ends)
+    return (*(replace(call, of=n) for n, act in ordered for call in row_of(act).calls(act, seen)), *ends)
 
 
 def pack(acts: Sequence[Act]) -> str:

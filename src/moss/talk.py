@@ -335,7 +335,7 @@ def build(
         if isinstance(made, Filtered)
         for note in privacy.hidden_in(made, [all_of_it], (), all_of_it)
     }
-    guesses = _guesses(first, typed, first.texts[len(head) + 1 :], withheld, seen)
+    guesses = _guesses(first, typed, first.texts[len(head) + 1 :], withheld, seen, [line for line, *_ in lines])
     guessed = [_guess_line(one, meant) for one, meant in guesses.items()]
     sent = first if more <= {*hidden} and not guessed else filtered(tuple(sorted({*hidden, *more})), guessed)
     if isinstance(sent, NotSent):
@@ -369,17 +369,19 @@ def _guesses(
     listed: Iterable[str],
     withheld: Iterable[str],
     seen: Callable[[str], str | None],
+    texts: Sequence[str],
 ) -> dict[str, str]:
     """For a hidden word of the parent the one word that it may be a slip for. Claude reads it beside the placeholder,
     and the code reads the message so. What was typed never leaves, and nothing is guessed of a word that may be a name
     or stands in a message that stays here. Two unknown words in a row may be a name, but not a long
-    one that is one slip away from a word of the list."""
+    one that is one slip away from a word of the list. `texts`: all of the request, as written."""
     sure = {*privacy.no_names(made, typed)}
     near = {word for line in listed for word in _letters(privacy.without_placeholders(line)) if len(word) > 3}
     gone = {word.casefold() for text in withheld for word in _letters(text)}
     found = {}
     for word in privacy.no_names(made, typed, in_a_row=True):
-        meant = None if word in gone else talk_check.guess(word, near)
+        is_month = talk_check.stands_behind_a_day(word, texts)
+        meant = None if word in gone else talk_check.guess(word, near, is_month=is_month)
         if word not in sure and (len(word) < LONG_WORD or meant not in near or meant.lower() in parse._WEEKDAYS):
             continue
         shown = None if meant is None else seen(_guess_line(word, meant))
@@ -446,7 +448,7 @@ def _list(
         line = brain._line(one, seen)
         shown = None if line is None else seen(line, one)
         if shown is None and len(one.number) > 3:  # the door lets no number with four digits out
-            one = replace(one, number=str(next((n for n in others if (thing.kind, n) not in desk.things), one.number)))
+            one = replace(one, number=str(next((n for n in others if n not in desk.taken), one.number)))
             line = brain._line(one, seen)
             shown = None if line is None else seen(line, one)
         if line is None or shown is None:
@@ -943,7 +945,7 @@ def _text(
         return (privacy.restore(made.filtered, [(placeholder, MAX_ANSWER)]) or (placeholder,))[0]
 
     is_reminded = any(act.name == "erinnern" for act in acts)
-    things = [(thing.text, thing.day) for _, thing in made.listed]
+    things = [(thing.text, thing.day, thing.kind) for _, thing in made.listed]
 
     def fault_of(said: str) -> str | None:
         return talk_check.fault_of(said, known, days, times, reminds=is_reminded, written=written, things=things)

@@ -269,13 +269,15 @@ class Give:
 
 @dataclass(frozen=True, repr=False)
 class Journey:
-    """`who`: everybody who is away, empty for the one who says yes. Only that one can have `offers`."""
+    """`who`: everybody who is away, empty for the one who says yes. Only that one can have `offers`. `instead`: the
+    absences whose place it takes. It gets their notes and the steps offered for them."""
 
     first_on: date
     last_on: date
     moves: tuple[PutOff, ...] = ()
     offers: tuple[Give, ...] = ()
     who: tuple[int, ...] = ()
+    instead: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -678,6 +680,12 @@ def _next_number(conn: sqlite3.Connection) -> int:
         "WHERE name IN ('entry', 'step', 'thought', 'absence', 'closure')"
     )
     return int(row.fetchone()[0])
+
+
+def numbers_in_use(conn: sqlite3.Connection) -> frozenset[int]:
+    """Every number that leads to something in the store, whoever may see it, and those of the reminders."""
+    tables = ("entry", "step", "thought", "absence", "closure", "reminder")
+    return frozenset(n for table in tables for (n,) in conn.execute(f"SELECT id FROM {table}"))  # noqa: S608 - fixed
 
 
 def _insert(

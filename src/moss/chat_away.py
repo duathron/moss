@@ -699,7 +699,7 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | No
     lines, is_new = [], False
     for one in keep.absences(conn, member_id, today, date.max):
         by = entered_by(conn, member_id, one)
-        if one.member_id == member_id and by is not None and not one.is_told and one.note is None:
+        if one.member_id == member_id and by is not None and not one.is_told:
             days = _end_of(_span_words(one.first_on, one.last_on, today))
             text = f"Du bist weg {days} Von {by} eingetragen. Stimmt das nicht, schreib: Vergiss {one.number}"
             lines.append(Line(text, one.number))
@@ -711,6 +711,8 @@ def daily(conn: sqlite3.Connection, member_id: int, today: date, last: date | No
         said = [f"{_start(called(conn, member_id, one.member_id))} ist {until} weg."]
         if one.is_told or one.from_member == member_id:  # who has entered it knows it
             said += [] if one.note is None else [f"Notiz: zeig {one.number}."]
+            if not one.is_told and one.note is None and _offered(conn, member_id, one, today):
+                said.append(f"Angeboten: zeig {one.number}.")  # nobody else has told of these
             lines.append(Line(" ".join(said)))
             continue
         said += [] if one.note is None else [f"Dazu die Notiz: {quote(one.note)}."]

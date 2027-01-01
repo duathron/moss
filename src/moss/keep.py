@@ -942,7 +942,7 @@ def _enter(conn: sqlite3.Connection, member_id: int, new: Entering, now: int) ->
     row = (day, None, new.at, new.title)
     if row in store.shared_appointments(conn, day, day):
         return Done("enter", texts=(new.title,))
-    if not store.enter_appointment(conn, member_id, row, new.minutes, now, health=new.is_health):
+    if not store.enter_appointment(conn, member_id, row, new.minutes, now, health=new.stays_here):
         return Done("enter", left=((new.day, new.title),))
     return Done("enter", texts=(new.title,), days=(new.day,))
 

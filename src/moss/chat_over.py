@@ -602,7 +602,7 @@ def ask_for_both(
     is_subject = _SUBJECT.match(kept) is not None and words_[0] in {*map(key, said.things)} - _SMALL_TALK
     if not _tells_of_something_done(kept, now, found) or not (is_subject or _has_a_thing(kept, said)):
         return None
-    if _is_asked(conn, member_id, now) or chat_plans._is_health(conn, member_id, typed):
+    if _is_asked(conn, member_id, now) or chat_plans._has_to_stay(conn, member_id, typed):
         return None
     everything = keep.thoughts(conn, member_id)
     before = chat_ask.goes_on_from(everything, kept, _day(now))
@@ -662,12 +662,13 @@ def take_up(
 ) -> Taken | None:
     """What nobody has taken: a need becomes a small plan or a reminder, an answer to the questions of today is asked
     about, and the rest may be kept as a thought. `found`: what Claude has said to it, None without an answer of Claude.
-    `keeps`: it may become a thought. About health it is only that, or a plan of the code alone ("in 6 Monaten")."""
+    `keeps`: it may become a thought. What stays here is only that, or about health a plan of the code alone ("in 6
+    Monaten")."""
     people, typed = _people(conn, member_id), " ".join(chat_plans._one_form(text).split())
     is_letter = chat_plans._is_long(text) or len(typed) > MOST_CHARS
     parts = matters(text, found)
     is_free = not confirm.asked_at(conn, member_id, now) and not chat_facts.asked_at(conn, member_id, now)
-    may_plan = reason not in ("health", "marker", "empty") and not is_letter and is_free
+    may_plan = reason not in ("health", "stays", "marker", "empty") and not is_letter and is_free
     names = list(chat_plans._names(conn, member_id).values())
     # what moss counts, or can count, is no project
     if may_plan and (short := chat_facts.runs_out(conn, member_id, text, now)) is not None:

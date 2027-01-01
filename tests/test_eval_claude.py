@@ -130,6 +130,7 @@ def test_f25_every_reason_has_its_route_or_stops_the_run(core: ModuleType) -> No
         **dict.fromkeys((*ABORTS, *OWN), "aborted"),
         **{reason: f"stop {reason}" for reason in HALTS},
         "pause": "stop breaker",
+        "stays": "aborted",  # never in a run: it has no small model
     }
     assert core.route_of(None) == "aborted"
 

@@ -95,8 +95,8 @@ wird es dort nichts. Der Kalender muss dem moss-Konto gehören: docs/calendar.md
             ;;
         modell)
             TITEL="Sprachmodell" DAVOR="bereich abgebrochen einrichtung"
-            WOZU="Ein kleines Sprachmodell nur für diesen Pi. Es achtet mit darauf, dass nichts über Gesundheit an Claude geht,
-und liest mit, wenn Claude nicht da ist. Dafür lädt es 2,5 GB und belegt etwa 3,4 GB. Es geht auch ohne."
+            WOZU="Ein kleines Sprachmodell nur für diesen Pi. Es achtet mit darauf, dass nichts über Gesundheit oder
+die Betreuung eines Kindes an Claude geht, und liest mit, wenn Claude nicht da ist. Dafür lädt es 2,5 GB und belegt etwa 3,4 GB. Es geht auch ohne."
             ;;
     esac
 }

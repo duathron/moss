@@ -1,8 +1,8 @@
 """An appointment for the calendar of both parents (part W12-1): "Trag am 14.2. um 10 Uhr den Zahnarzt ein".
 
-- The code alone reads it, on this device: no message goes to Claude for it, and the small model only says whether it is
-  about health. An order (`claim`) is looked at before anything can leave. News of an appointment (`offer`) is taken up
-  only where nothing else in moss does something with the message.
+- The code alone reads it, on this device: no message goes to Claude for it, and the small model only says whether it
+  has to stay here. An order (`claim`) is looked at before anything can leave. News of an appointment (`offer`) is
+  taken up only where nothing else in moss does something with the message.
 - Nothing is entered without a yes. After it the appointment is there for both parents at once (`store`), and
   `calendar.py` brings it to Google. Nothing here says that Google has it already.
 - What a parent wants to keep, and a present, never goes into that calendar: then moss offers a reminder.
@@ -210,7 +210,7 @@ class _Half:
     wanted: Wanted
     asked_at: int
     is_kept: bool
-    is_health: bool
+    stays_here: bool
     has_asked: bool = False  # for the time: moss does so once
 
 
@@ -495,7 +495,7 @@ def claim(
         found = replace(found, title=_with_names(conn, member_id, found.title))
         is_ours = (its := _CALENDAR.search(text)) is None or _OURS.fullmatch(its["whose"] or "") is not None
         is_kept |= not is_ours or _ONLY_FOR_ME.search(text) is not None
-        half = _Half(found, now, is_kept, stays_here or _is_health(conn, member_id, text, found))
+        half = _Half(found, now, is_kept, stays_here or _has_to_stay(conn, member_id, text, found))
         return _go_on(conn, member_id, half, now)
     if half is None:
         return None
@@ -536,7 +536,7 @@ def offer(
         return None
     found = replace(found, title=_with_names(conn, member_id, found.title))
     return _go_on(
-        conn, member_id, _Half(found, now, is_kept, stays_here or _is_health(conn, member_id, text, found)), now
+        conn, member_id, _Half(found, now, is_kept, stays_here or _has_to_stay(conn, member_id, text, found)), now
     )
 
 
@@ -549,10 +549,10 @@ def _with_names(conn: sqlite3.Connection, member_id: int, title: str) -> str:
     return entry_title(" ".join(words))
 
 
-def _is_health(conn: sqlite3.Connection, member_id: int, text: str, found: Wanted) -> bool:
+def _has_to_stay(conn: sqlite3.Connection, member_id: int, text: str, found: Wanted) -> bool:
     """For the mark of the entry. The small model is asked here, where a parent waits for the answer: what it says now
     is stored, and nobody has to ask it again after a start."""
-    return any([chat_plans._is_health(conn, member_id, one, found.day) for one in (text, found.title)])
+    return any([chat_plans._has_to_stay(conn, member_id, one, found.day) for one in (text, found.title)])
 
 
 _NO_BUT: Final = _form(r"\A(?:(?:nein|nee?|nö|doch|ach|sorry|halt|stimmt|moment)[\s,.!]+)+")
@@ -631,7 +631,7 @@ def _go_on(conn: sqlite3.Connection, member_id: int, half: _Half, now: int) -> S
         return Said(WHAT_TIME_TEXT, asks=True)
     at = None if found.at is None else f"{found.at:%H:%M}"
     minutes = None if found.at is None else found.minutes or AN_HOUR
-    entering = Entering(found.title, found.day, at, minutes, half.is_health)
+    entering = Entering(found.title, found.day, at, minutes, half.stays_here)
     if not confirm.gather(conn, member_id, Gathered("enter", entering), now):
         raise RuntimeError("nothing to ask about")
     _halves[member_id] = half

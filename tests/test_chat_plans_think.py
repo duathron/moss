@@ -704,7 +704,7 @@ def test_answers_that_lead_nowhere_do_not_stand_before_others(say: Chat, claude:
     say("a: im Garten")
     say(f"antwort {number}: im Garten")
     say.conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (number,))
-    assert "Gesundheit" in say("fertig")
+    assert "bleibt hier auf dem Gerät" in say("fertig")
     claude.answers.append(answer(fragen=[]))
     say("fertig")
     assert "mit Musik" in claude.text

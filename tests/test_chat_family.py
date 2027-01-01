@@ -898,9 +898,9 @@ def test_a_proposal_that_moss_shows_is_marked_as_shown_for_this_parent_only(t: T
 
 def test_an_entry_that_names_a_listed_practice_is_health(t: Talk) -> None:
     content, typed = Fact("circumstance", "Bei Quimbel dauert es lange"), "Merke dir: Bei Quimbel dauert es lange"
-    assert not chat_family._is_health(t.conn, content, typed)
+    assert not chat_family._has_to_stay(t.conn, content, typed)
     active(t.conn, Fact("practice", "Dr. Quimbel"), health=True)
-    assert chat_family._is_health(t.conn, content, typed)
+    assert chat_family._has_to_stay(t.conn, content, typed)
 
 
 def test_a_name_that_was_taken_out_is_told_once(t: Talk) -> None:

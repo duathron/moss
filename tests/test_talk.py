@@ -314,7 +314,7 @@ def test_what_the_small_model_has_not_seen_yet_is_no_gap(home: Household, monkey
         assert not [text for text in texts(w) if text.startswith("Schritt")]  # the list has only what it has seen
         assert local.here().is_yes("die Tropfen sind da")
         assert isinstance(say(home, "was ist offen?", w), Talk) and texts(w)[4] == GAP_TEXT
-        assert say(home, "die Tropfen sind leer", w) == NoTalk("health") and w.claude.reads == 2
+        assert say(home, "die Tropfen sind leer", w) == NoTalk("stays") and w.claude.reads == 2
     finally:
         small.close()
 

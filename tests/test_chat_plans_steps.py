@@ -870,8 +870,12 @@ def test_t14_a_message_moss_sends_by_itself_ends_it_too(w: World) -> None:
 def test_t14_the_note_for_a_private_plan_never_goes_to_the_shared_one_before(w: World, end: str) -> None:
     """The way it was found: the shared plan was asked for, then a private one ends without such a question."""
     due = step("Kette kaufen", due_on=TODAY)
-    secrets = [active(w.conn, plan("Überraschung", steps=(due,)), private=True, health=end == "health")]
-    secrets += [active(w.conn, plan("Brosche", steps=(due,)), private=True)] if end == "two" else []
+    secrets = [
+        active(
+            w.conn, plan("Kur" if end == "health" else "Brosche", steps=(due,)), private=True, health=end == "health"
+        )
+    ]
+    secrets += [active(w.conn, plan("Überraschung", steps=(due,)), private=True)] if end == "two" else []
     number = finish(w)
     own = " ".join(str(ids(w, secret)[0]) for secret in secrets)
     say(w, f"streiche {own}" if end == "dropped" else f"erledigt {own}", delay=1)
@@ -1011,12 +1015,11 @@ def test_t16_after_making_the_appointment_moss_asks_for_its_day(w: World) -> Non
 
 
 def test_t16_another_plan_about_health(w: World) -> None:
-    number = active(w.conn, party(step(due_on=TODAY), step(due_on=TODAY)), health=True)
+    number = active(w.conn, plan("Reha", steps=(step(due_on=TODAY), step(due_on=TODAY))), health=True)
     a, b = ids(w, number)
     assert say(w, f"erledigt {a}") == "Danke, „Laterne basteln“ ist erledigt."
     assert say(w, f"erledigt {b}") == (
-        f"Danke, „Laterne basteln“ ist erledigt. Damit ist „Geburtstag Mika“ fertig. "
-        f"{VISIT.format('Geburtstag Mika', number)}"
+        f"Danke, „Laterne basteln“ ist erledigt. Damit ist „Reha“ fertig. {VISIT.format('Reha', number)}"
     )
 
 
@@ -1338,7 +1341,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "memory.keep_answers",
         "memory.drop_notes",
         "memory.strike_note",
-        "memory.mark_health",
+        "memory.mark_stays",
     } == {c for c in changers(source, "claim") if not c.startswith("chat_facts.")}  # the scan sees the real calls
     # only that this person has seen it. What Claude has understood changes nothing: a plan is stored by `thinking`
     for start in ("show_unseen", "handle"):
@@ -1358,6 +1361,7 @@ def test_only_the_first_way_in_changes_anything() -> None:
         "thinking.is_about_a_present",
         "thinking._fold",  # only the spelling of a text
         "thinking.step_text",
+        "thinking.is_ill",  # only looks at the words
     }
     for start in ("after", "plan_text", "reading", "in_talk", "end_talk", "heard", "_which_proposal"):
         assert changers(source, start) == set()
@@ -1453,15 +1457,15 @@ NO_MESSAGE = [
     "_note: text",
     "_note: note",
     *["_written: text"] * 2,
-    "_has_health: title",
-    "_has_health: text",
+    "_plan_has_to_stay: title",
+    "_plan_has_to_stay: text",
     "before_yes: ja ",  # a message to moss
     "_addition: text",
     "_plan_visit: title",
     "speaks_about: title",
     "speaks_about: occasion",
     "_about_steps: text",
-    "_without_health: text",
+    "_without_what_stays: text",
 ]
 
 

@@ -141,6 +141,8 @@ from moss.cli_text import (
     SAVED_FOR_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    STAYS_HERE_LONG_TEXT,
+    STAYS_HERE_TEXT,
     STAYS_STORED_TEXT,
     STEP_NUMBER_TEXT,
     STEP_PAST_TEXT,
@@ -194,6 +196,7 @@ WHY_TEXTS: Final = MappingProxyType(
         **dict.fromkeys(("code", "asked", "off", "long", "empty", "marker"), UNKNOWN_TEXT),
         **dict.fromkeys(("refusal", "answer", "schema", "length"), UNKNOWN_TEXT),
         "health": HEALTH_TEXT,
+        "stays": STAYS_HERE_TEXT,
         "family": DAMAGED_TEXT,
         **dict.fromkeys(("limit", "budget"), QUOTA_TEXT),
         **dict.fromkeys(("pause", "own", "private", "error"), DOWN_TEXT),
@@ -206,6 +209,7 @@ WHY_TEXTS: Final = MappingProxyType(
 _BY: Final[dict[str, Literal["claude", "nobody", "down"]]] = {
     "asked": "claude",
     "health": "nobody",
+    "stays": "nobody",
     **{reason: "down" for reason, text in WHY_TEXTS.items() if text in (DOWN_TEXT, QUOTA_TEXT)},
 }
 
@@ -303,8 +307,9 @@ def entry_text(answered: confirm.Answer) -> str:
 
 def why_text(reason: str, text: str) -> str:
     """The reply to a message nobody understood."""
-    if reason == "health" and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
-        return HEALTH_LONG_TEXT  # a letter: an example sentence would not help
+    if reason in ("health", "stays") and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
+        # a letter: an example sentence would not help
+        return HEALTH_LONG_TEXT if reason == "health" else STAYS_HERE_LONG_TEXT
     if reason == "blocked" and (number := _AN_H.search(text)) is not None:
         return HOUR_OR_HOUSE_TEXT.format(number=number[0])
     return WHY_TEXTS[reason]
@@ -421,7 +426,7 @@ def _talk_with_claude(
         return None
     if switch.is_for_code(heard := now_heard()):
         return talk.NoTalk("private") if switch.leaves_in_no_form(heard) else None
-    local.here().hold(store.health_titles(conn))
+    local.here().hold(store.titles_that_stay(conn))
     text, now = heard.one, heard.now
     if re.search(r"\w", text) is None and confirm.read_answer(text) is not None and switch.has_claude_asked(heard):
         text = "ja"  # a thumbs-up: no sign gets through the filter
@@ -492,7 +497,7 @@ def _understood_text(
     # taken long: a yes compares the two. Only a day or an hour of the parent is read by the clock after it.
     now_ts = int(now.timestamp())
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
-    local.here().hold(store.health_titles(conn))
+    local.here().hold(store.titles_that_stay(conn))
     held = chat_facts.hold(conn, member_id, text, now_ts, is_message=True)
     if held is not None:
         if held == NO_TIME_TEXT:
@@ -518,7 +523,7 @@ def _understood_text(
             outcome = understood.outcome
     turn.by = "code" if understood.is_here else _BY.get(understood.reason, "code")
     turn.is_by_small = understood.is_here
-    if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
+    if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # it stays here, but the code has got it
         turn.by = "code"
     if isinstance(outcome, brain.Offer) and (
         both := _two_reminders(text, outcome.proposal, understood.now, is_kept=turn.is_kept)

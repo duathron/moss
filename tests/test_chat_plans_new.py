@@ -716,7 +716,6 @@ def test_t22a_only_after_the_writer_has_read_it_in_full(w: World) -> None:
 def test_t22a_the_store_itself_refuses(w: World) -> None:
     unmarked = add(w.conn, feast(), private=True)
     marked = [
-        add(w.conn, feast(), private=True, health=True),
         add(w.conn, feast()),
         active(w.conn, feast(), private=True),
         add(w.conn, feast(), by=M2, private=True),
@@ -728,6 +727,15 @@ def test_t22a_the_store_itself_refuses(w: World) -> None:
         with pytest.raises(memory.EntryError):
             memory.share(w.conn, M1, number, NOW)
     assert dump(w.conn) == before
+
+
+def test_t22a_what_stays_on_the_device_may_be_shared_and_still_stays(w: World) -> None:
+    """The small model has marked it, and nothing in it is about health: the other parent may read it, Claude not."""
+    number = add(w.conn, feast(), private=True, health=True)
+    memory.set_marker(w.conn, f"guessed-{number}", "1")
+    assert "könnt ihn beide lesen" in "".join(say(w, f"{word} {number}") for word in ("zeig", "gemeinsam"))
+    entry, _ = newest(w, M2)
+    assert entry.private is False and entry.health is True
 
 
 def test_t22a_the_marker_goes_along_and_goes(w: World) -> None:
@@ -762,14 +770,14 @@ def test_t16_the_next_appointment_inherits_and_is_health(w: World, private: bool
 
 @pytest.mark.parametrize(("minutes", "ours"), [(59, True), (61, False)])
 def test_t16_the_number_may_be_missing_for_an_hour(w: World, minutes: int, ours: bool) -> None:
-    number = active(w.conn, feast(step(due_on=TODAY)), health=True)
+    number = active(w.conn, feast(step(due_on=TODAY), title="Zahnarzt"), health=True)
     say(w, f"erledigt {ids(w, number)[0]}")
     said = say(w, "folgetermin 12.5.", delay=minutes * 60)
     assert (len(waiting(w)) == 1) is ours and said.startswith("Zu welchem Plan?") is not ours
 
 
 def test_t16_another_message_in_between_ends_the_question(w: World) -> None:
-    number = active(w.conn, feast(step(due_on=TODAY)), health=True)
+    number = active(w.conn, feast(step(due_on=TODAY), title="Zahnarzt"), health=True)
     say(w, f"erledigt {ids(w, number)[0]}")
     say(w, "Hilfe", delay=1)
     assert say(w, "folgetermin 12.5.", delay=2).startswith("Zu welchem Plan?") and waiting(w) == []

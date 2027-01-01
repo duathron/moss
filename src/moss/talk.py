@@ -739,8 +739,8 @@ def through(
     made = build(text, desk, turns, None if here is None else here.may_go, withheld)
     if isinstance(made, NotSent):
         return NoTalk(made.reason)
-    if here is not None and here.health(text):
-        return NoTalk("health")
+    if here is not None and here.stays(text):
+        return NoTalk("stays")
     raw = send(made.filtered, desk.today)
     if isinstance(raw, NoTalk):
         return raw

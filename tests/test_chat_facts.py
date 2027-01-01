@@ -29,9 +29,9 @@ from moss.chat_facts import (
     answer_to,
     command,
     describe,
+    entry_stays,
     forget_wish,
     is_command,
-    is_health_entry,
     knows,
     sentence,
 )
@@ -302,7 +302,7 @@ def health_words(text: str) -> bool:
 def test_f14_health_is_seen_in_the_entry_and_in_the_sentence(text: str, health: bool) -> None:
     (content,) = got(sentence(text, TODAY))
     assert isinstance(content, Fact | Rhythm | Stock)
-    assert is_health_entry(content, text, health_words) is health
+    assert entry_stays(content, text, health_words) is health
 
 
 def test_f14_every_text_of_the_entry_is_asked_about() -> None:
@@ -312,11 +312,9 @@ def test_f14_every_text_of_the_entry_is_asked_about() -> None:
         asked.append(text)
         return False
 
-    assert not is_health_entry(Fact("person", "Erna", ("Oma Erna", "Nana"), "relative"), "Satz", note)
+    assert not entry_stays(Fact("person", "Erna", ("Oma Erna", "Nana"), "relative"), "Satz", note)
     assert asked == ["Satz", "Erna", "Oma Erna", "Nana"]
-    assert is_health_entry(
-        Rhythm("U9", TODAY, 1, "month", 14, None), "mittwochs", health_words
-    )  # not only the sentence
+    assert entry_stays(Rhythm("U9", TODAY, 1, "month", 14, None), "mittwochs", health_words)  # not only the sentence
 
 
 def test_f14_a_replacement_keeps_the_flag(tmp_path: Path) -> None:

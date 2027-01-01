@@ -413,7 +413,7 @@ WRITES: dict[str, Write] = {
     "forget (reminder)": lambda c: memory.forget(c, M1, reminder_id=1),
     "change_step": lambda c: memory.change_step(c, M1, 2, "done", NOW),
     "set_note": lambda c: memory.set_note(c, M1, 1, "Notiz", health=True),
-    "mark_health": lambda c: memory.mark_health(c, M1, 1),
+    "mark_stays": lambda c: memory.mark_stays(c, M1, 1),
     "mark_asked_again": lambda c: memory.mark_asked_again(c, M1, 3, NOW),
     "put_question": lambda c: memory.put_question(c, M1, memory.Question("forget", NOW, entry_id=3)),
     "take_question": lambda c: memory.take_question(c, M1),

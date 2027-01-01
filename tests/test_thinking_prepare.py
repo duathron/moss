@@ -130,7 +130,8 @@ def test_f40_a_private_plan_a_check_up_and_health_send_nothing(conn: sqlite3.Con
     set_status(conn, rejected, "rejected")
     assert prepare(conn, private) == Prepared("private")
     assert prepare(conn, private, by=M2) == Prepared("unknown")  # not even that it exists
-    assert prepare(conn, active(conn, plan("Radtour"), health=True)) == Prepared("health")
+    assert prepare(conn, active(conn, plan("Radtour"), health=True)) == Prepared("stays")
+    assert prepare(conn, active(conn, plan("Kur"), health=True)) == Prepared("health")
     assert prepare(conn, active(conn, plan("U9", kind="checkup"), health=True)) == Prepared("health")
     assert prepare(conn, shared, "Schreib die Entschuldigung, Mika hat Fieber") == Prepared("health")
     assert prepare(conn, shared, "Text für den Anruf bei Dr. Huber") == Prepared("health")

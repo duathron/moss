@@ -1487,8 +1487,8 @@ def set_late_told(conn: sqlite3.Connection, numbers: Collection[int], today: str
     conn.executemany("UPDATE entered SET told_on = ? WHERE id = ?", [(today, number) for number in numbers])
 
 
-def health_titles(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Of the entries about health, also of those that Google has: no word of them goes to Claude."""
+def titles_that_stay(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Of the entries that stay on this device, also of those that Google has: no word of them goes to Claude."""
     return tuple(title for (title,) in conn.execute("SELECT DISTINCT title FROM entered WHERE health = 1"))
 
 

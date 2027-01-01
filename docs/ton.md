@@ -50,7 +50,8 @@ Eine kurze Antwort bleibt ein Satz. Hat eine Nachricht Teile oder mehr als etwa 
 ## Was nie wegfällt, auch nicht für einen kürzeren Satz
 
 - wer etwas lesen kann, und was an Claude geht
-- dass etwas nach Gesundheit klingt und darum hier bleibt
+- dass etwas hier bleibt. „Klingt nach Gesundheit“ nur, wenn die Wortlisten es sagen. Das kleine Modell sagt nicht, warum:
+  „Das bleibt hier auf dem Gerät“, und was man stattdessen schreiben kann
 - was gelöscht wird, und was sich nicht zurückholen lässt
 - eine Frist, und wer etwas macht
 - was man schreiben muss, in dem Moment, in dem man es braucht

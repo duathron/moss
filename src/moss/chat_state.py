@@ -35,8 +35,8 @@ CLAUDE_TEXTS: Final = {
     "ok": "Soweit ich weiß, ja. Ob Claude antwortet, merke ich erst, wenn ich etwas frage.",
 }
 BROKEN_TEXT: Final = (
-    "Fast alles. Das kleine Sprachmodell auf dem Raspberry Pi antwortet seit über einer Stunde nicht. Ob etwas nach "
-    "Gesundheit klingt, erkenne ich darum nur an einzelnen Wörtern. Am Raspberry Pi nachsehen: sudo mossd status"
+    "Fast alles. Das kleine Sprachmodell auf dem Raspberry Pi antwortet seit über einer Stunde nicht. Ob etwas hier "
+    "bleiben muss, erkenne ich darum nur an einzelnen Wörtern. Am Raspberry Pi nachsehen: sudo mossd status"
 )
 _DOES_ALL_WORK: Final = re.compile(
     r"(?:laeuft|funktioniert|geht|klappt) (?:(?:bei dir|denn|noch|gerade|jetzt) )*alles(?: noch| gut| rund| bei dir)*"

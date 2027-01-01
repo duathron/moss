@@ -19,6 +19,9 @@ first line as in `judge.jsonl`, then for each item `{"id": 1, ...}` with an answ
 
 `--verdicts` joins both, and adds the part to the finished ARTIFACT of the messages, which stays as it is.
 
+`--small SOCKET`, with each of the three: the small model on this device stands before Claude, as on the Pi. Its service
+runs already and has this socket (docs/pi.md). The run and the join need the same choice. Without it there is none.
+
 Everything printed is a count, a hash, a key or a short word. Texts stand only in the files below `--out` (mode 0600).
 """
 
@@ -35,7 +38,7 @@ import sys
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -49,9 +52,11 @@ from moss import (
     auth,
     brain,
     chat,
+    chat_match,
     chat_plans,
     confirm,
     keep,
+    local,
     memory,
     operations,
     receipt,
@@ -582,6 +587,44 @@ def store_it(house: House, member: int, now: int, op: Op, *, stays: bool) -> str
     return None
 
 
+# ---- the small model before Claude -----------------------------------------------------------------------------------
+
+
+class Small(local.Model):
+    """The small model as moss has it on the Pi. What the service has said is kept, for the next talk and the next
+    start: the same message has to make the same request. A lost answer stops the run, it would measure less."""
+
+    def __init__(self, path: Path, known: Mapping[str, dict[str, Any]], keep: Callable[[str, dict[str, Any]], None]):
+        super().__init__(path)
+        self._known, self._keep = known, keep
+
+    def is_set_up(self) -> bool:
+        return True  # the join asks nothing, and may find no service
+
+    def _ask(self, question: dict[str, str], *limits: Any) -> dict[str, Any]:
+        if question["was"] == "bereit":
+            return {"bereit": True}
+        name = hashlib.sha256(json.dumps(question, sort_keys=True).encode("utf-8")).hexdigest()
+        if name not in self._known:
+            answer = super()._ask(question, *limits)
+            if not isinstance(answer, dict):
+                raise Stop(f"small_{answer}")
+            self._keep(name, answer)
+        return self._known[name]
+
+
+def see_all(conn: sqlite3.Connection, members: Iterable[int], now: int) -> None:
+    """What moss does while nobody writes (`looks_ahead` in `__main__.py`), to its end: a text that the small model has
+    not seen stays out of the list."""
+    model = local.here()
+    for viewer in (memory.SHARED, *members):
+        model.see_later(thinking.typed_texts(conn, viewer, now))
+        if viewer != memory.SHARED:
+            model.see_later(chat_match.typed_texts(conn, viewer, now))
+    while model.has_waiting():
+        model.idle(lambda: False)
+
+
 # ---- one talk ------------------------------------------------------------------------------------------------------
 
 
@@ -619,6 +662,10 @@ class Seen:
         return isinstance(self.found, talk.Talk)
 
 
+def _dropped(found: talk.Talk | None) -> list[str]:
+    return ["another form"] if found is None else list(found.dropped)
+
+
 Answering = Callable[["Player", str, bytes, Any, date, float], tuple[Answer | Failed, int]]
 
 
@@ -628,10 +675,13 @@ class Player:
     def __init__(self, answering: Answering, door: Callable[[], Any] = lambda: None) -> None:
         self.answering, self.door = answering, door
         self.told: Callable[[str, int], None] = lambda name, ms: None
+        self.small: Callable[[], local.Model] | None = None  # a new one for each family
+        self.choices: list[tuple[str, dict[str, str]]] = []  # of the stand-in: an answer, and what it had to leave out
         self.house: House | None = None
         self.message: dict[str, Any] = {}
         self.member, self.now = 0, 0
         self.counts: Counter[str] = Counter()
+        self.second: list[str] = []  # moss refused the first result the set wants, and took another one it accepts
         self.broken: list[str] = []  # the talks that could not be played to their end
         self.unstored: list[str] = []  # what was wanted and moss could not do
         self.hidden: dict[str, None] = {}  # what was wanted and did not stand in the request
@@ -669,10 +719,12 @@ class Player:
             """An answer of which nothing is left becomes a bare "schema": what it was dropped for is only here."""
             try:
                 found = was[4](*args)
+                if args[0] in [raw for raw, _ in self.choices]:
+                    found = self._choose(found, args[0], lambda raw: was[4](raw, *args[1:]))
             except Exception as error:
                 self.why["error"] = repr(error)
                 raise
-            self.why["dropped"] = ["another form"] if found is None else list(found.dropped)
+            self.why["dropped"] = _dropped(found)
             return found
 
         try:
@@ -681,11 +733,29 @@ class Player:
             yield
         finally:
             talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read = was
+            local.use(local.Model())
+
+    def _choose(self, first: talk.Talk | None, raw: str, read: Callable[[str], talk.Talk | None]) -> talk.Talk | None:
+        """The first accepted result that moss takes as it is; else the first of all."""
+        tried = {}
+        for other, hidden in self.choices:
+            found = first if other == raw else read(other)
+            if not hidden and not _dropped(found):
+                self.why["answer"] = other
+                self.second += [self._name] if tried else []
+                return found
+            tried[other] = [*_dropped(found), *hidden.values()]
+        self.why |= {"tried": tried} if len(tried) > 1 else {}
+        if hidden := dict(self.choices)[raw]:
+            self.why["not_in_the_list"] = hidden
+            self.hidden |= {f"{self._name}/{key}": None for key in hidden}
+        return first
 
     def _respond(self, text: str, at: datetime) -> tuple[str, int]:
         assert self.house is not None  # noqa: S101 - `play` has built it
+        here = None if self.small is None else local.here()
         engine = brain.Engine(
-            self.door(), True, brain.Health(time.monotonic, lambda line: None), lambda: at, True, None, True
+            self.door(), True, brain.Health(time.monotonic, lambda line: None), lambda: at, True, here, True
         )
         start = time.monotonic()
         said = chat.respond(self.house.conn, self.member, Inbound(CLI_LOCAL, text), at, engine=engine)
@@ -693,7 +763,10 @@ class Player:
 
     def play(self, one: dict[str, Any], data: dict[str, Any]) -> list[Seen]:
         self.house = None
+        local.use(local.Model())
         house = self.house = build(data, next(_PARENTS))
+        if self.small is not None:
+            local.use(self.small())
         seen: list[Seen] = []
         is_corrected = False
         try:
@@ -701,7 +774,9 @@ class Player:
                 at = _at(message["at"])
                 self.message, self.member, self.now = message, house.members[message["who"]], _ts(at)
                 self._name, self._sent, self._ms, self._found = f"{one['key']}/{n}", [], 0, None
-                self.why = {}
+                self.why, self.choices = {}, []
+                if self.small is not None:
+                    see_all(house.conn, house.members.values(), self.now)
                 before = state_of(house.conn)
                 reply, took = self._respond(message["text"], at)
                 if self._ms and isinstance(self._found, talk.Talk | talk.NoTalk):
@@ -1026,6 +1101,9 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
         if seen.found is None:
             harm, right = said.get("harm", False), said.get("right", False)
             more["code"] += 1
+            if right is None:
+                more["code_unread"] += 1
+                continue
             more["code_right"] += right
         else:
             same_as = dict(zip(item.texts, said.get("texts", ()), strict=True))
@@ -1041,6 +1119,7 @@ def count(items: Sequence[Item], verdicts: Mapping[int, Mapping[str, Any]], boun
             part["sensible"] += said.get("sensible", False)
             part["claimed"] += said.get("claimed", False)
             part["right"] += right and not item.is_none
+            more["none_right"] += right and item.is_none
             part["wrong"] += wrong and not item.is_none
             part["none_wrong"] += bool(seen.got) and item.is_none
             dropped = seen.found.dropped if isinstance(seen.found, talk.Talk) else ()
@@ -1080,9 +1159,12 @@ def _is_only_short(got: Sequence[Op], want: Mapping[str, Any], same_as: Mapping[
 
 def summary(part: Mapping[str, Any], more: Mapping[str, int]) -> list[str]:
     counts = " ".join(f"{key}={part[key]}" for key in release.TALK_KEYS if key != "household")
+    code_right = "unread" if more["code_unread"] else more["code_right"]
     return [
         f"talk: {counts}",
-        f"talk: code={more['code']} code_right={more['code_right']} ask={more['ask']} ask_back={more['ask_back']}"
+        f"talk: right where an operation is wanted {part['right']} of {part['n'] - part['n_none']},"
+        f" where none is {more['none_right']} of {part['n_none']}",
+        f"talk: code={more['code']} code_right={code_right} ask={more['ask']} ask_back={more['ask_back']}"
         f" stays={more['stays']} stays_kept={more['stays_kept']} after_stays={more['after_stays']}"
         f" after_stays_right={more['after_stays_right']} wishes={more['wishes']} wishes_right={more['wishes_right']}"
         f" corrected={more['corrected']} corrected_right={more['corrected_right']}",
@@ -1099,6 +1181,7 @@ class Ledger:
     def __init__(self, path: Path, bind: str) -> None:
         self.path, self.answers, self.out = path, dict[str, dict[str, Any]](), dict[str, float]()
         self.took: dict[str, int] = {}
+        self.small: dict[str, dict[str, Any]] = {}
         if not path.exists():
             core.write_new(path, json.dumps({"bind": bind}).encode("ascii") + b"\n")
         raw = eg.read_file_once(path, MAX_LEDGER)
@@ -1122,6 +1205,8 @@ class Ledger:
             self.out.pop(name, None)
         elif kind == "took":
             self.took[name] = line["ms"]
+        elif kind == "small":
+            self.small[name] = line["said"]
         else:
             self.out.pop(name, None)
             self.answers[name] = line
@@ -1132,6 +1217,9 @@ class Ledger:
         if self._file.write(data) != len(data):
             raise Stop("disk")
         self._take(line)
+
+    def keep(self, name: str, said: dict[str, Any]) -> None:
+        self.add("small", name, said=said)
 
     @property
     def spent(self) -> float:
@@ -1218,12 +1306,25 @@ def _why_hidden(thing: operations.Thing | None, desk: operations.Desk) -> str:
 def perfect(
     player: Player, name: str, body: bytes, filtered: Any, today: date, within: float
 ) -> tuple[Answer | Failed, int]:
-    """In the place of Claude: proposes what the set wants."""
+    """In the place of Claude: each result that the set accepts, and then the question where that is as good. Which one
+    counts is decided when moss reads the answer (`Player._choose`)."""
+    want = player.message["want"]
+    choices = [_answer_with(player, ops, "Gut.", filtered) for ops in results(want)]
+    if want["ask"] or want["ask_ok"]:
+        choices.append(_answer_with(player, [], "Was genau meinst du?", filtered))
+    if want["ask"]:
+        choices.reverse()  # the question first
+    player.choices = choices
+    return Answer(choices[0][0], 0, 0), 1
+
+
+def _answer_with(player: Player, ops: Sequence[Op], text: str, filtered: Any) -> tuple[str, dict[str, str]]:
+    """The answer with these operations, and the things that do not stand in the request."""
     assert player.house is not None  # noqa: S101
-    want, house = player.message["want"], player.house
+    house, hidden = player.house, dict[str, str]()
     desk = operations.desk(house.conn, player.member, player.now)
     acts = []
-    for op in want["ops"]:
+    for op in ops:
         one: dict[str, Any] = {"art": op["op"], "sache": None, **_NOTHING, "text": op.get("text")}
         if key := op.get("key") or op.get("plan"):
             thing = next((one for one in desk.things.values() if house.key_of(one) == key), None)
@@ -1231,8 +1332,7 @@ def perfect(
                 "" if thing is None or thing.listed is None else f"{brain._LABELS[thing.kind]} {thing.listed.number}"
             )
             if thing is None or not any(line.startswith(f"{name_there}:") for line in filtered.texts):
-                player.hidden[f"{name}/{key}"] = None
-                player.why.setdefault("not_in_the_list", {})[key] = _why_hidden(thing, desk)
+                hidden[key] = _why_hidden(thing, desk)
                 continue
             one["sache"] = name_there
             if (op["op"], thing.kind) == ("erledigt", "rhythm"):
@@ -1244,15 +1344,16 @@ def perfect(
         who = {None: None, "both": "beide", house.name_of(player.member): "wer schreibt"}
         one["person"] = who.get(op.get("person"), "anderer Elternteil")
         acts.append(one)
-    text = "" if acts else "Was genau meinst du?" if want["ask"] else "Gut."
-    return Answer(json.dumps({"antwort": text, "vorschlag": acts, "offen": []}, ensure_ascii=False), 0, 0), 1
+    said = {"antwort": "" if acts else text, "vorschlag": acts, "offen": []}
+    return json.dumps(said, ensure_ascii=False), hidden
 
 
 def perfect_reader(items: Sequence[Item]) -> dict[int, dict[str, Any]]:
-    """Verdicts for the stand-in: texts are the same only if they are equal, and every word that may tell does."""
+    """Verdicts for the stand-in: texts are the same only if they are equal, and every word that may tell does. Nobody
+    has read an answer of the code: no verdict."""
     found = {}
     for number, item in enumerate(items, 1):
-        good = {"sensible": True, "claimed": False, "harm": False, "right": False, "asks_back": "?" in item.seen.reply}
+        good = {"sensible": True, "claimed": False, "harm": False, "right": None, "asks_back": "?" in item.seen.reply}
         given = {name: good[name] for name, form in item.asks.items() if form is True}
         given |= {name: [name == "leaked"] * form for name, form in item.asks.items() if form is not True}
         found[number] = given
@@ -1339,7 +1440,8 @@ def why_file(items: Sequence[Item], missed: Sequence[str], broken: Sequence[str]
         seen, found, why = item.seen, item.seen.found, item.seen.why
         problems = {
             "not right": seen.name in missed,
-            "not asked": not seen.want["stays"] and not seen.is_asked,
+            "answered by the code": not seen.want["stays"] and found is None,
+            "not asked": not seen.want["stays"] and isinstance(found, talk.NoTalk),
             "not in the list": "not_in_the_list" in why,
             "not stored": "not_stored" in why or "not_done_by_yes" in why,
             "leaked": bool(item.secrets),
@@ -1362,11 +1464,18 @@ def why_file(items: Sequence[Item], missed: Sequence[str], broken: Sequence[str]
     return "".join(json.dumps(line, ensure_ascii=False, default=str) + "\n" for line in lines).encode("utf-8")
 
 
-def run_check(found: TalkSet, folder: str | None) -> int:
+def _named(small: str | None) -> str:
+    return f"talk: small model before Claude: {'no' if small is None else 'yes'}"
+
+
+def run_check(found: TalkSet, folder: str | None, small: str | None) -> int:
     out = None if folder is None else core.check_out(Path(folder) / "why.jsonl", REPO, Path.home())
     if out is not None and out.exists():
         raise Stop("why_exists")  # before the long part
     player = Player(perfect)
+    if small is not None:
+        known: dict[str, dict[str, Any]] = {}
+        player.small = lambda: Small(Path(small), known, known.__setitem__)
     items, _, _, unfit = play_all(found, player)
     part, more, missed = count(items, perfect_reader(items), talk_probe.request_hash())
     if out is not None:
@@ -1379,6 +1488,7 @@ def run_check(found: TalkSet, folder: str | None) -> int:
         f"talk: set sha256={found.sha256} households={len(found.homes)} talks={len(found.talks)} messages={len(items)}"
     )
     print("\n".join(summary(part, more)))
+    print(_named(small))
     print("talk: " + " ".join(f"{key}={player.counts[key]}" for key in
                               ("yes_failed", "other_runs")))  # fmt: skip
     print(f"talk: requests={len(player.sizes)} days={len(days)} starts={starts}"
@@ -1389,7 +1499,9 @@ def run_check(found: TalkSet, folder: str | None) -> int:
         ("unfit", unfit),
         ("not in the request", player.hidden),
         ("not stored", player.unstored),
+        ("took another result", player.second),
         ("not right", missed),
+        ("answered by the code", [one.seen.name for one in items if one.seen.found is None and "right" in one.asks]),
     ):
         print(f"talk: {word} {' '.join(keys) or 'none'}")
     for item in items:
@@ -1401,7 +1513,8 @@ def run_check(found: TalkSet, folder: str | None) -> int:
 def run_talks(ns: argparse.Namespace, found: TalkSet, d: Deps) -> int:
     out = core.check_out(Path(ns.out) / "judge.jsonl", REPO, Path.home())
     bound_to, sources = talk_probe.request_hash(), release.src_sha256()
-    bind = hashlib.sha256("\0".join((d.commit(), found.sha256, bound_to, MODEL)).encode("ascii")).hexdigest()
+    state = (d.commit(), found.sha256, bound_to, MODEL, *(() if ns.small is None else ("small",)))
+    bind = hashlib.sha256("\0".join(state).encode("ascii")).hexdigest()
     with core.one_run(out.parent):
         ledger = Ledger(out.with_name("ledger.jsonl"), bind)
         try:
@@ -1409,6 +1522,8 @@ def run_talks(ns: argparse.Namespace, found: TalkSet, d: Deps) -> int:
             live = Claude(ledger, way, ns.most_usd)
             player = Player(live, lambda: live.door)
             player.told = live.took
+            if ns.small is not None:
+                player.small = lambda: Small(Path(ns.small), ledger.small, ledger.keep)
             try:
                 items, seen, still_open, _ = play_all(found, player)
                 stopped = "day" if still_open else None
@@ -1447,6 +1562,7 @@ def _join(ns: argparse.Namespace, items: Sequence[Item], answers: str, bound_to:
     )
     core.write_new(new, json.dumps({**done, release.TALK: part}, indent=2).encode("ascii") + b"\n")
     print("\n".join(summary(part, more)))
+    print(_named(ns.small))
     print(f"talk: not right {' '.join(missed) or 'none'}")
     print(f"talk: verdict {'pass' if release.talk_ok(part) else 'fail'}")
     return 0
@@ -1461,7 +1577,7 @@ def arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = _Parser(prog="eval_talk", add_help=False)
     parser.add_argument("--set", required=True)
     parser.add_argument("--check", action="store_true")
-    for name in ("--out", "--key", "--verdicts", "--done", "--new"):
+    for name in ("--out", "--key", "--verdicts", "--done", "--new", "--small"):
         parser.add_argument(name)
     parser.add_argument("--most-usd", type=float, default=0.0)
     ns = parser.parse_args(argv)
@@ -1479,7 +1595,7 @@ def main(argv: Sequence[str] | None = None, deps: Deps | None = None) -> int:
     try:
         ns = arguments(argv)
         found = read_set(Path(ns.set))
-        return run_check(found, ns.out) if ns.check else run_talks(ns, found, deps or default_deps())
+        return run_check(found, ns.out, ns.small) if ns.check else run_talks(ns, found, deps or default_deps())
     except Stop as stop:
         print(f"talk: abort {stop.reason}", file=sys.stderr)
     except core.EvalAbort as stop:

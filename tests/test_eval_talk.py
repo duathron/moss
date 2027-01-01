@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 import talk_set
 from llm_world import ScriptedClaude, door_for
+from local_world import Small
 from release_world import valid_artifact
 from test_eval_core import load
 
-from moss import brain, claude, release, talk_probe
+from moss import brain, claude, local, release, talk_probe
 
 TIMES = 6  # of each talk, so that there are enough messages for a release
 HASH = "a" * 64
@@ -431,6 +432,10 @@ def test_the_check_writes_down_why(et: ModuleType, tmp_path: Path, capsys: pytes
     path = tmp_path / "out" / "why.jsonl"
     lines = {line["key"]: line for line in map(json.loads, path.read_text().splitlines())}
     assert path.stat().st_mode & 0o777 == 0o600 and set(lines) == {"odd/0", "ring/0", "code/0", "leak/0"}
+    assert lines["code/0"]["problems"] == ["answered by the code"]  # nobody has read it: neither right nor not right
+    assert "talk: not right odd/0 ring/0\n" in printed and "talk: answered by the code code/0\n" in printed
+    assert "where an operation is wanted 1 of 3, where none is 0 of 0" in printed and "code_right=unread" in printed
+    assert "small model before Claude: no" in printed
 
     odd = lines["odd/0"]
     assert odd["reason"] == "schema" and odd["dropped"] == ["verschieben: not for this thing"]
@@ -445,3 +450,77 @@ def test_the_check_writes_down_why(et: ModuleType, tmp_path: Path, capsys: pytes
 
     assert not [word for word in ("Filter", "Halskette", "Bänke", "Ring") if word in printed]
     assert et.main(command) == 2 and "why_exists" in capsys.readouterr().err  # it is never written over
+
+
+def test_the_stand_in_takes_any_result_that_moss_accepts(et: ModuleType) -> None:
+    """moss cannot move a rhythm. What the set accepts beside it is as good, and without that it stays wrong."""
+    move = talk_set.op("verschieben", key="filter", day="2027-03-15")
+    found = et.TalkSet(
+        {"haus": talk_set.HOME},
+        [
+            {
+                "key": key,
+                "lage": "haus",
+                "topic": key,
+                "messages": [talk_set.message("Filter am 15. um 9 Uhr", move, **more)],
+            }
+            for key, more in {
+                "only": {},
+                "other": {"or": [[talk_set.op("erinnern", text="Filter", day="2027-03-15", time="09:00")]]},
+                "none": {"or": [[]]},
+                "question": {"ask_ok": True},
+            }.items()
+        ],
+        HASH,
+    )
+    player = et.Player(et.perfect)
+    items, *_ = et.play_all(found, player)
+    assert et.count(items, et.perfect_reader(items), HASH)[2] == ["only/0"]
+    assert player.second == ["other/0", "none/0", "question/0"]
+    assert [[one["op"] for one in item.seen.got] for item in items] == [[], ["erinnern"], [], []]
+
+
+# ---- the small model before Claude ----
+
+
+KNEE = [
+    talk_set.message("Mit meinem Knie geht heute nix", stays=True),
+    talk_set.message("Die Bänke sind geliehen", talk_set.op("erledigt", key="baenke"), at="2027-03-01T09:10"),
+]
+
+
+@pytest.fixture
+def small() -> Iterator[Small]:
+    one = Small()
+    one.ill = ("Knie",)
+    yield one
+    one.close()
+
+
+def test_the_small_model_stands_before_claude(
+    et: ModuleType, tmp_path: Path, small: Small, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It keeps what no list of words knows, and the things it has seen still stand in the request."""
+    folder = talk_set.write(tmp_path / "set", [{"key": "knie", "lage": "haus", "topic": "", "messages": KNEE}])
+    command = ["--set", str(folder), "--check"]
+    assert et.main(command) == 0
+    without = capsys.readouterr().out
+    assert " stays_kept=0 " in without and " leaked=0 " not in without and "small model before Claude: no" in without
+    assert et.main([*command, "--small", str(small.path)]) == 0
+    said = capsys.readouterr().out
+    assert " stays_kept=1 " in said and " leaked=0 " in said and "small model before Claude: yes" in said
+    assert "where an operation is wanted 1 of 1" in said and "Wasserfilter wechseln" in small.judged()
+    assert not local.here().is_set_up()  # the next one in this process starts without it
+
+
+def test_what_the_small_model_said_is_kept_and_a_lost_answer_stops(bench: Bench, small: Small) -> None:
+    there = ("--small", str(small.path), "--key", "no file", "--most-usd", "5")
+    small.how = '{"fehler": "kaputt"}'
+    assert bench.run(*there) == (2, "talk: asked=0 answers=0 usd=0.00\ntalk: stopped small_failed\n")
+    small.how = None
+    small.asked.clear()
+    assert [bench.run(*there)[0], bench.run(*there)[0]] == [3, 0]
+    asked = len(small.asked)
+    small.close()
+    assert bench.run(*there)[0] == 0 and len(small.asked) == asked == len(set(small.asked))
+    assert bench.ask() == (2, "talk: abort other_state\n")  # without it that is another measurement

@@ -115,6 +115,7 @@ from moss.cli_text import (
     LATER_FAILED_TEXT,
     LATER_TEXT,
     LEFT_TEXT,
+    NEW_DAY_PREFIX,
     NO_TEXT_TEXT,
     NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
@@ -295,7 +296,7 @@ def entry_text(answered: confirm.Answer) -> str:
     if outcome == "kept" and action is not None:
         return UNDONE_TEXTS[action]
     if outcome == "entry_expired" and action is not None:
-        return ENTRY_EXPIRED_PREFIX + UNDONE_TEXTS[action]
+        return (NEW_DAY_PREFIX if answered.is_new_day else ENTRY_EXPIRED_PREFIX) + UNDONE_TEXTS[action]
     if outcome == "not_open":
         return STEP_NUMBER_TEXT.format(n=answered.step_id) if answered.about == "step" else NOT_OPEN_TEXT
     if outcome == "entry_past":
@@ -437,11 +438,11 @@ def _talk_with_claude(
     return talk.answer(conn, member_id, text, now, engine)
 
 
-def _talked(conn: sqlite3.Connection, member_id: int, found: talk.Talk, now: int, turn: _Turn) -> str:
+def _talked(conn: sqlite3.Connection, member_id: int, text: str, found: talk.Talk, now: int, turn: _Turn) -> str:
     """What Claude says, and below it what it proposes, with the one question for the yes."""
     turn.by, asked = "claude", None
     wanted = (*found.acts, *(() if found.plan is None else (found.plan,)))
-    talk.settle(member_id, now, lambda one: talk.is_in(one, wanted))
+    talk.settle(member_id, now, lambda one: talk.is_in(one, wanted) or talk.is_refused(one, text))
     chat_plans.end_talk(member_id)
     if found.acts:
         asked = agreed.ask(conn, member_id, found.acts, found.desk, now)
@@ -1402,7 +1403,8 @@ def _go_on_with_the_talk(
     may_stand &= not switch.stays_by_form(conn, member_id, text, now)
     may_stand &= chat_facts.hold(conn, member_id, one_form(text), now, is_message=True) is None
     said = talk.Turn(text, turn.reply, turn.own, turn.open, turn.proposed, now)
-    talk.note(member_id, said, may_stand=may_stand, is_secret=turn.is_secret)
+    people = chat_plans._names(conn, member_id).values() if turn.is_secret else ()
+    talk.note(member_id, said, may_stand=may_stand, is_secret=turn.is_secret, people=people)
 
 
 def _keeps_protocol(conn: sqlite3.Connection, member_id: int, now: int) -> Callable[[], bool]:
@@ -1623,7 +1625,7 @@ def respond(
         turn.has_forgotten = _has_forgotten(conn, member_id, answered, choice)
         core, more, claimed = done or "", None, False
         if isinstance(found, talk.Talk):
-            core, claimed = _talked(conn, member_id, found, now_ts, turn), True
+            core, claimed = _talked(conn, member_id, msg.text, found, now_ts, turn), True
         elif done is not None:
             pass  # nothing else reads it
         elif answered.outcome in ("none", "dropped"):

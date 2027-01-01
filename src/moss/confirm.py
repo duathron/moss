@@ -126,6 +126,8 @@ class Answer:
     `stays`: the no was to a change, and the entry `text` is still there as it was. `refused`: what the change had made
     of it.
 
+    `is_new_day`: it came within ten minutes, but after midnight, and a talk ends there.
+
     `is_private`: what was saved is only for its writer.
 
     `unsure`: an "ok" where only a `ja` counts. Nothing is done and the question still waits. `for_member`: the other
@@ -142,6 +144,7 @@ class Answer:
     text: str | None = field(default=None, repr=False)
     title: str | None = field(default=None, repr=False)
     stays: bool = False
+    is_new_day: bool = False
     refused: str | None = field(default=None, compare=False, repr=False)
     about: About | None = field(default=None, compare=False)
     entry_id: int | None = field(default=None, compare=False, repr=False)
@@ -250,7 +253,8 @@ def answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, carry:
             if not yes and not no:
                 result = Answer("dropped", None, lost=lost)
             elif not _still_waits(asked, now) or (asked.gathered and asked.gathered.content is None):
-                result = Answer("entry_expired", None, asked.action)
+                is_early = _is_alive(asked.asked_at, now) and not (asked.gathered and asked.gathered.content is None)
+                result = Answer("entry_expired", None, asked.action, is_new_day=is_early)
             elif not memory.is_active_member(conn, member_id):
                 result = Answer("entry_failed", None, asked.action)
             elif (

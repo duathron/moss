@@ -264,6 +264,7 @@ ENTRY_PAST_TEXT = "Der Termin ist schon vorbei, eingeplant ist nichts."
 STEP_PAST_TEXT = "Der Tag ist schon vorbei, verschoben ist nichts."
 ENTRY_FAILED_TEXT = "Das hat nicht geklappt, geändert hat sich nichts."
 ENTRY_EXPIRED_PREFIX = "Das ist mehr als 10 Minuten her. "
+NEW_DAY_PREFIX = "Inzwischen hat ein neuer Tag begonnen. "  # a talk ends at midnight
 # What did not happen, by the question that got no `ja` in time.
 UNDONE_TEXTS = {
     "save": "Die Erinnerung von eben ist nicht gespeichert.",

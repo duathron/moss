@@ -11,12 +11,12 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import talk_set
+from llm_world import ScriptedClaude, door_for
+from release_world import valid_artifact
+from test_eval_core import load
 
 from moss import brain, claude, release, talk_probe
-from tests import talk_set
-from tests.llm_world import ScriptedClaude, door_for
-from tests.release_world import valid_artifact
-from tests.test_eval_core import load
 
 TIMES = 6  # of each talk, so that there are enough messages for a release
 HASH = "a" * 64

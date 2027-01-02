@@ -261,6 +261,8 @@ _JUST_NOW: Final = re.compile(
 )
 type Listed = tuple[str, date | None, str]  # its words, its day and its kind
 _CALENDAR: Final = re.compile(r"kalender", re.IGNORECASE)
+# not "in den Kalender" and not "ändere es bitte im Kalender"
+_IN_IT: Final = re.compile(r"^(?!.*\bbitte\b).*\b(?:im|in \w*em)(?: \w+)? \w*kalender\b", re.IGNORECASE)
 
 
 def _is_by_the_list(sentence: str, things: Iterable[Listed], now: int, asked: str) -> bool:
@@ -277,8 +279,8 @@ def _is_by_the_list(sentence: str, things: Iterable[Listed], now: int, asked: st
 
 
 def _is_not_in_the_calendar(sentence: str, things: Iterable[Listed]) -> bool:
-    """Does it say of something in the list that it stands in the calendar, and no appointment has this name?"""
-    if not (_CALENDAR.search(sentence) and _STANDS.search(sentence)):
+    """Does it say of something in the list that it is in the calendar, and no appointment has this name?"""
+    if not _IN_IT.search(sentence):
         return False
     kinds = {kind for name, _, kind in things if names_it(sentence, [name])}
     return bool(kinds) and "appointment" not in kinds
@@ -306,14 +308,20 @@ _NEXT_SENTENCE: Final = re.compile(
 )  # not behind "08.05." and not behind "z. B."
 
 
+_POINT: Final = re.compile(r"\s*(?:[-–•*]|\d{1,2}[.)])\s")  # of a list
+
+
 def in_front(text: str, is_fine: Callable[[str], bool]) -> str:
-    """The sentences in front of the first one that is not fine, "" if there are none."""
+    """The sentences in front of the first one that is not fine, "" if there are none or if they end within a list."""
     ends = [
         m.end()
         for m in _NEXT_SENTENCE.finditer(text)
         if not text[: m.start()].casefold().endswith(tuple(f" {one}" for one in privacy._ABBREVIATIONS))
     ]
-    return next((text[:end].strip() for end in reversed(ends) if is_fine(text[:end])), "")
+    end = next((end for end in reversed(ends) if is_fine(text[:end])), 0)
+    front, rest = text[:end].rstrip(), text[end:]
+    is_within = _POINT.match(rest) or (_POINT.match(front.rpartition("\n")[2]) and "\n" not in text[len(front) : end])
+    return "" if is_within or front.rstrip("*_ ").endswith(":") else front
 
 
 _ENDS_AS_A_QUESTION: Final = re.compile(r"(?:[^.!?\n]|\.(?=\d))*\?")

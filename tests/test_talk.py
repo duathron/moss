@@ -638,9 +638,21 @@ def _sent(home: Household, message: str) -> tuple[str, ...]:
 
 def test_an_unknown_day_takes_only_its_sentence_along_and_what_follows(home: Household) -> None:
     good, more = "Die Torte ist noch offen, z. B. Kuchen von Oma.", "Der 21.02. ist der Sonntag danach. Und dann?"
+    rest = "Beim Rest bin ich mir nicht sicher."
+    late = "- Bus, 21.02.2027\n- Torte"
     for text, left, dropped in (
-        (f"{good} {more}", good, ("antwort: date, cut from there on",)),
-        (f"{good}\nDas geht um 23:15 Uhr. Gut.", good, ("antwort: time, cut from there on",)),
+        (f"Es fehlt noch:\n{late}", None, ("antwort: date",)),
+        (f"Es fehlt noch etwas.\n{late}", None, ("antwort: date",)),
+        ("Das fehlt noch:\nBus am 21.02.2027\nTorte", None, ("antwort: date",)),
+        (f"Es fehlt noch:\n- Torte backen\n{late}", None, ("antwort: date",)),
+        ("Es fehlt noch:\n- Torte backen. Am 21.02.2027", None, ("antwort: date",)),
+        (
+            "Es fehlt noch:\n- Torte backen\n\nAm 21.02.2027 auch.",
+            f"Es fehlt noch:\n- Torte backen\n{rest}",
+            ("antwort: date, cut from there on",),
+        ),
+        (f"{good} {more}", f"{good}\n{rest}", ("antwort: date, cut from there on",)),
+        (f"{good}\nDas geht um 23:15 Uhr. Gut.", f"{good}\n{rest}", ("antwort: time, cut from there on",)),
         (more, None, ("antwort: date",)),
         ("Die Torte ist offen, z. B. Kuchen am 21.02.2027.", None, ("antwort: date",)),
         (f"{good} {more} Ich erinnere dich daran.", None, ("antwort: claim",)),
@@ -648,6 +660,12 @@ def test_an_unknown_day_takes_only_its_sentence_along_and_what_follows(home: Hou
     ):
         found = checked(home, "was ist mit der torte", raw(text))
         assert (found.text, found.dropped) == (left, dropped), text
+    found = checked(home, "was ist mit der torte", raw(f"{good} {more}"))
+    turn = Turn("was ist mit der torte", found.text, found.own, at=home.now)
+    made = talk.build("und sonst", operations.desk(home.conn, home.writer, home.now), [turn])
+    assert isinstance(made, talk.Request)
+    [reply] = [text for text in made.filtered.texts if text.startswith("Gespräch, du.\n")]
+    assert reply.startswith("Gespräch, du.\nDie Torte ist noch offen") and reply.endswith(f"\n{rest}")
 
 
 def test_who_is_away_goes_with_the_days_and_nothing_else(home: Household, small: Small) -> None:
@@ -742,6 +760,24 @@ def test_a_number_of_the_program_is_never_taken_for_a_hidden_day(home: Household
         [(line, thing)] = made.listed
         assert line.startswith(f"Schritt {sent}: {text}") and thing is other, text
         assert made.thing(line.partition(":")[0]) is other
+
+
+def test_a_full_store_still_has_numbers_for_the_request(home: Household) -> None:
+    """After some months every number with three digits has been given. Then one of something that is over counts."""
+    conn, old = home.conn, 0
+    conn.execute("UPDATE sqlite_sequence SET seq = 99 WHERE name = 'entry'")
+    for number in range(100, 1000):  # journeys, all over but those of the last ten numbers
+        last = "2027-01-02" if number < 990 else "2027-09-02"
+        row = (number, home.other, last, last)
+        conn.execute("INSERT INTO absence (id, member_id, first_on, last_on) VALUES (?, ?, ?, ?)", row)
+        old += number < 990
+    assert memory.free_numbers(conn, home.now) == ((), tuple(range(100, 990))) and old == 890
+    add_plan(home, "Gartenfest", date(2027, 2, 21), "Tische holen")
+    made = talk.build("und was ist damit", operations.desk(conn, home.writer, home.now), ())
+    assert isinstance(made, talk.Request)
+    given = {line.partition(":")[0].split()[-1]: thing for line, thing in made.listed}
+    assert given["100"].kind == "appointment" and given["989"].number > 999
+    assert all(len(one) < 4 for one in given)
 
 
 def test_no_number_of_the_program_leads_to_what_is_hidden(home: Household) -> None:
@@ -1068,7 +1104,14 @@ def test_an_answer_about_a_thing_of_the_list_stays(home: Household) -> None:
             ("Der Ölwechsel ist am 15.02. fest eingeplant.", is_planned),
             ("Der Ölwechsel ist am 15.02. in eurem Kalender eingetragen.", is_in_it),
             ("Der Ölwechsel steht am 15.02. im Kalender.", is_in_it),
+            ("Der Ölwechsel ist am Montag im Kalender.", is_in_it),
+            ("Am Montag ist der Ölwechsel in eurem gemeinsamen Familienkalender.", is_in_it),
+            ("Am Montag ist etwas im Kalender.", True),
             ("Der Ölwechsel steht nicht im Kalender.", True),
+            ("Ist der Ölwechsel schon im Kalender?", True),
+            ("Der Ölwechsel sollte im Kalender sein.", True),
+            ("Ändere den Ölwechsel bitte im Kalender.", True),
+            ("Der Ölwechsel kommt in den Kalender.", True),
         ):
             assert talk_check.claims(text, [], reminds=False, things=listed, now=home.now) is not is_true, (kind, text)
         asked = ["trag den ölwechsel in den kalender ein"]  # then "eingetragen" is about the calendar

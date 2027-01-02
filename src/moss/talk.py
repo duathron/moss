@@ -46,7 +46,7 @@ from moss import (
     words,
 )
 from moss.claude import TALK, Failed, ask, may_pass, request_bytes
-from moss.cli_text import NOT_SURE_TEXT, UNREAD_TEXT, WHAT_HOUR_TEXT, WHICH_TEXT
+from moss.cli_text import NOT_SURE_TEXT, REST_UNSURE_TEXT, UNREAD_TEXT, WHAT_HOUR_TEXT, WHICH_TEXT
 from moss.operations import Act, Desk
 from moss.privacy import Filtered, NotSent, Piece
 from moss.scheduler import TZ
@@ -439,7 +439,7 @@ def _list(
     """The lines with their numbers as they go through the filter, those without a day first: no place in the list tells
     anything of a day that is hidden. If there are too many, the proposals stay and then what comes next."""
     found = []
-    others = iter(range(999, 99, -1))  # parents see none of these, as of those of the appointments
+    others = iter(desk.free)  # parents see none of these, as of those of the appointments
     for thing in desk.things.values():
         one = thing.listed
         # who is away and when says the program itself: there is nothing in it that the small model could judge
@@ -448,7 +448,7 @@ def _list(
         line = brain._line(one, seen)
         shown = None if line is None else seen(line, one)
         if shown is None and len(one.number) > 3:  # the door lets no number with four digits out
-            one = replace(one, number=str(next((n for n in others if n not in desk.taken), one.number)))
+            one = replace(one, number=str(next(others, one.number)))
             line = brain._line(one, seen)
             shown = None if line is None else seen(line, one)
         if line is None or shown is None:
@@ -930,7 +930,8 @@ def _text(
     raw: str, made: Request, desk: Desk, known: talk_check.Known, *, asks: bool, acts: Sequence[Act]
 ) -> tuple[str | None, str | None]:
     """The text with the names, or why it is dropped. An operation beside it never falls with it. `asks`: moss asks for
-    a yes below it. An unknown day or time takes only its sentence along and what follows: then both are there."""
+    a yes below it. An unknown day or time takes only its sentence along and what follows, and
+    moss says so: then both are there."""
     if not raw.strip():
         return None, None
     back = privacy.restore(made.filtered, [(raw.strip(), MAX_ANSWER)])
@@ -953,7 +954,9 @@ def _text(
     if (fault := fault_of(raw)) in ("date", "time"):
         front = talk_check.in_front(raw.strip(), lambda said: fault_of(said) is None)
         back = privacy.restore(made.filtered, [(front, MAX_ANSWER)]) if front else None
-        return (None, fault) if back is None else (_short_names(back[0], desk), f"{fault}, cut from there on")
+        if back is None:
+            return None, fault
+        return f"{_short_names(back[0], desk)}\n{REST_UNSURE_TEXT}", f"{fault}, cut from there on"
     return (None, fault) if fault else (_short_names(back[0], desk), None)
 
 

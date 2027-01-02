@@ -682,10 +682,25 @@ def _next_number(conn: sqlite3.Connection) -> int:
     return int(row.fetchone()[0])
 
 
-def numbers_in_use(conn: sqlite3.Connection) -> frozenset[int]:
-    """Every number that leads to something in the store, whoever may see it, and those of the reminders."""
+def free_numbers(conn: sqlite3.Connection, now: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Of the numbers with three digits those that lead to nothing, and those of what is over, both in order. What is
+    open has neither, whoever may see it: numbers are never given twice, so the first kind runs out with the time."""
     tables = ("entry", "step", "thought", "absence", "closure", "reminder")
-    return frozenset(n for table in tables for (n,) in conn.execute(f"SELECT id FROM {table}"))  # noqa: S608 - fixed
+    given = {n for table in tables for (n,) in conn.execute(f"SELECT id FROM {table}")}  # noqa: S608 - fixed
+    rows = conn.execute(
+        "WITH running AS (SELECT id FROM entry WHERE status = 'active' OR (status = 'proposed' "
+        "AND (asked_again_at IS NULL OR asked_again_at > :asked))) "
+        "SELECT id FROM running UNION SELECT id FROM step WHERE entry_id IN running "
+        "UNION SELECT id FROM thought UNION SELECT id FROM absence WHERE last_on >= :today "
+        "UNION SELECT id FROM closure WHERE last_on >= :today UNION SELECT id FROM reminder WHERE done_at IS NULL",
+        {
+            "asked": now - int((OPEN_AFTER_ASKING + timedelta(days=1)).total_seconds()),
+            "today": datetime.fromtimestamp(now, scheduler.TZ).date().isoformat(),
+        },
+    )
+    is_open = {n for (n,) in rows}
+    short = range(100, 1000)
+    return tuple(n for n in short if n not in given), tuple(n for n in short if n in given - is_open)
 
 
 def _insert(

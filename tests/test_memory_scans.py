@@ -72,7 +72,7 @@ WITHOUT_PERSON = {
     "clear_gathered",
     "clear_passing",
     "drop_talks",  # of both parents: the other one can have spoken of the same thing
-    "numbers_in_use",  # only numbers, so that moss gives Claude none of something hidden; no text and no owner
+    "free_numbers",  # only numbers, so that moss gives Claude none of something hidden; no text and no owner
 }
 # The same in `keep.py`: what moss offers to both parents.
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}

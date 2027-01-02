@@ -10,7 +10,6 @@ Nothing is changed here, and nothing here refers to a function that changes some
 returns the names with their arguments. Whoever has the yes carries them out, all of them in one transaction or none.
 """
 
-import itertools
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -80,8 +79,8 @@ class Desk:
     """All that an operation of this parent needs to know. `other`: None if there is not exactly one other parent.
     `has_calendar`: moss can enter an appointment. `is_for_one`: the one question whether a text is a present, only for
     one parent (`protocol.only_for_one`) or to be kept quiet, for the list, a new text and the talk. `is_by_rule`: the
-    same without what only the small model has kept here today: a parent may release that. `taken`: every number that
-    leads to something, also to what this parent may not see."""
+    same without what only the small model has kept here today: a parent may release that. `free`: numbers with
+    three digits that lead to nothing open, also not to what this parent may not see."""
 
     me: int
     other: int | None
@@ -94,7 +93,7 @@ class Desk:
     has_calendar: bool
     is_for_one: Callable[[str], bool] = field(compare=False)
     is_by_rule: Callable[[str], bool] = field(compare=False)
-    taken: frozenset[int] = field(default=frozenset(), compare=False)
+    free: tuple[int, ...] = field(default=(), compare=False)
 
     @property
     def today(self) -> date:
@@ -132,12 +131,14 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[s
     things = [*_of_the_list(conn, member_id, now, other, found, listed), *_entries(conn, member_id, now)]
     things += [*_others(conn, member_id, today, names), *_appointments(conn, today, family[0])]
     kept = {}
-    taken = memory.numbers_in_use(conn)
-    numbers = (number for number in itertools.count(FIRST_APPOINTMENT) if number not in taken)
+    unused, over = memory.free_numbers(conn, now)
+    numbers = iter((*sorted(unused, key=lambda n: (n < FIRST_APPOINTMENT, n)), *over))
+    given = set[int]()
     for one in things:
         told = one.listed and (replace(one.listed, text=one.text) if one.kind == "absence" else one.listed)
         if one.listed and told and _may_be_told(told, family[0], is_for_one):  # an absence without its days
-            number = next(numbers) if one.kind == "appointment" else one.number
+            number = next(numbers, one.number) if one.kind == "appointment" else one.number
+            given |= {number} if one.kind == "appointment" else set()
             kept[one.kind, one.number] = replace(one, listed=replace(one.listed, number=str(number)))
     return Desk(
         member_id,
@@ -151,7 +152,7 @@ def desk(conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[s
         store.target_calendar(conn) is not None,
         is_for_one,
         is_by_rule,
-        taken,
+        tuple(n for n in (*reversed(unused), *reversed(over)) if n not in given),
     )
 
 

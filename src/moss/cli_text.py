@@ -230,6 +230,7 @@ QUOTED_SEVERAL_TEXT = (
     "es ohne Zitat, dann nehme ich die letzte."
 )
 WHAT_HOUR_TEXT = "Um wie viel Uhr? Zum Beispiel: um 9"
+REST_UNSURE_TEXT = "Beim Rest bin ich mir nicht sicher."  # behind what is left of a text of Claude
 WHICH_TEXT = "Welches meinst du: {things}?"  # two things have the same name
 UNREAD_TEXT = "„{word}“ kenne ich nicht. Welche Sache meinst du?"  # Claude would have taken another one
 # instead of an answer of Claude that says something nobody knows

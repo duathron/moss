@@ -41,7 +41,6 @@ if __name__ == "__main__":
 
 from moss import (
     access,
-    brain,
     chat,
     chat_facts,
     chat_match,
@@ -51,7 +50,6 @@ from moss import (
     local,
     memory,
     notify,
-    operations,
     pilot,
     thinking,
     words,
@@ -273,7 +271,7 @@ def looks_ahead(conn: sqlite3.Connection) -> Callable[[Callable[[], bool]], None
         if conn.total_changes != before or monotonic() - looked >= LOOK_AGAIN:
             looked, before = monotonic(), conn.total_changes
             members = [member for member, is_active in parents(conn).items() if is_active]
-            proposals, others = _open_list(conn, members, now)
+            proposals, others = chat.open_list(conn, members, now)
             open_list = tuple(one for one in dict.fromkeys((*proposals, *others)) if one)
             more = [*thinking.typed_texts(conn, memory.SHARED, now)]
             for member in members:
@@ -291,19 +289,6 @@ def looks_ahead(conn: sqlite3.Connection) -> Callable[[Callable[[], bool]], None
         model.keep(stored)
 
     return idle
-
-
-def _open_list(conn: sqlite3.Connection, members: Iterable[int], now: int) -> tuple[list[str], list[str]]:
-    """The texts of all that `talk` can list for these parents: of the proposals, and of the rest."""
-    proposals, others = list[str](), list[str]()
-    for member in members:
-        try:
-            desk = operations.desk(conn, member, now)
-        except ValueError, TypeError, brain.Damaged:  # then Claude is not asked for this parent either
-            continue
-        for thing, texts in chat.things_to_see(desk):
-            (proposals if thing.kind == "proposal" else others).extend(texts)
-    return proposals, others
 
 
 def echo_back(member: Member, msg: Inbound) -> list[Outbound]:

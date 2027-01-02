@@ -1269,6 +1269,18 @@ def test_what_is_held_or_not_for_this_parent_gives_no_hint(
     assert w.claude.reads == 0 and chat.STILL_LOOKING_TEXT not in told
 
 
+def test_a_released_message_waits_for_the_list_too(
+    home: Household, small: Small, started: Callable[..., local.Model]
+) -> None:
+    w, message = guarded(), "das ferkel macht mir sorgen wegen der ostsee"
+    small.ill, small.silent = ("ferkel",), listed(home).__contains__
+    assert RELEASE_TEXT in say(home, message, w, 1)
+    assert say(home, "ja", w, 2) == chat.STILL_LOOKING_TEXT and w.claude.reads == 0
+    small.silent = lambda text: False
+    assert RELEASE_TEXT in say(home, message, w, 4)  # that yes is over
+    assert say(home, "ja", w, 5).startswith("Gut.") and texts(w)[0] == message
+
+
 def test_while_nobody_writes_all_of_the_list_is_seen_the_proposals_first(
     home: Household, small: Small, started: Callable[..., local.Model], capsys: pytest.CaptureFixture[str]
 ) -> None:

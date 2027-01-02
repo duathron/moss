@@ -32,8 +32,8 @@ errors. A call into `more`, `chat_plans` or `chat_facts` that raises leaves no q
 import logging
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from copy import copy
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -451,6 +451,19 @@ def things_to_see(desk: operations.Desk) -> Iterator[tuple[operations.Thing, tup
             yield thing, (thing.text, thing.listed.title)
 
 
+def open_list(conn: sqlite3.Connection, members: Iterable[int], now: int) -> tuple[list[str], list[str]]:
+    """These texts for all of these parents: of the proposals, and of the rest."""
+    proposals, others = list[str](), list[str]()
+    for member in members:
+        try:
+            desk = operations.desk(conn, member, now)
+        except ValueError, TypeError, brain.Damaged:  # then Claude is not asked for this parent either
+            continue
+        for thing, texts in things_to_see(desk):
+            (proposals if thing.kind == "proposal" else others).extend(texts)
+    return proposals, others
+
+
 def _names(text: str, now: int, thing: operations.Thing, desk: operations.Desk) -> bool:
     """Does this message name it, by its number or by a word of it or of its plan?"""
     numbers, of_a_reminder = talk_check._numbers(when.read(text, now))
@@ -475,22 +488,14 @@ def _see_the_list(conn: sqlite3.Connection, member_id: int, text: str, now: int)
         raise _StillLooking
 
 
-def _ask_claude(
-    conn: sqlite3.Connection,
-    member_id: int,
-    text: str,
-    now: int,
-    engine: brain.Engine | None,
-    *,
-    is_released: bool,
-) -> talk.Talk | talk.NoTalk | str:
-    """A text: nobody has asked Claude, and moss says why. The list is made after all that could keep the message here,
-    so this tells nothing about such a message, and it has had its own time with the small model by then."""
-    try:
-        with local.here().before_a_list(partial(_see_the_list, conn, member_id, text, now)):
-            return talk.answer(conn, member_id, text, now, engine, is_released=is_released)
-    except _StillLooking:
-        return STILL_LOOKING_TEXT
+@contextmanager
+def _unless_it_still_looks(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> Iterator[None]:
+    """Around `talk.answer`. If the block ends without its answer nobody has asked Claude: `STILL_LOOKING_TEXT`. The
+    list is made after all that could keep the message here, so this tells nothing about such a message, and it has had
+    its own time with the small model by then."""
+    look = partial(_see_the_list, conn, member_id, text, now)
+    with suppress(_StillLooking), local.here().before_a_list(look):
+        yield
 
 
 def _talk_with_claude(
@@ -500,7 +505,7 @@ def _talk_with_claude(
     engine: brain.Engine | None,
     turn: _Turn,
 ) -> talk.Talk | talk.NoTalk | str | None:
-    """None: this message is for the code. A text: see `_ask_claude`."""
+    """None: this message is for the code. A text: see `_unless_it_still_looks`."""
     if not turn.talks:
         return None
     if switch.is_for_code(heard := now_heard()):
@@ -514,7 +519,9 @@ def _talk_with_claude(
         return None
     chat_facts.passed_over(conn, member_id)
     turn.is_released = talk.is_released(member_id, text, now)  # the same once more
-    return _ask_claude(conn, member_id, text, now, engine, is_released=turn.is_released)
+    with _unless_it_still_looks(conn, member_id, text, now):
+        return talk.answer(conn, member_id, text, now, engine, is_released=turn.is_released)
+    return STILL_LOOKING_TEXT
 
 
 def _release(
@@ -542,9 +549,11 @@ def _release(
         return talk.NoTalk("private")
     talk.let_go(member_id, asked.at)
     protocol.let_go(member_id, asked.at)
-    found = _ask_claude(conn, member_id, text, asked.at, engine, is_released=True)
-    if isinstance(found, str):
-        return found
+    found = None
+    with _unless_it_still_looks(conn, member_id, text, asked.at):
+        found = talk.answer(conn, member_id, text, asked.at, engine, is_released=True)
+    if found is None:
+        return STILL_LOOKING_TEXT
     turn.is_released = isinstance(found, talk.Talk) or found.reason not in _STAYS
     return found
 

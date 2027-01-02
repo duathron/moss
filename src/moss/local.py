@@ -25,7 +25,8 @@ import re
 import socket
 import stat
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Any, Final
@@ -413,3 +414,15 @@ def use(model: Model) -> None:
 
 def here() -> Model:
     return _model
+
+
+@contextmanager
+def without() -> Iterator[None]:
+    """In this block there is none, as in every measurement. Then the one from before is back, and has learned
+    nothing."""
+    before = here()
+    use(Model())
+    try:
+        yield
+    finally:
+        use(before)

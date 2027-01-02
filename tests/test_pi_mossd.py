@@ -241,6 +241,8 @@ def test_the_overview_names_what_waits(pi):
 
 
 RUNS = "moss: Der Chat über Signal läuft. Strg-C beendet ihn.\n"
+PARTLY = "passt nur zum Teil zu dieser Version:"
+NEW = "Eine neue entsteht am Mac: sudo mossd set claude-release FILE"
 
 
 @pytest.mark.parametrize(
@@ -249,11 +251,17 @@ RUNS = "moss: Der Chat über Signal läuft. Strg-C beendet ihn.\n"
         (None, "der Schlüssel fehlt"),
         (RUNS, "abgelegt, nichts beanstandet"),
         (f"{access.NO_RELEASE}\n{RUNS}", "passt nicht zu dieser Version"),
+        (f"{access.NO_ASSIGNING}\n{RUNS}", f"{PARTLY} Claude ordnet keine Sätze zu. {NEW}"),
+        (f"{access.NO_TALK}\n{RUNS}", f"{PARTLY} Claude führt keine Gespräche. {NEW}"),
+        (
+            f"{access.NO_ASSIGNING}\n{access.NO_TALK}\n{RUNS}",
+            f"{PARTLY} Claude ordnet keine Sätze zu und führt keine Gespräche. {NEW}",
+        ),
         (f"{access.NO_DOOR}\n{RUNS}", "Claude ist AUS"),
         (f"{RUNS}moss: claude off until restart: key\n", "Claude ist AUS"),
         ("moss: claude day ok\n", "steht nicht im Log"),  # the start is no longer in the log
     ],
-    ids=["no key", "runs", "no release", "no door", "off", "no start"],
+    ids=["no key", "runs", "no release", "no assigning", "no talk", "neither", "no door", "off", "no start"],
 )
 def test_the_overview_says_when_claude_cannot_be_asked(pi, log, words):
     folder = pi.data / "chat/.config/moss"

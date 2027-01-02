@@ -142,7 +142,7 @@ pruefe_claude() {
     fi
 }
 pruefe_freigabe() { # moss says at its start when the release does not fit; only the present run counts.
-    local lauf
+    local lauf log nicht=""
     ! zu || return 0
     lauf=$(dienst chat InvocationID)
     if [[ ! -e $DATEN/chat/.config/moss/claude-release.json ]]; then
@@ -152,11 +152,16 @@ pruefe_freigabe() { # moss says at its start when the release does not fit; only
     elif [[ -z $lauf ]]; then
         ist unsichtbar "abgelegt, der Chat läuft nicht"
     else
-        case $(journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf") in
+        log=$(journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf") || true
+        [[ $log != *'Claude ordnet gerade keine Sätze zu'* ]] || nicht="ordnet keine Sätze zu"
+        [[ $log != *'Claude führt gerade keine Gespräche'* ]] || nicht="${nicht:+$nicht und }führt keine Gespräche"
+        case $log in
             *'gültige Freigabe fehlt'*)
                 ist kaputt "passt nicht zu dieser Version, Claude hilft nicht beim Verstehen. Eine neue entsteht am Mac: sudo mossd set claude-release FILE" ja ;;
             *'Claude lässt sich nicht einrichten'* | *'claude off until restart'*)
                 ist kaputt "abgelegt, aber Claude ist AUS: journalctl -u moss-chat, oft ist es der Schlüssel: sudo mossd set claude-key" ja ;;
+            *'Claude ordnet gerade keine Sätze zu'* | *'Claude führt gerade keine Gespräche'*)
+                ist kaputt "passt nur zum Teil zu dieser Version: Claude $nicht. Eine neue entsteht am Mac: sudo mossd set claude-release FILE" ja ;;
             *'Der Chat über Signal läuft'*) ist fertig "abgelegt, nichts beanstandet" ;;
             *) ist unsichtbar "abgelegt. Ob sie passt, steht nicht im Log: sudo mossd stop, dann sudo mossd start" ;;
         esac

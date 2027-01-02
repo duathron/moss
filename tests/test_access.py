@@ -1,12 +1,14 @@
 """Part V4c, task C4 (D15, row F46): the one place that opens the door. The real starts: `test_access_start.py`."""
 
 import json
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from release_world import assign_part, valid_artifact
+from local_world import Small
+from release_world import assign_part, talk_part, valid_artifact
 
 from moss import access, assign_probe, brain, chat_family, chat_plans, claude, local, protocol, release, talk_probe
 
@@ -134,6 +136,39 @@ def test_only_measured_answers_with_these_very_requests_are_switched_on(
         with monkeypatch.context() as m:
             change(m)
             assert talk_probe.request_hash() != now
+
+
+def test_the_check_of_the_release_does_not_ask_the_small_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """The release was measured without one. On the Pi it is there first, and a yes of it changes a request."""
+    path = tmp_path / ".config" / "moss" / "claude-release.json"
+    path.parent.mkdir(parents=True)
+    second, whole = assign_part(household=assign_probe.request_hash()), talk_part(household=talk_probe.request_hash())
+    path.write_text(json.dumps(valid_artifact(prompt_hash=brain.request_hash(), zuordnen=second, gespraech=whole)))
+    path.chmod(0o600)
+    small = Small()
+    request.addfinalizer(small.close)
+    small.ill = lambda text: True
+    model = local.Model(small.path)
+    model.hold(["Mappe abgeben"])
+    model.see_later(["Kerzen holen"])
+    local.use(model)
+    before = {name: copy(value) for name, value in vars(model).items()}
+    monkeypatch.setattr(access, "sys", modules())
+    engine, said = engine_of(tmp_path, monkeypatch)
+    assert engine is not None and (engine.released, engine.assigns, engine.talks) == (True, True, True)
+    assert said == ["moss: claude off until restart: key"]
+    assert small.asked == [] and vars(model) == before
+    assert engine.here is local.here() is model
+    assert model.is_yes("Mika wird sechs.") and small.judged() == ["Mika wird sechs."]  # it would have said so
+
+    def broken(*args: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(access, "_release", broken)
+    assert engine_of(tmp_path, monkeypatch) == (None, ["moss: claude off until restart: key", access.NO_DOOR])
+    assert local.here() is model
 
 
 def test_the_fixed_lines_carry_nothing_but_words() -> None:

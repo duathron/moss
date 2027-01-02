@@ -41,6 +41,7 @@ if __name__ == "__main__":
 
 from moss import (
     access,
+    brain,
     chat,
     chat_facts,
     chat_match,
@@ -50,6 +51,7 @@ from moss import (
     local,
     memory,
     notify,
+    operations,
     pilot,
     thinking,
     words,
@@ -75,6 +77,7 @@ _TOKENS: dict[str, pilot.What] = {"input_tokens": "tokens_in", "output_tokens": 
 log = logging.getLogger(__name__)
 
 LOOK_AGAIN = 600.0  # seconds: the calendar changes without this process
+AT_ONCE = 20.0  # seconds: so long the small model works on, then the next round is near
 SCRUB_AGAIN = 3600  # seconds after a try that another process or a full disk has stopped
 
 ON_SIGNAL = (
@@ -83,6 +86,7 @@ ON_SIGNAL = (
 )
 NOT_ON_SIGNAL = "moss: In dieser Datenbank ist niemand bei Signal. Erst move-member oder add-member (docs/signal.md)."
 RUNNING = "moss: Der Chat über Signal läuft. Strg-C beendet ihn."
+SEEN = "moss: Das kleine Modell hat die offene Liste durchgesehen. Texte: {texts}, Sekunden: {seconds}."  # once
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -253,24 +257,53 @@ def connect(
 
 
 def looks_ahead(conn: sqlite3.Connection) -> Callable[[Callable[[], bool]], None]:
-    """What moss does when nobody waits: the small model on the device sees one text that may go to Claude beside
-    another one some day. Without the model it does nothing."""
-    looked, before = -LOOK_AGAIN, -1
+    """What moss does when nobody waits: the small model on the device sees the texts that may go to Claude beside
+    another one some day, one after the other: first what both parents have open, and of that the proposals. Without the
+    model it does nothing."""
+    looked, before, begun = -LOOK_AGAIN, -1, monotonic()
+    open_list: tuple[str, ...] = ()
+    stored: tuple[str, ...] = ()
+    is_complete = False
 
     def idle(is_waited_for: Callable[[], bool]) -> None:
-        nonlocal looked, before
+        nonlocal looked, before, open_list, stored, is_complete
         model, now = local.here(), int(wall_clock().timestamp())
         if not model.is_set_up():
             return
-        if not model.has_waiting() and (conn.total_changes != before or monotonic() - looked >= LOOK_AGAIN):
+        if conn.total_changes != before or monotonic() - looked >= LOOK_AGAIN:
             looked, before = monotonic(), conn.total_changes
-            for viewer in (memory.SHARED, *(member for member, is_active in parents(conn).items() if is_active)):
-                model.see_later(thinking.typed_texts(conn, viewer, now))
-                if viewer != memory.SHARED:
-                    model.see_later(chat_match.typed_texts(conn, viewer, now))
-        model.idle(is_waited_for)
+            members = [member for member, is_active in parents(conn).items() if is_active]
+            proposals, others = _open_list(conn, members, now)
+            open_list = tuple(one for one in dict.fromkeys((*proposals, *others)) if one)
+            more = [*thinking.typed_texts(conn, memory.SHARED, now)]
+            for member in members:
+                more += [*thinking.typed_texts(conn, member, now), *chat_match.typed_texts(conn, member, now)]
+            stored = (*open_list, *more)
+            model.recall(stored)
+            model.see_next(proposals, is_talk=False)
+            model.see_later((*others, *more))
+        end = monotonic() + AT_ONCE
+        while not is_waited_for() and model.idle(is_waited_for) and monotonic() < end:
+            pass
+        if not is_complete and model.has_seen(*open_list):
+            is_complete = True
+            say(SEEN.format(texts=len(open_list), seconds=int(monotonic() - begun)))
+        model.keep(stored)
 
     return idle
+
+
+def _open_list(conn: sqlite3.Connection, members: Iterable[int], now: int) -> tuple[list[str], list[str]]:
+    """The texts of all that `talk` can list for these parents: of the proposals, and of the rest."""
+    proposals, others = list[str](), list[str]()
+    for member in members:
+        try:
+            desk = operations.desk(conn, member, now)
+        except ValueError, TypeError, brain.Damaged:  # then Claude is not asked for this parent either
+            continue
+        for thing, texts in chat.things_to_see(desk):
+            (proposals if thing.kind == "proposal" else others).extend(texts)
+    return proposals, others
 
 
 def echo_back(member: Member, msg: Inbound) -> list[Outbound]:
@@ -343,7 +376,8 @@ def start(args: argparse.Namespace) -> int:
             sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
             sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
             channel = CliChannel()
-        local.use(local.Model(Path(local.SOCKET).expanduser()))
+        seen = Path(args.db).with_name(f"{Path(args.db).name}.gesehen")
+        local.use(local.Model(Path(local.SOCKET).expanduser(), kept=seen))
         engine = access.open_engine(say, wall_clock, hashed) if args.llm else None
         name, only = (SIGNAL, None) if on_signal else (CLI_LOCAL.channel, CLI_LOCAL.id)
         about_copies = () if args.copies is None else (Watch(args.copies).wrong,)

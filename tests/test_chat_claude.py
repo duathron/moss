@@ -3,11 +3,12 @@
 import json
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from moss import (
     talk,
     talk_probe,
 )
+from moss.__main__ import looks_ahead
 from moss.assign_probe import Household
 from moss.channel import Inbound
 from moss.channels.cli import CLI_LOCAL
@@ -1169,7 +1171,7 @@ def test_an_order_with_nothing_to_release_is_not_in_the_talk(home: Household, sm
     assert say(home, "frag Claude", w, at + 1, knew=knew) != "Gut." and w.claude.reads == 1
     say(home, "und der teppich", w, at + 2)
     assert w.claude.reads == 2 and "und dann die tapeten" in str(texts(w))
-    assert not any("frag" in one or "zeigen könnte" in one or "noch einmal" in one for one in texts(w))
+    assert not re.search(r"\bfrag\b|zeigen könnte|noch einmal", "\n".join(texts(w)))  # "Turnhalle anfragen" is listed
     assert (GAP_TEXT in texts(w)) == (before != "nothing")
 
 
@@ -1184,3 +1186,164 @@ def test_what_the_device_has_done_is_not_asked_about(home: Household, small: Sma
     small.ill = ("kuchen", "Kuchen")
     said = say(home, "kuchen ist bestellt", w := guarded(), 1)
     assert "erledigt" in said and RELEASE_TEXT not in said and RELEASE_HINT not in said and w.claude.reads == 0
+
+
+# ---- what the small model has not seen yet ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def started(home: Household, small: Small, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], local.Model]]:
+    """A start of moss: nothing is known of what the small model has said. Its clock is the real one."""
+    monkeypatch.setattr("moss.__main__.wall_clock", lambda: datetime.fromtimestamp(home.now, TZ))
+    monkeypatch.setattr(chat, "ON_THE_SPOT", 1.0)
+    small.ill = ()
+
+    def start(clock: Callable[[], float] = monotonic, kept: Path | None = None) -> local.Model:
+        small.asked.clear()
+        local.use(model := local.Model(small.path, clock, kept))
+        return model
+
+    start()
+    yield start
+
+
+def listed(home: Household, *members: int) -> set[str]:
+    desks = [operations.desk(home.conn, member, home.now) for member in members or (home.writer, home.other)]
+    return {text for desk in desks for _, texts in chat.things_to_see(desk) for text in texts if text}
+
+
+def trips(home: Household) -> list[str]:
+    return [called(home, one) for one in OSTSEE]
+
+
+def test_what_a_message_names_goes_along_right_after_a_start(
+    home: Household, small: Small, started: Callable[..., local.Model], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Though the model is too slow for the rest of the list, and that costs the message and its guard nothing."""
+    monkeypatch.setattr(chat, "ON_THE_SPOT", 3.0)
+    small.silent = lambda text: text in listed_then - {*OSTSEE}
+    listed_then = listed(home)
+    numbers = [one.partition(" ")[2] for one in trips(home)]
+    message = f"{numbers[0]} und {numbers[1]} zusammenlegen"
+    w = guarded(raw("Gern."))
+    assert say(home, message, w).startswith("Gern.")
+    sent = "\n".join(texts(w))
+    assert all(f"{one}: " in sent for one in trips(home)) and "Windeln" not in sent
+    assert small.judged()[:4] == [message, *OSTSEE, "Windeln"]  # then the proposals
+    assert local.here()._fails == 0 and local.here()._spent < 3
+
+
+def test_moss_says_that_it_still_looks_and_nothing_else_happens(
+    home: Household, small: Small, started: Callable[..., local.Model]
+) -> None:
+    number, before, unseen = trips(home)[0].partition(" ")[2], stored(home), listed(home)
+    small.silent = unseen.__contains__
+    w = guarded()
+    for n, message in enumerate((f"{number} ist doch dasselbe", "die ostsee ist doch dasselbe")):
+        assert say(home, message, w, n) == chat.STILL_LOOKING_TEXT
+    assert w.claude.reads == 0 and stored(home) == before
+    assert not confirm.waiting(home.conn, home.writer) and not talk.open_words(home.writer, home.now)
+    assert say(home, "was meinst du zum zauberwald", w, 2).startswith("Gut.")  # it names nothing
+    small.silent = lambda text: False
+    assert say(home, f"{number} ist doch dasselbe", w, 3).startswith("Gut.")
+    assert "Ostsee" in "\n".join(texts(w))
+
+
+def test_what_is_held_or_not_for_this_parent_gives_no_hint(
+    home: Household, small: Small, started: Callable[..., local.Model]
+) -> None:
+    number, theirs = trips(home)[0].partition(" ")[2], listed(home, home.other)
+    assert "Schachabend" not in theirs
+    small.ill, small.silent = (OSTSEE[0],), (theirs - {*OSTSEE}).__contains__
+    replies = []
+    for n, message in enumerate((f"{number} ist doch dasselbe", "der schachabend ist doch dasselbe")):
+        w = guarded()
+        replies.append(say(home, message, w, n, who=home.other))
+        sent = "\n".join(texts(w))
+        assert w.claude.reads == 1 and f"Vorschlag {number}: " not in sent and "Schachabend" not in sent
+    assert replies[0] == replies[1] == "Gut."
+    w = guarded()
+    small.silent = theirs.__contains__
+    started()
+    told = say(home, f"Mika hat Fieber, was ist mit {number}", w, 3, who=home.other)
+    assert w.claude.reads == 0 and chat.STILL_LOOKING_TEXT not in told
+
+
+def test_while_nobody_writes_all_of_the_list_is_seen_the_proposals_first(
+    home: Household, small: Small, started: Callable[..., local.Model], capsys: pytest.CaptureFixture[str]
+) -> None:
+    stock = memory.Stock("Backpapier", 20, date(2027, 2, 1), 400, 3, 3)
+    number = memory.propose(home.conn, stock, created_by=home.other, private=False, health=False, now=home.now)
+    memory.set_marker(home.conn, f"shown-{home.other}-{number}", "2027-02-01")  # only the other one has read it
+    everything = listed(home)
+    assert "Backpapier" in everything - listed(home, home.writer)
+    looks = looks_ahead(home.conn)
+    looks(lambda: len(small.judged()) == 4)
+    assert {*small.judged()} == {*OSTSEE, "Windeln", "Backpapier"} and not capsys.readouterr().err
+    while local.here().has_waiting():
+        looks(lambda: False)
+    assert everything <= {*small.judged()}
+    looks(lambda: False)
+    said = capsys.readouterr().err
+    assert re.fullmatch(rf"moss: [\w ]+\. Texte: {len(everything)}, Sekunden: \d+\.\n", said)  # once
+
+
+def test_a_slow_text_does_not_stop_the_others(
+    home: Household,
+    small: Small,
+    started: Callable[..., local.Model],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(local, "HEALTH", 0.3)
+    everything, clock = listed(home), FakeClock(0.0)
+    model = started(clock)
+    small.silent = lambda text: text == OSTSEE[1]
+    looks = looks_ahead(home.conn)
+    looks(lambda: everything <= {*small.judged()})
+    assert everything <= {*small.judged()}
+    assert small.judged().count(OSTSEE[1]) == 1 and not capsys.readouterr().err  # and it is not complete
+    small.silent = lambda text: False
+    clock.now += local.BACK_OFF
+    while model.has_waiting():
+        looks(lambda: False)
+    assert small.judged().count(OSTSEE[1]) == 2 and "Texte: " in capsys.readouterr().err
+    model = started(clock)  # nobody answers at all: then it is not asked about one text after the other
+    small.how = "x"
+    looks = looks_ahead(home.conn)
+    for seconds, asked in ((0, 2), (local.PAUSE - 1, 2), (1, 3)):
+        clock.now += seconds
+        looks(lambda: False)
+        assert len(small.judged()) == asked
+
+
+def test_a_start_does_not_begin_from_nothing(
+    home: Household, small: Small, started: Callable[..., local.Model], tmp_path: Path
+) -> None:
+    """Only a clear no is kept, of what is stored now, for the same version, and no text can be read there."""
+    kept = tmp_path / "moss.sqlite3.gesehen"
+
+    def start(version: str = "1") -> list[str]:
+        """What it is asked about until all is seen."""
+        small.version = version
+        model = started(kept=kept)
+        looks = looks_ahead(home.conn)
+        looks(lambda: False)
+        while model.has_waiting():
+            looks(lambda: False)
+        return small.judged()
+
+    small.ill = ("Windeln",)
+    assert listed(home) <= {*start()}
+    assert kept.stat().st_mode & 0o777 == 0o600
+    assert re.fullmatch(r"(?:[0-9a-f]{64}\n)+", kept.read_text())
+    assert start() == ["Windeln"]
+    assert listed(home) <= {*start("2")} and start("2") == ["Windeln"]
+    lines = len(kept.read_text().splitlines())
+    home.conn.execute("DELETE FROM appointment WHERE title = 'Schulkonferenz'")
+    assert start("2") == ["Windeln"] and len(kept.read_text().splitlines()) == lines - 1
+    kept.chmod(0o644)  # somebody else could have written it
+    assert listed(home) <= {*start("2")}
+    started(kept=kept)  # and the first message after a start, before any pass
+    assert say(home, "die ostsee ist doch dasselbe", guarded()).startswith("Gut.")
+    assert not {*OSTSEE} & {*small.judged()}

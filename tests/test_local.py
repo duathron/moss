@@ -351,8 +351,8 @@ def test_beside_something_else_only_goes_what_the_model_has_seen(home: Home, sma
     home(order)
     assert home.out.has("Flohmarkt") and not any("Sommerfest" in one and "Flohmarkt" in one for one in home.out.sent)
     looks = looks_ahead(home.conn)
-    looks(lambda: False)
-    assert len(small.judged()) == 2  # one text each time
+    looks(lambda: len(small.judged()) == 2)  # a message ends it
+    assert len(small.judged()) == 2
     home.see_all(looks)
     home("plane Radtour am 13.3.: Route suchen")
     assert "Radtour" in home.out.sent[-1] and "Sommerfest" in home.out.sent[-1]

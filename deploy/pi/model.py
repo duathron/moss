@@ -9,6 +9,7 @@ One question for each connection: one line of JSON, at most 32 KB, answered by o
     {"was": "gesundheit", "text": "…"}                    {"ja": true} or {"ja": false}
     {"was": "verstehen", "text": "…", "heute": "Mittwoch, 30.12.2026"}      {"antwort": "<the JSON the model wrote>"}
     {"was": "bereit"}                                     {"bereit": true}
+    {"was": "version"}                                    {"version": "<another one if it could answer otherwise>"}
     everything else                                       {"fehler": "startet" | "frage" | "zu lang" | "modell"}
 
 `startet`: the model is still loading. `frage`: this is no question of the list above. `zu lang`: over 32 KB, or a text
@@ -20,6 +21,7 @@ is printed, written or kept: each question gets a copy of a conversation that kn
 is thrown away after it.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -69,6 +71,7 @@ class Model:
 
     def __init__(self, model: str, cache: str) -> None:
         self.files = model, cache
+        self.version = ""
         self.read: dict[str, object] = {}  # one conversation for each task that has read its instruction
         self.ready: dict[str, object] = {}  # and a copy of it for the next question
         self.engine = None
@@ -81,6 +84,7 @@ class Model:
 
         package.set_min_log_severity(package.LogSeverity.SILENT)  # its own lines could hold a text
         model, cache = self.files
+        self.version = version(Path(model), Path(package.__file__).parent)
         cpu = package.interfaces.CPU(thread_count=4)
         self.engine = package.Engine(model, backend=cpu, max_num_tokens=CONTEXT, cache_dir=cache)
         guided = package.LiteRtLmConstraintProviderType.LL_GUIDANCE
@@ -160,6 +164,17 @@ class Model:
             self.engine.close()
 
 
+def version(model: Path, package: Path) -> str:
+    """What an answer about health depends on: this program, its instruction, the model and the package. `mossd model`
+    has compared the checksum of the model, and reading it once more would take too long: its size and time will do."""
+    found = hashlib.sha256(Path(__file__).read_bytes())
+    found.update(gesundheit.SYSTEM.encode())
+    if model.exists():
+        found.update(f"{model.name} {model.stat().st_size} {model.stat().st_mtime_ns}".encode())
+    found.update(" ".join(sorted(one.name for one in package.parent.glob("litert_lm*"))).encode())
+    return found.hexdigest()
+
+
 def health(text: str) -> str:
     return f"Nachricht: {text}\nAntwort:"
 
@@ -188,7 +203,12 @@ def understand(line: bytes) -> dict[str, str] | None:
         return None
     if not isinstance(question, dict) or not all(isinstance(one, str) for one in question.values()):
         return None
-    fields = {"bereit": {"was"}, "gesundheit": {"was", "text"}, "verstehen": {"was", "text", "heute"}}
+    fields = {
+        "bereit": {"was"},
+        "version": {"was"},
+        "gesundheit": {"was", "text"},
+        "verstehen": {"was", "text", "heute"},
+    }
     return question if set(question) == fields.get(question.get("was", "")) else None
 
 
@@ -214,6 +234,8 @@ def answer(caller: socket.socket, pool: ThreadPoolExecutor, model: Model, loadin
         return {"fehler": "startet"}
     if question["was"] == "bereit":
         return {"bereit": True}
+    if question["was"] == "version":
+        return {"version": model.version}
     if question["was"] == "verstehen" and len(question["text"]) > WHOLE:
         return {"fehler": "zu lang"}
     job, here = pool.submit(model.ask, question), time.monotonic()

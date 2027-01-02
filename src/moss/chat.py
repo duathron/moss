@@ -65,6 +65,7 @@ from moss import (
     keep,
     local,
     memory,
+    operations,
     pilot,
     protocol,
     receipt,
@@ -75,8 +76,10 @@ from moss import (
     sundays,
     switch,
     talk,
+    talk_check,
     thinking,
     visits,
+    when,
 )
 from moss import more as parts
 from moss.channel import Inbound, Outbound
@@ -429,14 +432,75 @@ def _agreed_text(conn: sqlite3.Connection, member_id: int, did: confirm.Agreed, 
     return agreed.text(did, [one if is_alone else one.removeprefix(chat_enter.GOOD_TEXT) for one in says if one]), more
 
 
+ON_THE_SPOT: Final = 20.0  # seconds for the list, beside the time that the message itself has
+STILL_LOOKING_TEXT: Final = (
+    "Ich sehe gerade noch durch, was offen ist, und habe nichts notiert. Schreib es mir bitte in ein paar Minuten "
+    "noch mal."
+)
+
+
+class _StillLooking(BaseException):
+    """The message names an entry that the small model has not seen yet. No error: `talk.answer` must not count it."""
+
+
+def things_to_see(desk: operations.Desk) -> Iterator[tuple[operations.Thing, tuple[str, str]]]:
+    """What `talk` can list for this parent, and the texts of it that the small model has to see first: the proposals
+    that wait for a yes, then the rest. Who is away says the program itself."""
+    for thing in sorted(desk.things.values(), key=lambda one: one.kind != "proposal"):
+        if thing.kind != "absence" and thing.listed is not None:
+            yield thing, (thing.text, thing.listed.title)
+
+
+def _names(text: str, now: int, thing: operations.Thing, desk: operations.Desk) -> bool:
+    """Does this message name it, by its number or by a word of it or of its plan?"""
+    numbers, of_a_reminder = talk_check._numbers(when.read(text, now))
+    if thing.kind == "alarm":
+        is_taken = any(number == thing.number and kind != "alarm" for kind, number in desk.things)
+        numbers = of_a_reminder if is_taken else numbers | of_a_reminder
+    is_numbered = thing.kind != "appointment" and thing.number in numbers  # parents see no number of an appointment
+    title = "" if thing.listed is None else thing.listed.title
+    return is_numbered or talk_check.names_it(text, [thing.text, title])
+
+
+def _see_the_list(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> None:
+    """The small model looks at what it has not seen of the list, first at what this message names. If that is not
+    enough, Claude would not know what the message is about. What it has held back, and what this parent may not see,
+    makes no difference here."""
+    model, offered = local.here(), talk._offered_of(talk._so_far(member_id, now), conn, member_id)
+    desk = operations.desk(conn, member_id, now, offered=offered)
+    things = [(_names(text, now, thing, desk), texts) for thing, texts in things_to_see(desk)]
+    things.sort(key=lambda one: not one[0])
+    model.see((one for _, texts in things for one in texts), ON_THE_SPOT)
+    if any(is_named and model.lacks(*texts) for is_named, texts in things):
+        raise _StillLooking
+
+
+def _ask_claude(
+    conn: sqlite3.Connection,
+    member_id: int,
+    text: str,
+    now: int,
+    engine: brain.Engine | None,
+    *,
+    is_released: bool,
+) -> talk.Talk | talk.NoTalk | str:
+    """A text: nobody has asked Claude, and moss says why. The list is made after all that could keep the message here,
+    so this tells nothing about such a message, and it has had its own time with the small model by then."""
+    try:
+        with local.here().before_a_list(partial(_see_the_list, conn, member_id, text, now)):
+            return talk.answer(conn, member_id, text, now, engine, is_released=is_released)
+    except _StillLooking:
+        return STILL_LOOKING_TEXT
+
+
 def _talk_with_claude(
     conn: sqlite3.Connection,
     member_id: int,
     now_heard: Callable[[], switch.Heard],
     engine: brain.Engine | None,
     turn: _Turn,
-) -> talk.Talk | talk.NoTalk | None:
-    """None: this message is for the code."""
+) -> talk.Talk | talk.NoTalk | str | None:
+    """None: this message is for the code. A text: see `_ask_claude`."""
     if not turn.talks:
         return None
     if switch.is_for_code(heard := now_heard()):
@@ -450,7 +514,7 @@ def _talk_with_claude(
         return None
     chat_facts.passed_over(conn, member_id)
     turn.is_released = talk.is_released(member_id, text, now)  # the same once more
-    return talk.answer(conn, member_id, text, now, engine, is_released=turn.is_released)
+    return _ask_claude(conn, member_id, text, now, engine, is_released=turn.is_released)
 
 
 def _release(
@@ -460,7 +524,7 @@ def _release(
     heard: switch.Heard,
     engine: brain.Engine | None,
     turn: _Turn,
-) -> talk.Talk | talk.NoTalk:
+) -> talk.Talk | talk.NoTalk | str:
     """`heard`: this message. With it the parent has said that Claude may read the one that only the small model has
     held. Every rule of the code is asked once more, now, and that message keeps the time at which it was written."""
     turn.held = asked.text
@@ -478,7 +542,9 @@ def _release(
         return talk.NoTalk("private")
     talk.let_go(member_id, asked.at)
     protocol.let_go(member_id, asked.at)
-    found = talk.answer(conn, member_id, text, asked.at, engine, is_released=True)
+    found = _ask_claude(conn, member_id, text, asked.at, engine, is_released=True)
+    if isinstance(found, str):
+        return found
     turn.is_released = isinstance(found, talk.Talk) or found.reason not in _STAYS
     return found
 
@@ -517,7 +583,7 @@ def _about_the_release(
     if answer != "yes":
         return (NEW_DAY_PREFIX if answer == "new day" else ENTRY_EXPIRED_PREFIX) + RELEASE_LATE_TEXT
     found = _release(conn, member_id, held, heard, engine, turn)
-    if isinstance(found, talk.Talk):
+    if isinstance(found, talk.Talk | str):
         return found
     chat_plans.end_talk(member_id)
     return _not_released_text(found.reason, held.text)
@@ -1744,6 +1810,7 @@ def respond(
         end = state.paused_until(conn, member_id, now_ts)
         whole, asked_of = None, list[confirm.Answer]()
         found = released or _talk_with_claude(conn, member_id, heard, engine, turn)
+        still_looking = found if isinstance(found, str) else None
         is_talk, is_anew = isinstance(found, talk.Talk), False
         turn.may_release = isinstance(found, talk.NoTalk) and found.may_release
         if isinstance(found, talk.NoTalk) and found.was_asked:
@@ -1751,8 +1818,8 @@ def respond(
         elif isinstance(found, talk.NoTalk) and found.reason == "private":
             engine = None  # not in another form either
         choice = confirm.asked_choice(conn, member_id)
-        visit = None if is_talk else visits.answer(conn, member_id, msg.text, now_ts, knew)
-        done = "" if is_talk else visit
+        visit = None if is_talk or still_looking else visits.answer(conn, member_id, msg.text, now_ts, knew)
+        done = "" if is_talk else still_looking or visit
         settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
         if settled is not None:
             done = settled.text

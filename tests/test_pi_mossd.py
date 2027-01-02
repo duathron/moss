@@ -22,6 +22,7 @@ from pi_world import DAMAGED, PI, ROOT, UNCHECKED, Pi
 from signal_world import JONAS, MIKA, OWN, Bridge, text
 
 from moss import access, protocol_file, store
+from moss.__main__ import SEEN
 
 ACCOUNT = OWN.replace("-", "")
 DIGITS = "12345 67890 " * 6
@@ -271,6 +272,25 @@ def test_the_overview_says_when_claude_cannot_be_asked(pi, log, words):
         (folder / "claude.env").touch()
         (pi.folder / "journal").write_text(log)
     assert words in line_of(pi, "Claude-Freigabe:")
+
+
+def test_the_overview_says_while_the_model_has_not_seen_all_that_is_open(pi):
+    (place := pi.folder / "opt/moss/modell").mkdir(parents=True)
+    (place / "gemma-4-E2B-it.litertlm").touch()
+    seen = SEEN.format(texts=3, seconds=5)
+    for state, log, is_looking in (
+        ("bereit", RUNS, True),
+        ("arbeitet", RUNS, True),
+        ("bereit", f"{RUNS}{seen}\n", False),
+        ("bereit", "moss: claude day ok\n", False),  # the start is no longer in the log: nobody knows
+        ("startet", RUNS, False),
+    ):
+        (pi.folder / "model").write_text(state)
+        told(pi, chat={"InvocationID": "0f"}, model={"ActiveState": "active"})
+        (pi.folder / "journal").write_text(log)
+        line = line_of(pi, "Sprachmodell:")
+        assert ("moss sieht noch durch, was offen ist" in line) is is_looking, (state, log, line)
+        assert "FEHLER" not in line
 
 
 def test_the_overview_names_only_what_moss_has_named(pi):

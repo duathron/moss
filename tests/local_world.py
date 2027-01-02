@@ -27,7 +27,8 @@ from moss.claude import Answer, Failed
 
 class Small:
     """Answers one question for each connection, in the form of docs/pi.md. `ill`: what is about health, a word in the
-    text or a function; `read`: message -> absicht, zeit, text. `how`: a fixed line instead, or "stumm" for none."""
+    text or a function; `read`: message -> absicht, zeit, text. `how`: a fixed line instead, or "stumm" for none.
+    `silent`: for which texts alone there is none."""
 
     def __init__(self) -> None:
         self.folder = tempfile.TemporaryDirectory(prefix="m-", dir="/tmp")  # a path of a socket has 104 bytes at most
@@ -36,6 +37,8 @@ class Small:
         self.ill: tuple[str, ...] | Callable[[str], bool] = ()
         self.read: dict[str, tuple[str, str | None, str | None]] = {}
         self.how: str | None = None
+        self.silent: Callable[[str], bool] = lambda text: False
+        self.version = "1"
         self.asked: list[tuple[str, str]] = []
         self.gone = 0  # callers that have not waited
         self._line = socket.socket(socket.AF_UNIX)
@@ -58,9 +61,9 @@ class Small:
                 if not line:
                     return  # `close`
                 question = json.loads(line)
-                if question["was"] != "bereit":
+                if "text" in question:
                     self.asked.append((question["was"], question["text"]))
-                if self.how == "stumm":
+                if self.how == "stumm" or self.silent(question.get("text", "")):
                     self.gone += caller.recv(1) == b""  # until the caller gives up
                     continue
                 said = self.how or json.dumps(self._answer(question), ensure_ascii=False)
@@ -75,7 +78,7 @@ class Small:
             assert re.fullmatch(r"\w+, \d\d\.\d\d\.\d{4}", question["heute"])
             intent, when, thing = self.read.get(text, ("unklar", None, None))
             return {"antwort": json.dumps({"absicht": intent, "zeit": when, "text": thing}, ensure_ascii=False)}
-        return {"bereit": True}
+        return {"version": self.version} if question["was"] == "version" else {"bereit": True}
 
     def judged(self) -> list[str]:
         return [text for was, text in self.asked if was == "gesundheit"]

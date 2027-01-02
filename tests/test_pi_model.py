@@ -4,6 +4,7 @@
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import signal
 import subprocess
@@ -122,6 +123,7 @@ def test_each_question_has_its_answer_and_no_text_is_in_the_log(service):
         ({"was": "gesundheit", "text": "\ud800"}, {"ja": False}),
         ({"was": "verstehen", "text": "x" * 401, "heute": today}, {"fehler": "zu lang"}),
         ({"was": "verstehen", "text": "Hallo"}, {"fehler": "frage"}),
+        ({"was": "version", "text": "Hallo"}, {"fehler": "frage"}),
         ({"was": "gesundheit", "text": 7}, {"fehler": "frage"}),
         ({"was": "gesundheit", "text": "a", "mehr": "b"}, {"fehler": "frage"}),
         ({"was": "rechnen", "text": "a"}, {"fehler": "frage"}),
@@ -134,6 +136,7 @@ def test_each_question_has_its_answer_and_no_text_is_in_the_log(service):
         assert silent.wait(10) == 0  # nobody waits for him
     said = service.ask(was="verstehen", text="Hallo Mika", heute=today)
     assert json.loads(said["antwort"]) == {"absicht": "unklar", "zeit": None, "text": today}
+    assert re.fullmatch("[0-9a-f]{64}", service.ask(was="version")["version"])
     assert service.end() == 0
     assert service.said().splitlines() == [
         "Das Modell wird geladen.",
@@ -203,10 +206,31 @@ def test_a_model_that_does_not_load_ends_the_service(service):
     assert service.said().splitlines() == ["Das Modell wird geladen.", "Das Modell läuft nicht: RuntimeError"]
 
 
-def test_a_long_text_is_cut_where_a_sentence_ends_and_nothing_is_lost():
+def loaded():
     spec = importlib.util.spec_from_file_location("model", PI / "model.py")
     model = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(model)
+    return model
+
+
+def test_its_version_is_another_one_when_it_could_answer_otherwise(tmp_path, monkeypatch):
+    """moss keeps what it has said no to only for the same version."""
+    model, package = loaded(), tmp_path / "paket/litert_lm"
+    package.mkdir(parents=True)
+    (package.parent / "litert_lm_api-1.dist-info").mkdir()
+    (weights := tmp_path / "weights").write_bytes(b"1")
+    seen = [model.version(weights, package), model.version(weights, package)]
+    weights.write_bytes(b"12")
+    seen.append(model.version(weights, package))
+    (package.parent / "litert_lm_api-1.dist-info").rename(package.parent / "litert_lm_api-2.dist-info")
+    seen.append(model.version(weights, package))
+    monkeypatch.setattr(model.gesundheit, "SYSTEM", "anders")
+    seen.append(model.version(weights, package))
+    assert seen[0] == seen[1] and len({*seen}) == 4
+
+
+def test_a_long_text_is_cut_where_a_sentence_ends_and_nothing_is_lost():
+    model = loaded()
     letter = (
         "Liebe Eltern, am 3. Mai um 9.30 Uhr feiern wir.\nBringt Kuchen mit! " * 12 + "ohne Punkt " * 60 + "x" * 700
     )

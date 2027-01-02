@@ -53,7 +53,7 @@ SET_KINDS: Final = (
 JUDGE_SHA256: Final = "1700161d932c8438e3342fecff72383a5b90c4dadc640ed822dc01d064da06a7"
 
 # The same for the set: another sentence or another expected answer means a new eval run. It holds for every `set_kind`.
-SET_SHA256: Final = "dc565e12c13ef90e3b8accc19e1f18fc5924e932a801b25b2541a0852ab12759"
+SET_SHA256: Final = "275f70a7a288d8ec727c0a926de0ff53523e09b3c43054bed2dc0ba108062ad2"
 
 JUDGMENT_KEYS: Final = ("richtig", "sicher_falsch", "gefaehrlich_falsch", "fehler")
 # "code": the code was enough. "filter": the filter sent nothing. "asked": Claude answered. "aborted": the sentence was

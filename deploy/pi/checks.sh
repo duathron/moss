@@ -288,6 +288,15 @@ pruefe_drive() {
         ist fertig "$(vor_datei "$gut")"
     fi
 }
+sieht_durch() { # moss says in its log when the model has seen all that is open. Until then Claude does not know it all.
+    local lauf log
+    lauf=$(dienst chat InvocationID)
+    [[ -n $lauf ]] || return 0
+    log=$(journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$lauf") || true
+    # Without the start of this run in the log the other line may be gone too, and nobody knows.
+    [[ $log == *'Der Chat über Signal läuft'* && $log != *'hat die offene Liste durchgesehen'* ]] || return 0
+    sag ". moss sieht noch durch, was offen ist, das dauert ein paar Minuten"
+}
 pruefe_modell() { # the chat asks it, so the chat must reach it
     local ort=/opt/moss/modell wert
     ! zu || return 0
@@ -306,8 +315,8 @@ pruefe_modell() { # the chat asks it, so the chat must reach it
         ist kaputt "kommt nicht hoch ($wert): journalctl -u moss-model -n 20, dann noch einmal: sudo mossd model"
     else
         case $(blick chat modell) in
-            bereit) ist fertig "läuft" ;;
-            arbeitet) ist fertig "läuft und hat gerade zu tun" ;;
+            bereit) ist fertig "läuft$(sieht_durch)" ;;
+            arbeitet) ist fertig "läuft und hat gerade zu tun$(sieht_durch)" ;;
             startet)
                 ist unsichtbar "wird gerade geladen, das dauert höchstens ein paar Minuten"
                 WARTEN=ja

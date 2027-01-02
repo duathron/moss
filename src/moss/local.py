@@ -15,12 +15,16 @@ roles, right before the question: they are kept nowhere.
 One question for each connection, one line of JSON there and back; the caller sets the limit and closes. Without the
 service, or if it is too slow, the word lists alone decide, as before.
 
-What it has said of a text stays in memory only, and no text and no verdict is logged, stored or in a `repr`. A yes for
-a plan, a fact or a list is stored with it by whoever stores it, as the mark that it stays here (`memory.Entry.health`).
+What it has said of a text stays in memory, and no text and no verdict is logged or in a `repr`. A yes for a plan, a
+fact or a list is stored with it by whoever stores it, as the mark that it stays here (`memory.Entry.health`). Only a
+clear no to a text that is stored now outlives the process, so that a start does not begin from nothing: as a SHA-256 of
+the text together with the version of the model and its instruction (`recall`, `keep`). A yes is asked again.
 All of this belongs to the one thread that answers messages.
 """
 
+import hashlib
 import json
+import os
 import re
 import socket
 import stat
@@ -31,7 +35,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Final
 
-from moss import privacy
+from moss import alive, privacy
 
 SOCKET: Final = "~/.config/moss/modell/socket"
 CONNECT: Final = 0.3  # seconds
@@ -46,7 +50,7 @@ WHOLE: Final = 400  # characters: a longer text is not read here
 READY: Final = 1.0  # to say whether it is ready
 FAILS: Final = 2  # so many lost answers in a row begin a pause
 PAUSE: Final = 60.0
-BACK_OFF: Final = 300.0  # after a lost answer in the background
+BACK_OFF: Final = 300.0  # so long a text waits whose answer was lost in the background. The others go on
 STARTING: Final = 600.0  # so long moss waits for a model that is loading
 FIRST: Final = 120.0  # so long after the start of moss the service may not even have its socket yet
 BROKEN: Final = 3600.0
@@ -54,6 +58,7 @@ MOST: Final = 20_000  # texts of each kind that are remembered
 _ANSWER: Final = 64 * 1024  # bytes
 
 Lost = str  # why there is no answer: "absent", "starting", "stopped", "late", "other" or "failed"
+_NOBODY: Final = ("absent", "starting", "stopped")  # then the next text has no answer either
 
 
 def _key(text: str) -> str:
@@ -85,10 +90,14 @@ def _remember[T](kept: dict[str, T], key: str, value: T) -> None:
 
 
 class Model:
-    """`path` None: there is no such model. `clock` is a monotonic clock."""
+    """`path` None: there is no such model. `clock` is a monotonic clock. `kept`: the file for `keep`."""
 
-    def __init__(self, path: Path | None = None, clock: Callable[[], float] = monotonic) -> None:
-        self._path, self._clock = path, clock
+    def __init__(
+        self, path: Path | None = None, clock: Callable[[], float] = monotonic, kept: Path | None = None
+    ) -> None:
+        self._path, self._clock, self._kept = path, clock, kept
+        self._version = ""  # what the service says it is, once it has been asked
+        self._noes: frozenset[str] = frozenset()  # what stands in the file
         self._yes: dict[str, None] = {}
         self._no: dict[str, None] = {}  # of a text as it stands
         self._no_in_roles: dict[str, None] = {}  # of one that was read with roles, under the text as it was typed
@@ -97,7 +106,10 @@ class Model:
         self._unheard: dict[str, bool] = {}  # no answer came; whether somebody has waited for it
         self._waiting: dict[str, tuple[str, bool]] = {}  # for `idle`, by its key: a text, and is it of the talk
         self._begun = self._heard = clock()  # when it has answered last
-        self._fails, self._last_fail, self._idle_from = 0, 0.0, 0.0
+        self._fails, self._last_fail = 0, 0.0
+        self._idle_fails, self._idle_from = 0, 0.0  # the same for the work in the background
+        self._again_at: dict[str, float] = {}  # when a text whose answer was lost there has its next turn
+        self._first: Callable[[], None] | None = None  # see `before_a_list`
         self._spent = 0.0  # so long somebody has waited since `begin`
         self._is_gone = False  # there is a socket, but nobody behind it
         self._loading: float | None = None  # since when it says that it is loading
@@ -198,14 +210,54 @@ class Model:
             return False
         new = [text for text, verdict in known.items() if verdict is None]
         if new and self._is_there():
+            if (look := self._first) is not None:
+                self._first = None
+                look()
+                return self.may_go(*texts)
             self.see_later(new)
             return False
         return not any(self._is_near(_key(text)) for text in new)
 
-    def see_next(self, texts: Iterable[str]) -> None:
-        """These of the talk, before all that waits already: the next message may need them."""
+    @contextmanager
+    def before_a_list(self, look: Callable[[], None]) -> Iterator[None]:
+        """In this block `look` runs once, before `may_go` leaves out the first text that it has not seen."""
+        self._first = look
+        try:
+            yield
+        finally:
+            self._first = None
+
+    def has_seen(self, *texts: str) -> bool:
+        """Has it said anything about each of these, which are stored?"""
+        return all(self._verdict(text, is_talk=False) is not None for text in texts)
+
+    def lacks(self, *texts: str) -> bool:
+        """Does `may_go` say no only because it has not seen them yet? Not if it has held one of them back."""
+        return not any(map(self.said_yes, texts)) and not self.has_seen(*texts) and self._is_there()
+
+    def see(self, texts: Iterable[str], within: float) -> None:
+        """As many of these, which are stored, as there is time for, now. It takes nothing of the time that the message
+        has, and a lost answer says nothing about the guard for messages, as in `idle`."""
+        end, texts = self._clock() + within, tuple(dict.fromkeys(texts))
+
+        def is_over() -> bool:
+            return self._clock() >= end
+
+        self.recall(texts)
+        lost = 0  # in a row
+        for text in texts:
+            if is_over() or lost >= FAILS:
+                return
+            if self.has_seen(text):
+                continue
+            if (answer := self._look(text, is_over, is_talk=False)) in _NOBODY:
+                return
+            lost = lost + 1 if answer == "failed" else 0
+
+    def see_next(self, texts: Iterable[str], *, is_talk: bool = True) -> None:
+        """These, before all that waits already: the next message may need them."""
         before, self._waiting = self._waiting, {}
-        self._queue(texts, is_talk=True)
+        self._queue(texts, is_talk=is_talk)
         self._waiting |= {key: one for key, one in before.items() if key not in self._waiting}
 
     def see_later(self, texts: Iterable[str]) -> None:
@@ -224,17 +276,26 @@ class Model:
                 return
             self._says(text, is_talk=False)
 
-    def idle(self, stop: Callable[[], bool]) -> None:
-        """One text that waits, while nobody else does: `stop` ends it."""
-        while self._waiting and self._clock() >= self._idle_from:
-            key, (text, is_talk) = next(iter(self._waiting.items()))
+    def idle(self, stop: Callable[[], bool]) -> bool:
+        """One text that waits, while nobody else does: `stop` ends it. Can the next one follow at once?"""
+        if self._clock() < self._idle_from:
+            return False
+        for key, (text, is_talk) in tuple(self._waiting.items()):
             if self._verdict(text, is_talk=is_talk) is not None:
                 del self._waiting[key]
                 continue
-            if self._look(text, stop, is_talk=is_talk) in ("failed", "other"):  # behind all the others, and not at once
-                self._idle_from = self._clock() + BACK_OFF
-                self._waiting[key] = self._waiting.pop(key)
-            return
+            if self._clock() < self._again_at.get(key, 0.0):
+                continue
+            answer = self._look(text, stop, is_talk=is_talk)
+            if answer in _NOBODY:
+                return False
+            if isinstance(answer, str):
+                _remember(self._again_at, key, self._clock() + BACK_OFF)
+            self._idle_fails = self._idle_fails + 1 if answer == "failed" else 0
+            if self._idle_fails >= FAILS:  # it is not this text
+                self._idle_from = self._clock() + PAUSE
+            return self._idle_fails < FAILS
+        return False
 
     def has_waiting(self) -> bool:
         return bool(self._waiting)
@@ -281,7 +342,40 @@ class Model:
         _remember(self._yes if is_yes else self._no_in_roles if in_roles else self._no, key, None)
         self._waiting.pop(key, None)
         self._unheard.pop(key, None)
+        self._again_at.pop(key, None)
         return is_yes
+
+    # ---- over a start ----
+
+    def recall(self, texts: Iterable[str]) -> None:
+        """To which of these, which are stored, has the same model with the same instruction said no before?"""
+        if self._kept is None:
+            return
+        if not self._version:
+            answer = self._ask({"was": "version"}, READY, lambda: False)
+            if not isinstance(answer, dict) or not answer["version"]:
+                return  # it is loading, or a service that does not say what it is
+            self._version, self._noes = answer["version"], _read_noes(self._kept)
+        for text in texts:
+            if not self.has_seen(text) and self._mark(_key(text)) in self._noes:
+                self._learn(_key(text), False)
+
+    def keep(self, texts: Iterable[str]) -> None:
+        """The file has the clear noes to these, which are all that is stored now: whatever was deleted leaves it."""
+        if self._kept is None or not self._version:
+            return
+        keys = {_key(text) for text in texts}
+        noes = frozenset(self._mark(key) for key in keys if key in self._no and key not in self._yes)
+        if noes == self._noes:
+            return
+        try:
+            alive._replace(self._kept, "".join(f"{one}\n" for one in sorted(noes)))
+        except OSError:
+            self._kept = None  # then the next start asks again
+        self._noes = noes
+
+    def _mark(self, key: str) -> str:
+        return hashlib.sha256(f"{self._version}\n{key}".encode("utf-8", "replace")).hexdigest()
 
     # ---- understanding ----
 
@@ -354,7 +448,7 @@ class Model:
             self._spent += self._clock() - begun
         if isinstance(answer, dict):
             self._loading, self._heard = None, self._clock()
-            self._fails = self._fails if question["was"] == "bereit" else 0
+            self._fails = self._fails if question["was"] in ("bereit", "version") else 0
         elif answer == "starting":
             self._loading = self._clock() if self._loading is None else self._loading
         elif answer == "failed" and is_waited_for and limit <= left:
@@ -384,6 +478,18 @@ class Model:
         return got
 
 
+def _read_noes(path: Path) -> frozenset[str]:
+    """Nothing if it is not a file that only this user can write and read."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="ascii", errors="replace") as file:
+            found = os.fstat(file.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_mode & 0o077 or found.st_uid != os.getuid():
+                return frozenset()
+            return frozenset(re.findall(r"^[0-9a-f]{64}$", file.read(MOST * 65), re.MULTILINE))
+    except OSError:
+        return frozenset()
+
+
 def _is_socket(path: Path) -> bool:
     try:
         return stat.S_ISSOCK(path.stat().st_mode)
@@ -394,7 +500,12 @@ def _is_socket(path: Path) -> bool:
 def _checked(asked: str, line: bytes) -> dict[str, Any] | Lost:
     """An answer in the one form that belongs to the question."""
     data = json.loads(line)
-    name, kind = {"gesundheit": ("ja", bool), "verstehen": ("antwort", str), "bereit": ("bereit", bool)}[asked]
+    name, kind = {
+        "gesundheit": ("ja", bool),
+        "verstehen": ("antwort", str),
+        "bereit": ("bereit", bool),
+        "version": ("version", str),
+    }[asked]
     if isinstance(data, dict) and set(data) == {name} and type(data[name]) is kind:
         return data
     problem = data.get("fehler") if isinstance(data, dict) else None

@@ -409,6 +409,13 @@ the end the chat starts anew, and the first start of the model takes some minute
 läuft.` From then on `sudo mossd status` says in the line `Sprachmodell` whether it works. The same command repairs
 it: it loads anew only what is damaged, and prepares the model once more.
 
+Claude reads an entry only after the small model has seen it and has nothing against it. After a start of moss that takes
+some minutes, and `mossd status` says so: `moss sieht noch durch, was offen ist`. Who writes about an entry that it has
+not seen yet is asked to write again in a few minutes. When all is seen, one line stands in the log, with two numbers.
+So that not every start takes so long, `moss.db.gesehen` beside the database holds a checksum (SHA-256) of each text that
+the same model has nothing against, and no text. What is deleted in moss leaves that file too. You can delete it at any
+time; then the next start takes longer.
+
 | What | From where | Where it lies |
 |---|---|---|
 | the model Gemma 4 E2B by Google, `gemma-4-E2B-it.litertlm` | huggingface.co, `litert-community/gemma-4-E2B-it-litert-lm`, version `c6a1202a` | `/opt/moss/modell` |

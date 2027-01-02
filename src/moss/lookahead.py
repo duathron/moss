@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 MAX_FAILURES: Final = 2  # in a row, then no more calls this week
 # Causes that are no failure of Claude: there is a plan already, or a present has nobody it may be shown to.
-_NO_FAILURE: Final = (None, "nothing", "over", "health", "whom")
+_NO_FAILURE: Final = (None, "nothing", "over", "health", "stays", "whom")
 _GAPS: Final[dict[Cause, Gap]] = {"off": "off", "budget": "quota", "net": "down", "timeout": "down"}
 
 Calendar = Sequence[CalendarEntry]

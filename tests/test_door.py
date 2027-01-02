@@ -419,6 +419,7 @@ def test_t27_a_changed_fixed_part_is_stopped_by_the_last_check(
 GOLD = {
     "verstehen": ("low", 4096),
     "zuordnen": ("low", 4096),
+    "gespraech": ("low", 4096),
     "durchdenken": ("medium", 16000),
     "wochenausblick": ("medium", 16000),
     "vorbereiten": ("medium", 16000),
@@ -428,6 +429,7 @@ GOLD = {
 
 
 GOLD_TEXT = '{"Heute":"Dienstag, 22.12.2026","Texte":{"1":"KIND_1 hat morgen Schwimmen"}}'
+GOLD_TALK = '{"Heute":"Dienstag, 22.12.2026","Texte":["KIND_1 hat morgen Schwimmen"]}'  # no numbers there
 
 
 def test_t23_the_whole_request_of_every_run(world: World) -> None:
@@ -450,7 +452,7 @@ def test_t23_the_whole_request_of_every_run(world: World) -> None:
             "max_tokens": tokens,
             "inference_geo": "us",
             "system": settings.system,
-            "messages": [{"role": "user", "content": GOLD_TEXT}],
+            "messages": [{"role": "user", "content": GOLD_TALK if run == claude.TALK else GOLD_TEXT}],
             "output_config": {
                 "effort": effort,
                 "format": {"type": "json_schema", "schema": json.loads(settings.schema)},
@@ -462,6 +464,7 @@ def test_the_deadlines_are_those_of_the_plan(world: World, monkeypatch: pytest.M
     assert {run: s.seconds for run, s in claude.RUN_SETTINGS.items()} == {
         "verstehen": 20.0,
         "zuordnen": 20.0,
+        "gespraech": 20.0,
         "durchdenken": 30.0,
         "wochenausblick": 30.0,
         "vorbereiten": 30.0,
@@ -496,7 +499,7 @@ def test_a_changed_text_in_one_run_leaves_the_other_runs_as_they_are(monkeypatch
     changed = claude.RUN_SETTINGS["verstehen"]._replace(system="Etwas anderes.")
     monkeypatch.setattr(claude, "RUN_SETTINGS", dict(claude.RUN_SETTINGS) | {"verstehen": changed})
     after = hashes()
-    assert len(set(before.values())) == 7 and [run for run in before if before[run] != after[run]] == ["verstehen"]
+    assert len(set(before.values())) == 8 and [run for run in before if before[run] != after[run]] == ["verstehen"]
 
 
 # ---- W10: the retry sends the same filtered bytes --------------------------------------------------------------------

@@ -289,8 +289,8 @@ colon moss asks whether it is meant, unless that is clear; until then nothing is
 with the newest first: a number, the time, the version of moss, the text with the names replaced, and how moss took the
 message before it: who has understood it, what came of it, and which fixed answer moss gave. The message itself is there
 only if the parent has said `ja` to that. `nichts bekannt` means that there was none in the half hour before, or that
-moss must not say more about it. It is never said who has written it. Feedback that sounds like health, a present or
-something private is marked `(vertraulich, bitte nicht weitergeben)`, and so is all that comes while the small model is
+moss must not say more about it. It is never said who has written it. Feedback that sounds like health, the care of a
+child, a present or something private is marked `(vertraulich, bitte nicht weitergeben)`, and so is all that comes while the small model is
 loading or does not answer; `mossd reports --share` leaves the text of it out
 and only counts it, so that output may go to whoever repairs moss. Read it first all the same: the filter does not see
 everything. `mossd status` says how much feedback there is and how much of it is new since your last `mossd reports`.
@@ -391,8 +391,13 @@ Before there is any data (the steps above are not done yet) a new version comes 
 ## The small model
 
 If you like, moss gets a small language model of its own, here on the Pi and without the internet. It is there to look at a text before
-that goes to Claude (if it finds something about a person's health, the text stays here) and to read a sentence when
-Claude is not there. moss works without it as before, and no update asks you about it.
+that goes to Claude (if it finds something about a person's health, or about who looks after a child, the text stays
+here) and to read a sentence when Claude is not there. It does not find everything, and it does not say which of the two
+it has found: then moss only says that it does not send the text and has noted nothing, and asks whether Claude may read
+it all the same.
+With a yes, or with `frag Claude` if something else waits for the yes, this one message goes to Claude and is part of the talk of
+that day, until midnight, `zurück` or `Vergiss`. What the fixed rules of moss find (health, something private, a present,
+who looks after a child) never goes, whatever a parent says. moss works without it as before, and no update asks you about it.
 
 ```sh
 sudo mossd model

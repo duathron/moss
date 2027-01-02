@@ -14,7 +14,7 @@ Nothing here may cost an answer, and no log line carries a text: `before`, `note
 import logging
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -152,6 +152,7 @@ _SPOKEN: Final = (
     cli_text.DROPPED_PREFIX,
     cli_text.NO_TIME_TEXT,
     cli_text.WHAT_HOUR_TEXT,
+    cli_text.NOT_SURE_TEXT,
     cli_text.TWO_REMINDERS_TEXT,
     cli_text.NO_TEXT_TEXT,
     cli_text.FORGOTTEN_TEXT,
@@ -255,6 +256,9 @@ _SPOKEN: Final = (
     chat_plans.WHICH_ONE_TEXT,
     chat_wait.HOW_TEXT,
     chat_wait.UNREAD_DAY_TEXT,
+    cli_text.NOT_AGREED_TEXT,
+    cli_text.NOT_CHANGED_TEXT,
+    cli_text.KEEP_REST_TEXT,
     settling.FAMILY_TEXT,
     settling.HEAD_TEXT,
     settling.TIME_TEXT,
@@ -277,6 +281,15 @@ _SHOWN: Final = {HELP_TEXT: "(die Hilfe)", HELP_ALL_TEXT: "(die Hilfe)", CLAUDE_
 _SENTENCES: Final = re.compile(r"\n|(?<=[^\W\d][.?!])\s+")  # not behind the number in "am 5. Juli"
 
 
+def free_answer(does: Iterable[str]) -> str:
+    """What stands in the file for an answer of Claude: never its words, only what it would do after a yes."""
+    kinds = ", ".join(dict.fromkeys(does))
+    return f"(freie Antwort, Vorschlag: {kinds})" if kinds else "(freie Antwort)"
+
+
+_FREE_ANSWER: Final = r"\(freie Antwort(?:, Vorschlag: [a-zäöü]+(?:, [a-zäöü]+)*)?\)"
+
+
 def _texts_in(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
@@ -294,7 +307,7 @@ def _fixed() -> re.Pattern[str]:
     found = {one.strip() for text in texts for one in (text, *_SENTENCES.split(text)) if "{" not in one}
     whole = {one for one in found if one.endswith("?") or ((one.endswith((".", "!")) or ": " in one) and " " in one)}
     listed = "|".join(map(re.escape, sorted(whole, key=len, reverse=True)))
-    return re.compile(rf"„[^“]*“|(?<!\S)(?P<fixed>{listed})(?!\S)")
+    return re.compile(rf"„[^“]*“|(?<!\S)(?P<fixed>{_FREE_ANSWER}|{listed})(?!\S)")
 
 
 def _parted(reply: str) -> list[tuple[str, bool]]:
@@ -386,7 +399,8 @@ _LIST_LINES: Final = 4  # so many lines, without the empty ones: a list, and wha
 
 # What the messages of the last day were about that were left out for their own words. Only in memory: the next one is
 # often the same thing again without the word "Geschenk" or "privat", and nothing stored tells what it is about.
-_left_out: dict[int, list[tuple[int, str]]] = {}
+# `True`: no rule of the code has said so, only the small model.
+_left_out: dict[int, list[tuple[int, str, bool]]] = {}
 
 
 _ORDERS: Final = chat_plans._set("merk merke plane zeig zeige schreib schreibe weisst erinnere kopf leeren")
@@ -396,17 +410,28 @@ def _things(text: str) -> str:
     return " ".join(word for word in matching.read(text).things if chat_plans.key(word) not in _ORDERS)
 
 
-def _recent(member_id: int, now: int) -> list[str]:
-    kept = [(at, text) for at, text in _left_out.get(member_id, []) if 0 <= now - at <= 86400]
+def _recent(member_id: int, now: int, *, by_rule: bool = False) -> list[str]:
+    kept = [one for one in _left_out.get(member_id, []) if 0 <= now - one[0] <= 86400]
     _left_out[member_id] = kept
-    return [text for _, text in kept]
+    return [text for _, text, is_by_model in kept if not (by_rule and is_by_model)]
+
+
+def leave_out(member_id: int, now: int, text: str, *, by_model: bool = False) -> None:
+    """What this message is about stays here from now on, whoever names it."""
+    _left_out.setdefault(member_id, []).append((now, _things(text), by_model))
+
+
+def let_go(member_id: int, at: int) -> None:
+    """The parent releases the message of this time, which only the small model has held."""
+    _left_out[member_id] = [one for one in _left_out.get(member_id, []) if not (one[0] == at and one[2])]
 
 
 @dataclass(frozen=True, repr=False)
 class Heard:
     """One message and what moss made of it. `by` None: it had crossed a text of moss and was not taken up. `is_unread`:
     nobody has understood it, and the only thought in the answer is the offer to keep it as one. `is_for_writer`: see
-    `sundays.is_only_for_the_writer`."""
+    `sundays.is_only_for_the_writer`. `is_released`: the parent has let Claude read it, though the small model keeps it
+    here. In the protocol it is left out all the same."""
 
     text: str = field(repr=False)
     reply: str = field(repr=False)
@@ -415,6 +440,7 @@ class Heard:
     is_unread: bool
     empties_head: bool
     is_for_writer: bool
+    is_released: bool = False
 
 
 def _begins_with(text: str, words: Iterable[str]) -> bool:
@@ -428,17 +454,35 @@ def _in_place(text: str, filtered: str) -> str:
     return f"{begin}{filtered.strip()}{text[len(text.rstrip()) :]}" if text.strip() else text
 
 
-def _is_health(text: str, names: Sequence[privacy.Name]) -> bool:
-    return privacy.is_health(text, names) or local.here().holds(text)
-
-
 def _is_for_one(words: str, text: str, names: Sequence[privacy.Name], reader: thinking.Reader) -> bool:
     """Private, or a present? `words`: the text, folded."""
     return bool(
         _FOR_ONE.search(words)
-        or thinking.gift_for([text], names) is not None
+        or thinking.is_a_present([text], names)
         or reader.read(text).receivers()  # "für Jonas" can be a present without the word
     )
+
+
+def only_for_one(
+    conn: sqlite3.Connection, member_id: int, now: int, *, offered: tuple[str, ...] = (), by_rule: bool = False
+) -> Callable[[str], bool]:
+    """The question whether a text is about a present or something private, as far as moss can tell now. `offered`: see
+    `is_confidential`. `by_rule`: without what only the small model has kept here today."""
+    names, _ = family.for_filter(conn, member_id)
+    private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
+    gathered = private.gathered - {*offered}
+    things = {*private.kept, *private.offered, *gathered, *store.titles_that_stay(conn)}
+    things |= {*_recent(member_id, now, by_rule=by_rule)}
+    topics, reader = Topics(things, private.people), thinking.Reader(names)
+
+    def is_for_one(text: str) -> bool:
+        return (
+            _is_for_one(" ".join(chat_plans._words(text)), text, names, reader)
+            or topics.are_in(text)
+            or _begins_with(leakcheck.fold(text), private.hidden)
+        )
+
+    return is_for_one
 
 
 def is_confidential(
@@ -448,15 +492,10 @@ def is_confidential(
     the small model should say something and does not. `offered`: thoughts that wait for a yes and count for nothing,
     because they are only the last message, which nobody has understood."""
     names, _ = family.for_filter(conn, member_id)
-    private = only_own.of(conn, member_id, datetime.fromtimestamp(now, TZ).date())
-    gathered = private.gathered - {*offered}
-    things = {*private.kept, *private.offered, *gathered, *_recent(member_id, now), *store.health_titles(conn)}
     return (
-        _is_for_one(" ".join(chat_plans._words(text)), text, names, thinking.Reader(names))
-        or tells(text, things, private.people)
-        or _begins_with(leakcheck.fold(text), private.hidden)
+        only_for_one(conn, member_id, now, offered=offered)(text)
         or privacy.is_health(text, names)
-        or local.here().health(text)
+        or local.here().stays(text)
         or local.here().is_unsaid(text)
     )
 
@@ -466,7 +505,7 @@ def _filtered(
 ) -> tuple[str, str] | None:
     """The message and the answer as they may stand in the file. None: it is left out."""
     if heard.is_for_writer:
-        _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
+        leave_out(member_id, now, heard.text)
         return None
     if heard.empties_head or len(heard.text) > brain.MAX_INPUT_CHARS:
         return None
@@ -484,8 +523,9 @@ def _filtered(
         _is_for_one(words, text, names, reader)
         for words, text in zip(folded, (heard.text, _FOR_BOTH.sub("", rest)), strict=True)
     ]
-    if is_for_one[0] or _HEAD.match(folded[0]) or _is_health(heard.text, names):
-        _left_out.setdefault(member_id, []).append((now, _things(heard.text)))
+    is_by_rule = is_for_one[0] or _HEAD.match(folded[0]) is not None or privacy.is_health(heard.text, names)
+    if is_by_rule or (local.here().holds(heard.text) and not heard.is_released):
+        leave_out(member_id, now, heard.text, by_model=not is_by_rule)
         return None
     if is_for_one[1]:
         return None
@@ -493,7 +533,7 @@ def _filtered(
     # a word that a parent has called a name may be one of moss's own as well: in the file it is a name
     called = {key for word in memory.called_names(conn) for key in chat_plans._words(word)}
     not_own = people | called | {f"{key}s" for key in called}
-    if tells(both, _recent(member_id, now), people):
+    if tells(both, _recent(member_id, now, by_rule=heard.is_released), people):
         return None
     if not heard.is_unread and _THOUGHTS.search(folded[1]):
         return None
@@ -569,12 +609,12 @@ def note(
         told = (was.offered & both) - after.kept  # this message is the yes: from now on the other parent reads it too
         was = replace(was, kept=was.kept - told, offered=was.offered - told)
         # forgotten just now: the next message can name it once more
-        _left_out.setdefault(member_id, []).extend((now, thing) for thing in was.kept - after.kept)
+        _left_out.setdefault(member_id, []).extend((now, thing, False) for thing in was.kept - after.kept)
         with suppress(ValueError):  # the names of the family cannot be read
             texts = _filtered(conn, member_id, now, heard, was, after)
         # also what this very message has forgotten
         private = replace(after, kept=was.kept | after.kept, reminders=was.reminders | after.reminders)
-        _write(conn, member_id, now, heard, private, texts)
+        _write(conn, member_id, now, heard, private, None if heard.is_released else texts)
     except protocol_file.Missing:
         pass
     except Exception as exc:
@@ -675,8 +715,17 @@ def offer_again(conn: sqlite3.Connection, member_id: int, thoughts: tuple[str, .
     return ONCE_MORE_TEXT.format(thoughts=", ".join(map(quote, thoughts)))
 
 
+def _said(typed: str) -> str:
+    return " ".join(w for w in chat_plans._words(one_form(typed)) if w not in chat_plans._PARTICLES)
+
+
+def is_about(typed: str) -> bool:
+    """Is this message a command of this file? Decided by the text alone."""
+    return any(form.fullmatch(_said(typed)) for form in (_SHOW, _SWITCH, _REPORT))
+
+
 def _claimed(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> Reply | None:
-    said = " ".join(w for w in chat_plans._words(one_form(typed)) if w not in chat_plans._PARTICLES)
+    said = _said(typed)
     switch, report = _SWITCH.fullmatch(said), _REPORT.fullmatch(said)
     info = receipt.LastText("info", now)
     if switch is not None and "?" not in typed:

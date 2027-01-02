@@ -62,15 +62,20 @@ def for_filter(
     raise (Damaged if damaged else ValueError)("family list unusable")
 
 
+def names(conn: sqlite3.Connection) -> tuple[privacy.Name, ...]:
+    """The list of names of `for_filter`: it is the same for both parents."""
+    return for_filter(conn, memory.SHARED)[0]
+
+
 def _read(
     conn: sqlite3.Connection, viewer: memory.Viewer, cleared: Sequence[str]
 ) -> tuple[tuple[privacy.Name, ...], tuple[str, ...]]:
     if not memory.lists_intact(conn):
         raise Damaged
     try:
-        names = [translated(name) for name in memory.names(conn)]
+        listed = [translated(name) for name in memory.names(conn)]
         called, ordinary = memory.called_names(conn), (*memory.plain_words(conn, viewer), *cleared)
-        readable = all(map(plain, (*(s for n in names for s in (n.name, *n.spitznamen)), *called, *ordinary)))
+        readable = all(map(plain, (*(s for n in listed for s in (n.name, *n.spitznamen)), *called, *ordinary)))
     except sqlite3.Error as error:
         if not str(error).startswith("Could not decode"):  # the one error of the database that comes from a row
             raise
@@ -79,8 +84,8 @@ def _read(
         readable = False
     if not readable:
         raise Damaged
-    names += _people(called, names)
-    return (OneParent if _is_alone(conn) else tuple)(names), _still_ordinary(ordinary, called, names)
+    listed += _people(called, listed)
+    return (OneParent if _is_alone(conn) else tuple)(listed), _still_ordinary(ordinary, called, listed)
 
 
 def _is_alone(conn: sqlite3.Connection) -> bool:

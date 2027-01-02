@@ -522,7 +522,12 @@ def test_t11_a_flag_of_the_wrong_type_is_an_error(bad: dict[str, object]) -> Non
 def test_w13_null_control_a_default_would_be_seen() -> None:
     fields = Piece.__dataclass_fields__.values()
     # without a word about it no word in a text is Claude's own, and nothing was hidden there before
-    assert [(f.name, f.default) for f in fields if f.default is not f.default_factory] == [("own", ()), ("hidden", ())]
+    assert [(f.name, f.default) for f in fields if f.default is not f.default_factory] == [
+        ("own", ()),
+        ("hidden", ()),
+        ("number", ""),
+        ("day", None),
+    ]
 
 
 # ---- T12, T13: numbers and planted placeholders -----------------------------------------------------------------
@@ -797,3 +802,35 @@ def test_mixed_texts_never_show_more_than_known_words() -> None:
         assert "2019" not in rest and "2345678" not in rest and "0171" not in rest, (text, result.texts)
         reply = " ".join(p for p in re.findall(r"[A-Z]+_[0-9]+", result.texts[0]) if p[:4] not in ("EMAI", "LINK"))
         assert privacy.restore(result, [(reply, 10_000)]) is not None, (text, result.texts)
+
+
+# ---- the names as roles, for the small model on this device -----------------------------------------------------
+
+ROLES = [
+    *(person(name, rolle=rolle) for name, rolle in (("Anna Muster", "elternteil"), ("Jonas Muster", "elternteil"))),
+    *(person(name, rolle="kind") for name in ("Mika Muster", "Lasse Muster", "Rose Muster")),
+    *(person(name, rolle="verwandte") for name in ("Oma Hilde", "Hedwig")),
+    *(person(name, rolle="andere") for name in ("Frau Seidel",)),
+    thing("tier", "Minka"),
+    thing("einrichtung", "Kita Sonnenschein"),
+]
+
+
+@pytest.mark.parametrize(
+    ("typed", "read"),
+    [
+        ("Jonas holt Mikas Jacke, anna nicht", "Elternteil holt Kinds Jacke, Elternteil nicht"),
+        ("MIKA's Rad und Jonas' Rad", "Kinds Rad und Elternteils Rad"),
+        ("Mikageburtstag am 3.4. um 15 Uhr", "Kindgeburtstag am 3.4. um 15 Uhr"),
+        ("Minka braucht Futter", "Haustier braucht Futter"),
+        ("Hilde und oma hildes Garten", "Oma und Omas Garten"),  # it stands in the name
+        ("Hedwig kommt, oma Hedwig auch", "jemand kommt, Oma auch"),  # and here only in the text
+        ("Frau Seidel ruft an", "jemand ruft an"),
+        ("wir lassen das, Lasse kommt", "wir lassen das, Kind kommt"),
+        ("die Rose blüht", "die Kind blüht"),  # the list wins, as for Claude
+        ("Laura  geht in die Kita Sonnenschein, die Musters nicht", None),
+    ],
+)
+def test_the_small_model_reads_what_the_list_says_of_a_name(typed: str, read: str | None) -> None:
+    assert privacy.with_roles(ROLES)(typed) == (typed if read is None else read)
+    assert privacy.with_roles(())(typed) == typed

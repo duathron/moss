@@ -724,7 +724,7 @@ def offer_to_think(conn: sqlite3.Connection, member_id: int, typed: str, now: in
     days = thinking.days_in(text, today) or chat_plans._named_days(text, today)[0]
     if len(days) != 1 or (day := min(days)) <= today or _was_lately(day, text, today):
         return None
-    if chat_plans._is_health(conn, member_id, text, day):
+    if chat_plans._has_to_stay(conn, member_id, text, day):
         return None
     chat_plans._state(member_id).belongs = chat_plans.Belongs(now, None, text)
     return f"Am {chat_plans._long_day(day, today)}: {THINK_ALONG_TEXT}"
@@ -734,6 +734,7 @@ _CHANGES: Final = re.compile(
     r"\b(?:streich|loesch|absag|sag\w* .*\bab\b|verschieb|verleg)"
 )  # something that moss should have
 THINK_ALONG_TEXT: Final = "Soll ich da mitdenken?"
+WHICH_DAY_TEXT: Final = "An welchem Tag ist das? Dann denke ich es mit dir durch."
 
 
 def _was_lately(day: date, text: str, today: date) -> bool:
@@ -749,8 +750,25 @@ KEPT_FOR: Final = 14 * 86400
 _NOT_ANY_MORE: Final = re.compile(r"zurueck|nein(?: danke)?|(?:nein )?(?:lieber )?doch nicht")
 _PLAN_THAT: Final = re.compile(r"(?:bitte )?plane? (?:das|es)\b(?: \w+){0,5}\W*\Z")
 _FORGET_THAT: Final = re.compile(
-    r"(?:nein )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)(?: (?:bitte|wieder|doch))*"
+    r"(?:nein |ach )?(?:bitte )?(?:vergiss|streiche?|loesche?) (?:das|es|den plan)"
+    r"(?: (?:bitte|wieder|doch|einfach|lieber))*"
+    r"(?: (?:das |es )?(?:hat sich (?:schon |eh )?erledigt|ist (?:schon |eh )?(?:erledigt|egal)|passt schon))?"
 )
+
+
+def is_no_more(typed: str) -> bool:
+    """The forms of `not_any_more`: "zurück", "doch nicht", "vergiss das"."""
+    text = " ".join(re.findall(r"\w+", thinking._fold(typed)))
+    return _NOT_ANY_MORE.fullmatch(text) is not None or is_forget_that(typed)
+
+
+def is_forget_that(typed: str) -> bool:
+    return _FORGET_THAT.fullmatch(" ".join(re.findall(r"\w+", thinking._fold(typed)))) is not None
+
+
+def lets_go(typed: str) -> bool:
+    """The forms of `not_any_more` and of `plane das privat`. Decided by the text alone."""
+    return is_no_more(typed) or _PLAN_THAT.match(thinking._fold(typed)) is not None
 
 
 def not_any_more(conn: sqlite3.Connection, member_id: int, typed: str, now: int, knew: Knew | None) -> str | None:

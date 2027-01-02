@@ -1,6 +1,6 @@
 """What the parents tell moss about the family in the chat (part V9): so far only the reading, all pure functions.
 
-- No clock, no database, no network: the day is a parameter, and so is the question whether a text is about health.
+- No clock, no database, no network: the day is a parameter, and so is the question whether a text has to stay here.
 - Nothing is guessed. What is not read completely becomes a `Hint`, the example moss shows instead.
 - `is_command` and `sentence` decide by the text alone whether a message is for this part. Such a message never goes to
   Claude, readable or not, because the name in it may be one the filter does not know yet.
@@ -39,7 +39,7 @@ MONTHLY_LEAD: Final = 14
 STOCK_LEAD: Final = 3
 STOCK_BUFFER: Final = 3
 
-Command = Literal["hello", "questions", "skip", "end", "useful", "useless"]
+Command = Literal["hello", "questions", "skip", "end", "useful", "useless", "release"]
 Role = Literal["child", "parent", "relative", "other"]
 
 
@@ -1876,7 +1876,7 @@ def _sentence(text: str, today: date) -> Found | Hint | None:
                 next((part.own for part in read if part.own), None),
                 next((part.street for part in read if part.street), None),
             )
-        if whole is None and len(parts) > 1 and sign is _SENTENCE_END and parts[0] is not None:
+        if whole is None and len(parts) > 1 and sign is _SENTENCE_END and isinstance(parts[0], Found):
             return _sentence_hint("any")
     return whole
 
@@ -2101,6 +2101,8 @@ _COMMANDS: Final[dict[str, Command]] = {
     "schluss": "end",
     "nuetzlich": "useful",
     "nichts dabei": "useless",
+    "frag claude": "release",  # `chat` takes it, see `confirm.release`
+    "ja frag claude": "release",
 }
 _WHAT: Final = re.compile(
     r"was\s+wei(?:ß|ss|s)t\s+du(?:\s+(?:schon|alles|denn|eigentlich|bisher|so|noch))*", re.IGNORECASE
@@ -2213,16 +2215,16 @@ def _readings(text: str) -> Iterator[bool]:
 # ---- what an entry says ------------------------------------------------------------------------------------------
 
 
-def is_health_entry(content: Fact | Rhythm | Stock, typed: str, is_health: Callable[[str], bool]) -> bool:
-    """Is the entry about health? A practice always is. Else the sentence is asked about and every text of the entry:
-    the sentence can say more ("alle 6 Monate"), the entry may come without one."""
+def entry_stays(content: Fact | Rhythm | Stock, typed: str, has_to_stay: Callable[[str], bool]) -> bool:
+    """Does the entry stay on this device? A practice always does. Else the sentence is asked about and every text of
+    the entry: the sentence can say more ("alle 6 Monate"), the entry may come without one."""
     if isinstance(content, Fact):
         if content.kind == "practice":
             return True
         texts = (content.name, *content.nicknames)
     else:
         texts = (content.text if isinstance(content, Rhythm) else content.label,)
-    return any([is_health(text) for text in (typed, *texts)])
+    return any([has_to_stay(text) for text in (typed, *texts)])
 
 
 def describe(content: Fact | Rhythm | Stock, *, health: bool, today: date, own: bool | None = None) -> str:
@@ -2383,6 +2385,11 @@ def hold(conn: sqlite3.Connection, member_id: int, text: str, now: int, *, is_me
     Every other text can be sent later, whatever the code reads in it.
     """
     return chat_family.hold(conn, member_id, text, now, is_message=is_message)
+
+
+def passed_over(conn: sqlite3.Connection, member_id: int) -> None:
+    """A message that was no name: a reply that has asked for one beside a question holds nothing back any more."""
+    chat_family.passed_over(conn, member_id)
 
 
 def waits_for_a_name(conn: sqlite3.Connection, member_id: int, text: str, now: int) -> bool:

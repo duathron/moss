@@ -597,6 +597,7 @@ def test_what_is_done_on_a_day_has_none(text: str) -> None:
         "zeken biss",
         "grippfe",
         "de pression",
+        "ma sern",
         "leuse",
         "b l u t probe",
     ],

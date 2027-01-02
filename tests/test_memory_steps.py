@@ -413,7 +413,7 @@ WRITES: dict[str, Write] = {
     "forget (reminder)": lambda c: memory.forget(c, M1, reminder_id=1),
     "change_step": lambda c: memory.change_step(c, M1, 2, "done", NOW),
     "set_note": lambda c: memory.set_note(c, M1, 1, "Notiz", health=True),
-    "mark_health": lambda c: memory.mark_health(c, M1, 1),
+    "mark_stays": lambda c: memory.mark_stays(c, M1, 1),
     "mark_asked_again": lambda c: memory.mark_asked_again(c, M1, 3, NOW),
     "put_question": lambda c: memory.put_question(c, M1, memory.Question("forget", NOW, entry_id=3)),
     "take_question": lambda c: memory.take_question(c, M1),
@@ -428,12 +428,14 @@ WRITES: dict[str, Write] = {
     "settle_questions": lambda c: memory.settle_questions(c, M1, [1], ["Wer kommt?", "Wann?"]),
     "add_questions": lambda c: memory.add_questions(c, M1, 1, ["Wo?"]),
     "clear_gathered": lambda c: memory.clear_gathered(c, NOW + 1),
+    "drop_talks": lambda c: memory.drop_talks(c),
     "keep_answers": lambda c: memory.keep_answers(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
     "add_notes": lambda c: memory.add_notes(c, M1, 1, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW),
     "strike_note": lambda c: memory.strike_note(c, M2),
     "drop_notes": lambda c: memory.drop_notes(c, M2, [1, 2]),
     "notes_asked": lambda c: memory.notes_asked(c, M2, 1),
     "move_plan": lambda c: memory.move_plan(c, M1, 1, 7, NOW),
+    "add_step": lambda c: memory.add_step(c, M1, 1, "Kerzen", NOW),
     "note_undo": lambda c: memory.note_undo(c, M1, memory.Undo("receipt", reminder_id=1), NOW),
     "end_undo": lambda c: said_something_else(c),
     "clear_passing": lambda c: memory.clear_passing(c, NOW + memory.UNDO_SECONDS + 1),
@@ -454,6 +456,8 @@ def test_a_write_that_fails_halfway_leaves_nothing(w: World, name: str, joined: 
     w.conn.execute("INSERT INTO receipt VALUES (1, 'done', ?)", (NOW,))
     confirm.ask(w.conn, M1, "done", NOW, step_id=2)
     confirm.gather(w.conn, M2, memory.Gathered("thoughts", ("Turnbeutel",)), NOW)
+    if name == "drop_talks":
+        w.conn.execute("UPDATE gathered SET kind = 'talk'")
     memory.note_undo(w.conn, M1, memory.Undo("receipt", reminder_id=1), NOW)
     memory.add_notes(w.conn, M2, fest, [("Wer kommt?", "Alle"), (None, "Mit Laterne")], NOW)
     n = 1

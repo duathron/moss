@@ -21,6 +21,7 @@ from moss.memory import (
     Care,
     Covering,
     Entering,
+    Entry,
     EntryError,
     Fact,
     Gathered,
@@ -30,7 +31,9 @@ from moss.memory import (
     Gone,
     Journey,
     Option,
+    Plan,
     PutOff,
+    Step,
     Undo,
     Viewer,
 )
@@ -470,12 +473,17 @@ def absences(conn: sqlite3.Connection, viewer: Viewer, first: date, last: date) 
 
 
 def set_absence_note(conn: sqlite3.Connection, actor: int, number: int, note: str) -> bool:
-    """Only for the one who travels. It takes the place of an earlier one, and the other parent gets all of it anew."""
+    """Only for the one who travels. It takes the place of an earlier one, and the other parent gets all of it anew. Who
+    writes a note to what the other parent has entered knows of it, and need not be told."""
     with memory._transaction(conn):
         row = conn.execute("SELECT note FROM absence WHERE id = ? AND member_id = ?", (number, actor)).fetchone()
         if row is None:
             return False
-        conn.execute("UPDATE absence SET note = ?, told_on = NULL WHERE id = ?", (memory._text(note, 500), number))
+        conn.execute(
+            "UPDATE absence SET note = ?, told_on = iif(from_member IS NULL, NULL, ifnull(told_on, first_on)) "
+            "WHERE id = ?",
+            (memory._text(note, 500), number),
+        )
         memory.end_undo(conn, actor)
         if row[0] is not None:
             _mark_scrub(conn)
@@ -759,6 +767,52 @@ def drop_moved(conn: sqlite3.Connection, entry_id: int, calendar_id: int | None 
         _drop_moved_marks(conn, entry_id)
 
 
+@dataclass(frozen=True, repr=False)
+class Extended:
+    """A plan, with its open steps."""
+
+    entry: Entry
+    plan: Plan
+    steps: tuple[Step, ...]
+
+
+def extended(conn: sqlite3.Connection, member_id: int, number: int) -> list[Extended]:
+    """The plan, and what extends it as far as this parent sees it and it is about the same day."""
+    found = list[Extended]()
+    for entry in (memory.entry(conn, member_id, number), *memory.entries(conn, member_id, "plan", "active")):
+        if entry is None or not isinstance(entry.content, Plan):
+            continue
+        plan = entry.content
+        if not found or (
+            memory.marker(conn, f"extends-{entry.id}") == str(number) and plan.target_on == found[0].plan.target_on
+        ):
+            found.append(Extended(entry, plan, tuple(step for step in plan.steps if step.status == "open")))
+    return found
+
+
+def take_plan(conn: sqlite3.Connection, actor: int, number: int, days: int, now: int) -> tuple[Step, ...] | None:
+    """The plan, and what extends it, is so many days later, and the steps that went along. None if it cannot move.
+    Deadlines, and every day a parent has named, stay. What would be over gets today. With it goes what the calendars
+    said about its day."""
+    today, by, taken = datetime.fromtimestamp(now, scheduler.TZ).date(), timedelta(days=days), list[Step]()
+    with memory._transaction(conn):
+        group = extended(conn, actor, number)
+        if not group or any(
+            one.entry.status != "active" or memory._is_past(memory.last_day(one.plan) + by, now) for one in group
+        ):
+            return None
+        for one in group:
+            if not memory.move_plan(conn, actor, one.entry.id, days, now):
+                raise RuntimeError("a plan that was there cannot move")
+            for step in one.steps:
+                if by and not step.due_fixed and step.id is not None:
+                    due = max(step.due_on + by, today)
+                    memory.change_step(conn, actor, step.id, "move", now, due_on=due, put_off=True)
+                    taken.append(replace(step, due_on=due))
+            drop_moved(conn, one.entry.id)
+    return tuple(taken)
+
+
 def _drop_moved_marks(conn: sqlite3.Connection, entry_id: int) -> None:
     """Of every parent for whom no calendar says anything about it. What one in the calendar of the other says does not
     count: it would show in what this parent reads."""
@@ -893,7 +947,7 @@ def _enter(conn: sqlite3.Connection, member_id: int, new: Entering, now: int) ->
     row = (day, None, new.at, new.title)
     if row in store.shared_appointments(conn, day, day):
         return Done("enter", texts=(new.title,))
-    if not store.enter_appointment(conn, member_id, row, new.minutes, now, health=new.is_health):
+    if not store.enter_appointment(conn, member_id, row, new.minutes, now, health=new.stays_here):
         return Done("enter", left=((new.day, new.title),))
     return Done("enter", texts=(new.title,), days=(new.day,))
 
@@ -942,6 +996,7 @@ def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: in
             "INSERT INTO absence (id, member_id, first_on, last_on, from_member) VALUES (?, ?, ?, ?, ?)",
             (number, who, _iso(journey.first_on), _iso(journey.last_on), None if who == member_id else member_id),
         )
+        _take_over(conn, number, who, journey.instead)
     moved, ended, left = _put_off(conn, member_id, journey.moves, now)
     offered, not_offered = [], []
     for one in journey.offers:
@@ -951,6 +1006,19 @@ def _go_away(conn: sqlite3.Connection, member_id: int, journey: Journey, now: in
         conn.execute("INSERT OR REPLACE INTO step_offer VALUES (?, ?, ?)", (one.step_id, one.to, numbers[0]))
         offered.append((one.step_id, one.to))
     return Done("away", tuple(numbers), moved=moved, offered=tuple(offered), ended=ended, left=(*left, *not_offered))
+
+
+def _take_over(conn: sqlite3.Connection, number: int, who: int, olds: Sequence[int]) -> None:
+    """The new absence of this person gets the notes of the old ones and the steps that are offered for them."""
+    notes = []
+    for old in olds:
+        row = conn.execute("SELECT note FROM absence WHERE id = ? AND member_id = ?", (old, who)).fetchone()
+        if row is None:
+            continue
+        notes += [row[0]] if row[0] is not None else []
+        conn.execute("UPDATE step_offer SET absence_id = ? WHERE absence_id = ?", (number, old))
+    if notes:  # an `EntryError` if they are too long together: then the old ones stay
+        conn.execute("UPDATE absence SET note = ? WHERE id = ?", (memory._text("; ".join(notes), 500), number))
 
 
 def _can_give(conn: sqlite3.Connection, member_id: int, one: Give) -> bool:
@@ -1493,6 +1561,10 @@ def take_back(conn: sqlite3.Connection, member_id: int, now: int) -> tuple[Taken
     nothing that somebody has changed since. Not inside a transaction of the caller."""
     with memory._transaction(conn):
         was = memory.undos(conn, member_id, now)
+        first = {one.step_id: one for one in was}  # a step moved and handed over has one report: it goes back once
+        was = [
+            one if one.step_id is None or first[one.step_id] is one else replace(one, reported_to=None) for one in was
+        ]
         found = [_take_back(conn, member_id, one, now) for one in was]
         conn.execute("DELETE FROM undo WHERE member_id = ?", (member_id,))
     _scrub(conn)

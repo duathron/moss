@@ -584,6 +584,21 @@ def _about_a_thought(
     return "\n".join(_show(one, today, chat_known._line(conn, member_id, one, now)) for one in ours)
 
 
+def _is_nearly(text: str) -> bool:
+    nearly = _NEARLY.search(text[:_NEARLY_WITHIN])
+    return nearly is not None and _COLON_SOON.match(text[nearly.end() :][:_NEARLY_WITHIN]) is not None
+
+
+def is_about_the_head(text: str) -> bool:
+    """`Kopf leeren: ...`, also nearly, or the thoughts themselves. Decided by the text alone."""
+    text = chat_plans._start(text)
+    if _ALL_THOUGHTS.fullmatch(" ".join(text.split()).rstrip(" .!?")) or _EMPTY_HEAD.fullmatch(text):
+        return True
+    first = chat_plans._FIRST.match(text)
+    is_kept = first is not None and chat_plans.key(first[1]) in _KEEP and first[2].lstrip(" :")[:1].isdecimal()
+    return is_kept or _is_nearly(text)
+
+
 # ---- where `more` calls this file --------------------------------------------------------------------------------
 
 
@@ -610,8 +625,7 @@ def claim(
     emptied = _EMPTY_HEAD.fullmatch(text)
     if emptied is not None:
         return _empty_head(conn, member_id, emptied[1], now)
-    nearly = _NEARLY.search(text[:_NEARLY_WITHIN])
-    if nearly is not None and _COLON_SOON.match(text[nearly.end() :][:_NEARLY_WITHIN]):
+    if _is_nearly(text):
         return HOW_TEXT
     return _about_a_thought(conn, member_id, text, now, engine, send_now)
 

@@ -655,6 +655,22 @@ def _dates(conn: sqlite3.Connection, member_id: int, days: Sequence[date], today
 # ---- the messages ------------------------------------------------------------------------------------------------
 
 
+def is_about_care(text: str, now: int) -> bool:
+    """A closing day or who looks after the children, also without the colon: it never leaves this device."""
+    if _SHOW.fullmatch(text) or re.match(r"\s*betreuung\s*:", text, re.IGNORECASE):
+        return True
+    closed, covered, bare = (form.fullmatch(text) for form in (_CLOSED, _COVERED, _NO_COLON))
+    if closed is not None and (closed["colon"] or _DAY_FIRST.match(closed["days"])):
+        return True
+    if any(m is not None and _names_a_day(m[1], now) for m in (covered, bare)):
+        return True
+    said = next((m for form in _IN_A_SENTENCE if (m := form.fullmatch(text)) is not None), None)
+    if said is not None and re.search(r"\w", said["days"]) is not None:
+        return True
+    letter = _LETTER.fullmatch(text)
+    return letter is not None and re.search(_ANY_DATE, letter["days"]) is not None
+
+
 def claim(
     conn: sqlite3.Connection,
     member_id: int,

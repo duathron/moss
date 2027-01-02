@@ -1,8 +1,8 @@
 """An appointment for the calendar of both parents (part W12-1): "Trag am 14.2. um 10 Uhr den Zahnarzt ein".
 
-- The code alone reads it, on this device: no message goes to Claude for it, and the small model only says whether it is
-  about health. An order (`claim`) is looked at before anything can leave. News of an appointment (`offer`) is taken up
-  only where nothing else in moss does something with the message.
+- The code alone reads it, on this device: no message goes to Claude for it, and the small model only says whether it
+  has to stay here. An order (`claim`) is looked at before anything can leave. News of an appointment (`offer`) is
+  taken up only where nothing else in moss does something with the message.
 - Nothing is entered without a yes. After it the appointment is there for both parents at once (`store`), and
   `calendar.py` brings it to Google. Nothing here says that Google has it already.
 - What a parent wants to keep, and a present, never goes into that calendar: then moss offers a reminder.
@@ -26,6 +26,7 @@ from moss.parse import Proposal
 from moss.scheduler import TZ
 from moss.structure import below
 from moss.thinking import entry_title
+from moss.when import _CLOCK, _HOURS, _PART, _SPAN, _UNTIL, NIGHT_ENDS, _in_the_day, _time_of, days_meant, spans
 
 if TYPE_CHECKING:
     from moss.late import Knew
@@ -34,7 +35,6 @@ MOST_CHARS: Final = 200
 MOST_WORDS: Final = 8  # in the title of an appointment that nobody has called one
 AN_HOUR: Final = 60
 EARLY: Final = time(9)  # what begins before it is told on the morning before
-NIGHT_ENDS: Final = time(6)  # as in `calendar`: an evening may last so long
 LATE: Final = 600  # seconds: after that Google should have it
 FLAG: Final = "eintragen"  # beside the database: tells the service of the calendar that something waits
 
@@ -48,7 +48,8 @@ WHAT_TIME_TEXT: Final = "Um wie viel Uhr? Sonst schreib: ganztägig"
 ASK_TEXT: Final = "Soll ich das in euren Kalender eintragen? Ihr seht es dann beide."
 SUNDAY_TEXT: Final = "Das ist ein Sonntag, stimmt der Tag?"
 NOTHING_TEXT: Final = "Gut, ich trage nichts ein."
-DONE_TEXT: Final = "Gut, mache ich. In Google steht es in etwa zwei Minuten."
+GOOD_TEXT: Final = "Gut, mache ich. "
+DONE_TEXT: Final = f"{GOOD_TEXT}In Google steht es in etwa zwei Minuten."
 WAITS_TEXT: Final = "Gemerkt. Google nimmt es gerade nicht an, ich versuche es weiter."
 TOLD_TEXT: Final = "Ich erinnere euch beide {when}."
 EARLY_TEXT: Final = "Morgen früh"
@@ -106,27 +107,6 @@ _ONLY_FOR_ME: Final = _form(
 
 # ---- the time ----
 
-_HOURS: Final = "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf".split()
-_PART: Final = r"(?:morgens|früh|frueh|vormittags?|mittags?|nachmittags?|abends?|nachts?)"
-_BEFORE: Final = r"(?:(?:für|fuer|um|ab|gegen|von|so|circa|ca\.?)\s+)*"
-_DIGITS: Final = r"\d{1,2}(?:[:.]\d\d)?"
-_IN_WORDS: Final = rf"(?:\d{{1,2}}|{'|'.join(_HOURS)}|ein)"
-_CLOCK: Final = _form(
-    rf"\b{_BEFORE}(?:(?P<half>halb|dreiviertel|viertel(?:\s+(?:vor|nach))?)\s+(?P<hour>{_IN_WORDS})(?:\s+uhr)?"
-    rf"|(?P<few>\d{{1,2}}|fünf|zehn|zwanzig)\s+(?P<way>vor|nach)\s+(?P<hour2>{_IN_WORDS})(?:\s+uhr)?"
-    r"|(?P<h>\d{1,2}):(?P<m>[0-5]\d)(?:\s*(?:uhr|h))?"
-    r"|(?P<h2>\d{1,2})\.(?P<m2>[0-5]\d)\s*uhr"
-    r"|(?<=\bum\s)(?P<h5>\d{1,2})\.(?P<m5>[0-5]\d)(?![.\d])"
-    r"|(?P<h3>\d{1,2})\s*(?:uhr|h)(?:\s+(?P<m3>[0-5]\d)(?![.\d]))?"
-    rf"|(?:(?<=\bum\s)|(?<=\bab\s)|(?<=\bgegen\s))(?:(?P<h4>\d{{1,2}})(?![.:]?\d|\.\s?(?:{chat_plans._MONTH_WORD})|\.\S)"
-    rf"|(?P<word>{'|'.join(_HOURS)})(?:\s+uhr)?))"
-    rf"(?!\w)(?:\s+(?P<part>{_PART})\b)?"
-)
-_SPAN: Final = _form(
-    rf"\b(?P<front>{_BEFORE}|zwischen\s+)(?P<a>{_DIGITS})(?![.\d])(?P<uhr>\s*uhr)?[\s,]*"
-    rf"(?:bis|-|–|(?<=\s)und(?=\s))\s*(?:um\s+)?(?P<b>{_DIGITS})(?![.\d])(?P<end>\s*uhr)?"
-)
-_UNTIL: Final = _form(rf"[\s,]*\bbis\s+(?:um\s+)?(?P<b>{_DIGITS})(?![.\d])(?:\s*uhr)?")
 _PART_ALONE: Final = _form(rf"\b(?:am\s+)?(?P<part>{_PART})\b")
 _LONG: Final = _form(
     r"[\s,(]*\b(?:f(?:ü|ue)r|dauert|dauer:?)\s+(?:(?:ca\.?|circa|etwa|ungef(?:ä|ae)hr)\s+)?"
@@ -230,7 +210,7 @@ class _Half:
     wanted: Wanted
     asked_at: int
     is_kept: bool
-    is_health: bool
+    stays_here: bool
     has_asked: bool = False  # for the time: moss does so once
 
 
@@ -252,65 +232,10 @@ _halves: dict[int, _Half] = {}  # as in `chat_family`: gone after a start, and t
 # ---- reading -----------------------------------------------------------------------------------------------------
 
 
-def _hour(words: str) -> int:
-    return int(words) if words.isdecimal() else 1 if words.lower() == "ein" else _HOURS.index(words.lower()) + 1
-
-
-def _in_the_day(hour: int, minute: int, part: str, title: str) -> time | None:
-    """ "um 3" is in the afternoon, "halb acht" in the morning unless something says evening. The question shows it."""
-    if hour > 23:
-        return None
-    part = key(part)
-    is_late = part.startswith(("nachmittag", "abend")) or (not part and "abend" in key(title) and hour >= 5)
-    if (hour < 12 and is_late) or (0 < hour < 7 and (not part or part.startswith("mittag"))):
-        hour += 12
-    return time(hour, minute)
-
-
-def _before_or_after(hour: int, minutes: int, part: str, title: str) -> time | None:
-    """So many minutes from this hour. "halb eins" is after noon, unless something says night."""
-    at = (hour * 60 + minutes) % (24 * 60)
-    if hour == 1 and at < 60 and not key(part).startswith(("nacht", "morgens", "frueh")):
-        at += 12 * 60
-    return _in_the_day(at // 60, at % 60, part, title)
-
-
-def _time_of(found: re.Match[str], part: str, title: str) -> time | None:
-    part = found["part"] or part
-    if found["half"] is not None:
-        hour, word = _hour(found["hour"]), " ".join(key(found["half"]).split())
-        before = {"halb": 30, "dreiviertel": 15, "viertel": 45, "viertel vor": 15, "viertel nach": -15}[word]
-        if not 1 <= hour <= 12 and word != "viertel vor" and word != "viertel nach":
-            return None
-        return _before_or_after(hour, -before, part, title)
-    if found["few"] is not None:
-        few = {"fünf": 5, "zehn": 10, "zwanzig": 20}.get(found["few"].lower()) or int(found["few"])
-        few = few if found["way"].lower() == "nach" else -few
-        return _before_or_after(_hour(found["hour2"]), few, part, title) if abs(few) < 60 else None
-    if found["word"] is not None:
-        return _in_the_day(_hour(found["word"]), 0, part, title)
-    hour, minute = next(
-        (h, m) for h, m in (("h", "m"), ("h2", "m2"), ("h5", "m5"), ("h3", "m3"), ("h4", "h4")) if found[h] is not None
-    )
-    minutes = 0 if hour == minute else int(found[minute] or 0)
-    # "03:00" and "6:20" stand for themselves, "3:30" is in the afternoon like "um 3"
-    if not part and hour in ("h", "h2", "h5") and (len(found[hour]) == 2 or int(found[hour]) >= NIGHT_ENDS.hour):
-        return None if int(found[hour]) > 23 else time(int(found[hour]), minutes)
-    return _in_the_day(int(found[hour]), minutes, part, title)
-
-
 def _cut_time(text: str) -> tuple[str, time | None, int | None, bool]:
     """The words without a time, the time, how long it takes, and whether something of it is not clear."""
     minutes_to = None
-    span = next(
-        (
-            one
-            for one in _SPAN.finditer(text)
-            if (one["front"].lower().startswith("zwischen") or " und " not in one[0].lower())
-            and (one["uhr"] or one["end"] or ":" in one[0] or re.search(r"\b(?:von|um|ab)\b", one["front"], re.I))
-        ),
-        None,
-    )
+    span = next(spans(text), None)
     if span is not None:
         minutes_to = span["b"]
         text = f"{text[: span.start()]} um {span['a'].replace('.', ':')} Uhr {text[span.end() :]}"
@@ -347,7 +272,7 @@ def _cut_time(text: str) -> tuple[str, time | None, int | None, bool]:
 def _cut_day(text: str, now: int) -> tuple[str, Wanted]:
     today = datetime.fromtimestamp(now, TZ).date()
     text = _FOR_DAY.sub("", text)
-    if (alone := _ALONE.search(text)) is not None and (days := chat_dates._named(alone[0].strip(), now)):
+    if (alone := _ALONE.search(text)) is not None and (days := days_meant(alone[0].strip(), now)):
         return f"{text[: alone.start()]} {text[alone.end() :]}", Wanted(day=days[0])
     cut = chat_plans._cut_day(" ".join(text.split()), now)
     if isinstance(cut.day, Day):
@@ -548,6 +473,15 @@ def is_waiting(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | 
     return receipt.is_last(conn, member_id, half.asked_at, now, knew)
 
 
+def is_answer(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> bool:
+    """Is this the day, the time, a yes or a no that an appointment waits for? Changes nothing."""
+    half = _halves.get(member_id) if is_waiting(conn, member_id, now, knew) else None
+    if half is None:
+        return False
+    is_mine = _ONLY_FOR_ME.fullmatch(_NO_BUT.sub("", text.strip(" !"), count=1)) is not None
+    return is_mine or confirm.read_answer(text) is not None or _completed(half, text, now) is not None
+
+
 def claim(
     conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, is_kept: bool, stays_here: bool
 ) -> Said | None:
@@ -561,7 +495,7 @@ def claim(
         found = replace(found, title=_with_names(conn, member_id, found.title))
         is_ours = (its := _CALENDAR.search(text)) is None or _OURS.fullmatch(its["whose"] or "") is not None
         is_kept |= not is_ours or _ONLY_FOR_ME.search(text) is not None
-        half = _Half(found, now, is_kept, stays_here or _is_health(conn, member_id, text, found))
+        half = _Half(found, now, is_kept, stays_here or _has_to_stay(conn, member_id, text, found))
         return _go_on(conn, member_id, half, now)
     if half is None:
         return None
@@ -602,7 +536,7 @@ def offer(
         return None
     found = replace(found, title=_with_names(conn, member_id, found.title))
     return _go_on(
-        conn, member_id, _Half(found, now, is_kept, stays_here or _is_health(conn, member_id, text, found)), now
+        conn, member_id, _Half(found, now, is_kept, stays_here or _has_to_stay(conn, member_id, text, found)), now
     )
 
 
@@ -615,10 +549,10 @@ def _with_names(conn: sqlite3.Connection, member_id: int, title: str) -> str:
     return entry_title(" ".join(words))
 
 
-def _is_health(conn: sqlite3.Connection, member_id: int, text: str, found: Wanted) -> bool:
+def _has_to_stay(conn: sqlite3.Connection, member_id: int, text: str, found: Wanted) -> bool:
     """For the mark of the entry. The small model is asked here, where a parent waits for the answer: what it says now
     is stored, and nobody has to ask it again after a start."""
-    return any([chat_plans._is_health(conn, member_id, one, found.day) for one in (text, found.title)])
+    return any([chat_plans._has_to_stay(conn, member_id, one, found.day) for one in (text, found.title)])
 
 
 _NO_BUT: Final = _form(r"\A(?:(?:nein|nee?|nö|doch|ach|sorry|halt|stimmt|moment)[\s,.!]+)+")
@@ -697,7 +631,7 @@ def _go_on(conn: sqlite3.Connection, member_id: int, half: _Half, now: int) -> S
         return Said(WHAT_TIME_TEXT, asks=True)
     at = None if found.at is None else f"{found.at:%H:%M}"
     minutes = None if found.at is None else found.minutes or AN_HOUR
-    entering = Entering(found.title, found.day, at, minutes, half.is_health)
+    entering = Entering(found.title, found.day, at, minutes, half.stays_here)
     if not confirm.gather(conn, member_id, Gathered("enter", entering), now):
         raise RuntimeError("nothing to ask about")
     _halves[member_id] = half

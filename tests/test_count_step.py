@@ -230,13 +230,28 @@ def test_a_value_that_is_no_number_falls_back_to_the_capped_default(tmp_path: Pa
     assert Path(f"{log}.workers").read_text(encoding="utf-8") == "6\n"
 
 
-def test_ci_runs_the_tests_in_one_process() -> None:
-    # a failure that depends on the order of the tests can hide between workers; the required check must show it
-    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    line = '      PYTEST_XDIST_AUTO_NUM_WORKERS: "0"\n'
+WORKERS_LINE = "      PYTEST_XDIST_AUTO_NUM_WORKERS: ${{ github.event_name == 'pull_request' && '3' || '0' }}\n"
+
+
+def has_the_workers_line(text: str) -> bool:
+    """Exactly one line sets the variable, and it stands in the `env` of the job `check`, above its steps."""
     check_job = text[text.index("\n  check:\n") : text.index("\n  pi:\n")]
-    assert line in check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
-    assert text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
+    env = check_job[check_job.index("    env:\n") : check_job.index("    steps:\n")]
+    return WORKERS_LINE in env and text.count("PYTEST_XDIST_AUTO_NUM_WORKERS") == 1
+
+
+def test_ci_runs_the_tests_in_one_process_but_for_a_pull_request() -> None:
+    # a failure that depends on the order of the tests can hide between workers; main and every night must show it
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert has_the_workers_line(text)
+    for wrong in (
+        text.replace("'0' }}", "'3' }}"),
+        text.replace("== 'pull_request' && '3'", "!= 'pull_request' && '3'"),
+        text.replace(WORKERS_LINE, ""),
+        text.replace(WORKERS_LINE, "").replace("    steps:\n", f"    steps:\n{WORKERS_LINE}", 1),
+        text.replace("\n  pi:\n", f"\n  pi:\n    env:\n{WORKERS_LINE}"),
+    ):
+        assert wrong != text and not has_the_workers_line(wrong)
 
 
 def nested(outer: int, outer_skipped: int, inner: int, inner_skipped: int) -> str:

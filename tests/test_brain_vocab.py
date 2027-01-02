@@ -76,6 +76,9 @@ BESIDE_CONSTANTS = (
     "_JUST_BEFORE",
     "_SHORT_DAY",
 )
+# "freitag in zwei wochen": only the whole of it becomes a date, before the grammar reads anything (`_in_its_week`,
+# tested in `test_parse.py`). "woche" and "nächste" are no words of time beside something else because of it.
+WHOLE_CONSTANTS = ("_WEEKS", "_WEEKDAY_FAR")
 WEEKDAYS = {"montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"}
 DAYS = {"heute", "morgen", "übermorgen", "uebermorgen"}
 PAST_DAYS = {"gestern", "vorgestern"}
@@ -229,7 +232,7 @@ def test_v1_the_words_the_grammar_knows_but_never_turns_into_a_time_are_matched_
 
 def test_v2_every_module_constant_is_classified() -> None:
     assigned = set(module_assignments())
-    classified = set(TIME_CONSTANTS) | set(OTHER_CONSTANTS) | set(BESIDE_CONSTANTS)
+    classified = set(TIME_CONSTANTS) | set(OTHER_CONSTANTS) | set(BESIDE_CONSTANTS) | set(WHOLE_CONSTANTS)
     assert assigned - classified == set(), (
         "a new constant of parse.py: time language? then decide TIME and DAY_WORDS/OWN"
     )

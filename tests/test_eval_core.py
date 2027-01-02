@@ -192,7 +192,7 @@ def test_f5_the_oracle_of_a_sentence_moss_cannot_save_is_a_question_not_an_offer
 
 # What the instruction asks Claude to copy out of each message that is sent, in the words that were sent.
 PERFECT = {
-    "p10": ("Montag um 9 Uhr", "das Elterngespräch"),  # with "nächste Woche" in front the code asks for the time
+    "p10": ("nächste Woche Montag um 9 Uhr", "das Elterngespräch"),  # without the week the code asks for the time
     "p13": ("abends um 9 Uhr", "Oma"),
     "p16": ("um 3 Uhr nachmittags", "das Paket"),
     "p07": ("in zwei Stunden", "die Wäsche aufzuhängen"),

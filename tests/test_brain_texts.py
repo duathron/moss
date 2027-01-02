@@ -46,9 +46,11 @@ DAMAGED = (
     "Erinnere mich morgen um 15 Uhr an das Paket."
 )
 NOTICE = (
-    "Was ich nicht selbst verstehe oder wobei ich weiterdenken soll, liest Claude, ein Sprachmodell von Anthropic in "
-    "den USA. Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit erkenne, schicke ich "
-    "nicht. Gespeichert wird nur, was du mit ja bestätigst."
+    "Was kein fester Befehl ist oder wobei ich weiterdenken soll, liest Claude, ein Sprachmodell von Anthropic in "
+    "den USA. Dazu schicke ich unser Gespräch von heute, was bei euch offen ist und die Termine der nächsten 30 Tage. "
+    "Namen, die ich kenne, ersetze ich vorher durch Platzhalter. Was ich als Gesundheit, als "
+    "Betreuung eines Kindes, als privat oder als Geschenk erkenne, schicke ich nicht. "
+    "Gespeichert wird nur, was du mit ja bestätigst."
 )
 WHEN = "Wann soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen um 15 Uhr an den Zahnarzt."
 WHEN_PARCEL = (

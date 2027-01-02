@@ -19,9 +19,10 @@ from test_smoke import enrolled, run_moss
 from thinking_store import family_store, link
 from thinking_world import outlook_answer
 
-from moss import brain, chat, chat_match, chat_plans, keep, local, memory, notify, release, store, thinking
+from moss import brain, chat, chat_match, chat_plans, cli_text, keep, local, memory, notify, release, store, thinking
 from moss.__main__ import ahead, looks_ahead
 from moss.claude import Answer
+from moss.privacy import Name
 from moss.scheduler import TZ
 
 CRIES = "Mika schreit seit Tagen jede Nacht stundenlang"
@@ -73,19 +74,19 @@ def sunday(home: Home, minutes: tuple[int, ...] = (*range(20), 60)) -> str:
 
 
 @pytest.mark.parametrize("is_on", [True, False])
-def test_what_the_model_takes_for_health_never_goes_to_claude(home: Home, small: Small, is_on: bool) -> None:
+def test_what_the_model_keeps_here_never_goes_to_claude(home: Home, small: Small, is_on: bool) -> None:
     """Not the message, not an order, and not after a restart, when the model finds nothing in the single parts. Without
     the model all of it leaves: the door of these tests works."""
     small.ill = ("schreit", "Schlaftagebuch", "Schreibaby")
     events(home, "Schreibaby Treff", "Waldtag")
     home.start(small if is_on else None)
     said = home(CRIES)
-    assert ("klingt nach Gesundheit" in said) is is_on
-    assert ("klingt nach Gesundheit" in home(VISIT)) is is_on
+    assert ("bleibt hier auf dem Gerät" in said) is is_on and "Gesundheit" not in said
+    assert ("bleibt hier auf dem Gerät" in home(VISIT)) is is_on
     assert "eingeplant" in home("ja 8")
     small.ill = ("Schreibaby",)
     home.start(small if is_on else None)  # what it has said is forgotten
-    assert ("hat mit Gesundheit zu tun" in home("denk 8")) is is_on
+    assert ("bleibt hier auf dem Gerät" in home("denk 8")) is is_on
     home(FEAST)
     looks = looks_ahead(home.conn)
     home.see_all(looks)
@@ -95,6 +96,38 @@ def test_what_the_model_takes_for_health_never_goes_to_claude(home: Home, small:
         assert home.out.has(word) is not is_on, word
 
 
+@pytest.mark.parametrize("is_ill", [False, True])
+def test_a_yes_of_the_model_is_no_word_about_health(home: Home, small: Small, is_ill: bool) -> None:
+    """It stays here, and that is all: no briefing, no list and no question calls it health, for neither parent. The
+    other way round, what the word lists find has its words as before."""
+    small.ill = ("Opa",)
+    title, event = ("Kinderarzt Mika", "Zahnarzt Lina") if is_ill else ("Mika bei Opa", "Lina bei Opa")
+    events(home, event, "Waldtag")
+    home.start(small)
+    home.see_all(looks_ahead(home.conn))
+    said = [home(f"Morgen früh ist {title}, das wird etwas hektisch"), home(f"plane {title} am 22.1.: Tasche packen")]
+    [(number, step_id)] = home.conn.execute("SELECT entry_id, id FROM step ORDER BY id DESC LIMIT 1").fetchall()
+    said += [home(f"ja {number}"), home(f"denk {number}"), home(f"zeig {number}", me=M2), sunday(home)]
+    assert event in said[-1] and "Waldtag" in said[-1] and title not in "".join(home.out.sent)
+    said.append(home(f"erledigt {step_id}", me=M2))
+    assert any("Gesundheit" in one for one in said) is is_ill
+    assert ("Folgetermin" in said[-1]) is is_ill and ("fürs nächste Jahr merken" in said[-1]) is not is_ill
+    assert memory.entry(home.conn, M1, number).health  # type: ignore[union-attr]
+    assert not home.out.has(event, title)
+
+
+@pytest.mark.parametrize("is_long", [False, True])
+def test_the_word_lists_say_why_and_the_model_does_not(home: Home, small: Small, is_long: bool) -> None:
+    small.ill = ("Opa",)
+    home.start(small)
+    more = "\nBitte denkt an die Decke." if is_long else ""
+    said = home(f"Lina ist heute irgendwie bei Opa{more}")
+    assert said == (cli_text.STAYS_HERE_LONG_TEXT if is_long else cli_text.STAYS_HERE_TEXT)
+    said = home(f"Opa hat irgendwie Fieber{more}")
+    assert said.startswith(cli_text.HEALTH_LONG_TEXT if is_long else cli_text.HEALTH_TEXT)
+    assert not home.out.sent
+
+
 def test_an_order_written_again_marks_the_plan_that_is_there(home: Home, small: Small) -> None:
     home(VISIT)
     small.ill = ("Schlaftagebuch mitnehmen bis",)  # only the whole order, no single step
@@ -102,7 +135,7 @@ def test_an_order_written_again_marks_the_plan_that_is_there(home: Home, small: 
     assert "gibt es schon genau so" in home(VISIT)
     home.start(small)
     before = len(home.out.sent)
-    assert "hat mit Gesundheit zu tun" in home("denk 8") and len(home.out.sent) == before
+    assert "bleibt hier auf dem Gerät" in home("denk 8") and len(home.out.sent) == before
 
 
 def test_a_yes_for_a_plan_from_before_the_model_stays(home: Home, small: Small) -> None:
@@ -110,10 +143,10 @@ def test_a_yes_for_a_plan_from_before_the_model_stays(home: Home, small: Small) 
     small.ill = ("Schlaftagebuch",)
     home.start(small)
     before = len(home.out.sent)
-    assert "hat mit Gesundheit zu tun" in home("denk 8")
+    assert "bleibt hier auf dem Gerät" in home("denk 8")
     small.ill = ()
     home.start(small)
-    assert "hat mit Gesundheit zu tun" in home("denk 8") and len(home.out.sent) == before
+    assert "bleibt hier auf dem Gerät" in home("denk 8") and len(home.out.sent) == before
 
 
 def test_a_yes_counts_for_the_very_same_text(home: Home, small: Small) -> None:
@@ -153,7 +186,7 @@ def test_a_part_of_something_held_back_stays_if_no_answer_comes(home: Home, smal
     home("Merk dir: Kuchen kaufen")
     home("ja")
     [new] = home.conn.execute("SELECT kind, health FROM entry ORDER BY id DESC LIMIT 1").fetchall()
-    assert new == ("fact", 0)  # held for now, but nobody has said that it is about health
+    assert new == ("fact", 0)  # held for now, but nobody has said that it has to stay
 
 
 @pytest.mark.parametrize("kind", ["routine", "answer", "title"])
@@ -208,14 +241,14 @@ def test_a_message_held_back_leads_to_no_offer_to_think(home: Home, small: Small
     assert not [one for one in home.out.sent[before:] if "Milchpumpe" in one]
 
 
-def test_of_several_answers_only_the_one_about_health_stays(home: Home, small: Small) -> None:
+def test_of_several_answers_only_the_one_held_back_stays(home: Home, small: Small) -> None:
     asked = ("Wer kommt?", "Wann geht es los?", "Was fehlt noch?")
     active(home.conn, plan("Sommerfest", target_on=date(2027, 2, 20), steps=(step("Salat machen"),), questions=asked))
     small.ill = ("schläft",)
     home.start(small)
     home("zeig 8")
     said = home("antwort 8: a) Oma und Opa b) Um drei, wenn Papa schläft c) Teller")
-    assert "Gesundheit" in said and "Teller" in said
+    assert "Das bleibt hier auf dem Gerät, das nehme ich nicht mit." in said and "Teller" in said
     home("fertig")
     assert "Teller" in home.out.sent[-1] and "Oma und Opa" in home.out.sent[-1] and not home.out.has("schläft")
 
@@ -234,7 +267,7 @@ def test_on_sunday_the_model_sees_the_appointments_on_the_spot(
     [block] = thinking.outlook(home.conn, calendar, home.ts).blocks
     monkeypatch.setattr(thinking, "_ask_claude", lambda *_: Answer(json.dumps(outlook_answer()), 1, 1))
     done = thinking.judge(home.conn, None if home.engine is None else home.engine.door, block, calendar, home.ts)
-    assert [(one.title, one.reason) for one in done.rest] == [("Schreibaby Treff", "health")]
+    assert [(one.title, one.reason) for one in done.rest] == [("Schreibaby Treff", "unjudged")]
 
 
 def test_a_message_held_back_is_read_here_and_leaves_no_way_out(
@@ -261,7 +294,7 @@ def test_a_message_held_back_is_read_here_and_leaves_no_way_out(
     assert home.out.has("Kuchen")
 
 
-def test_an_answer_about_health_stays_and_the_others_go(home: Home, small: Small) -> None:
+def test_an_answer_held_back_stays_and_the_others_go(home: Home, small: Small) -> None:
     """Also one that was noted while nobody could say so."""
     home(FEAST)
     home("antwort 8: Oma schläft schlecht")
@@ -269,9 +302,9 @@ def test_an_answer_about_health_stays_and_the_others_go(home: Home, small: Small
     small.ill = ("schläft",)
     home.start(small)
     said = home("fertig")
-    assert "„Oma schläft schlecht“ klingt nach Gesundheit, das nehme ich nicht mit." in said
+    assert "„Oma schläft schlecht“ bleibt hier auf dem Gerät, das nehme ich nicht mit." in said
     assert home.out.has("Decke hat") and not home.out.has("schläft")
-    assert "klingt nach Gesundheit" in home("antwort 8: Papa schläft auch nicht")
+    assert "bleibt hier auf dem Gerät" in home("antwort 8: Papa schläft auch nicht")
     home("fertig")
     assert not home.out.has("schläft")
 
@@ -287,21 +320,22 @@ def test_an_answer_nobody_could_judge_stays_with_the_message_held_back(home: Hom
     small.ill = breaks
     home.start(small)
     home("zeig 8")
-    assert "klingt nach Gesundheit" in home("antwort 8: a) Oma schläft b) Teller c) Becher")
+    assert "bleibt hier auf dem Gerät" in home("antwort 8: a) Oma schläft b) Teller c) Becher")
     assert not memory.notes(home.conn, M1)
     home("fertig")
     assert not home.out.has("Teller", "Becher")
 
 
 def test_the_word_lists_come_first_and_a_no_changes_nothing(home: Home, small: Small) -> None:
+    cries = CRIES.replace("Mika", "Kind")
     home.start(small)
     said = home("Mika hat seit gestern Fieber")
     assert "klingt nach Gesundheit" in said and not small.judged() and not home.out.sent
     local.here()._spent = local.LONGEST  # what an older message took does not count
     home(CRIES)
-    assert small.judged() == [CRIES] and len(home.out.sent) == 1
+    assert small.judged() == [cries] and len(home.out.sent) == 1
     home(CRIES)
-    assert small.judged() == [CRIES]  # not a second time
+    assert small.judged() == [cries]  # not a second time
     home.out.read = {LANTERN: ("erinnerung", "Morgen um 9", "die Laterne")}
     small.asked.clear()
     assert "09:00 Uhr an „die Laterne“ erinnern?" in home(LANTERN)
@@ -388,8 +422,8 @@ def test_a_long_letter_gets_more_time_and_a_message_ends_work_in_the_background(
         return real(self, question, limit, stop)  # type: ignore[arg-type]
 
     monkeypatch.setattr(local.Model, "_exchange", exchange)
-    model.health("Laterne")
-    model.health("Die Laterne hängt am Tor im Hof. " * 8)  # many sentences, few characters
+    model.stays("Laterne")
+    model.stays("Die Laterne hängt am Tor im Hof. " * 8)  # many sentences, few characters
     assert limits == [6.0, 22.0]
     small.how = "stumm"
     model.see_later(["Kerzen", "Decke"])
@@ -404,7 +438,7 @@ def test_a_long_letter_gets_more_time_and_a_message_ends_work_in_the_background(
     assert not model.may_go("Decke")  # and what it has not seen still waits
     small.how = None
     small.ill = ("Kerzen",)
-    assert model.health("Kerzen")  # no pause has begun
+    assert model.stays("Kerzen")  # no pause has begun
 
 
 def test_nobody_waits_longer_than_half_a_minute_for_one_message(small: Small, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,15 +453,15 @@ def test_nobody_waits_longer_than_half_a_minute_for_one_message(small: Small, mo
     monkeypatch.setattr(local.Model, "_exchange", exchange)
     model = local.Model(small.path, clock)
     letter = " ".join(f"Die Laterne hängt am Tor im Hof {n}." for n in range(100)) + " "
-    assert not model.health(letter + "Mika kratzt sich.") and clock.now == 30
-    assert not model.any_health(["Kerzen", "Decke"]) and clock.now == 30
+    assert not model.stays(letter + "Mika kratzt sich.") and clock.now == 30
+    assert not model.any_stays(["Kerzen", "Decke"]) and clock.now == 30
     assert not model.may_go("Kerzen")
-    model.begin()
-    assert not model.health(letter + "Mika kratzt sich.") and clock.now == 36  # it goes on where it has ended
-    model.begin()
-    assert model.health("Mika kratzt sich. " + letter) and clock.now == 40  # a yes in time counts
-    model.begin()
-    assert model.any_health(["Kerzen", "Mika kratzt", "Decke", "Teller"]) and clock.now == 52  # up to the first yes
+    model.begin(tuple)
+    assert not model.stays(letter + "Mika kratzt sich.") and clock.now == 36  # it goes on where it has ended
+    model.begin(tuple)
+    assert model.stays("Mika kratzt sich. " + letter) and clock.now == 40  # a yes in time counts
+    model.begin(tuple)
+    assert model.any_stays(["Kerzen", "Mika kratzt", "Decke", "Teller"]) and clock.now == 52  # up to the first yes
 
 
 def test_a_model_that_is_silent_or_always_loading_is_left_alone(small: Small, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,20 +471,20 @@ def test_a_model_that_is_silent_or_always_loading_is_left_alone(small: Small, mo
     small.how = "stumm"
     for text in ("Lampen", "Becher"):
         model._spent = local.LONGEST - 0.05
-        model.health(text)
+        model.stays(text)
     assert not model.may_go("Salat")  # they had no time of their own, that says nothing about the model
-    model.begin()
+    model.begin(tuple)
     small.asked.clear()
     for text in ("Kerzen", "Decke", "Teller"):
-        assert not model.health(text)
+        assert not model.stays(text)
     assert small.judged() == ["Kerzen", "Decke"]  # then a pause
     clock.now += 60
     small.how = '{"fehler": "startet"}'
     model = local.Model(small.path, clock)
-    model.health("Kerzen")
+    model.stays("Kerzen")
     assert not model.may_go("Decke")
     clock.now += 601
-    model.health("Kerzen")
+    model.stays("Kerzen")
     assert model.may_go("Decke")
 
 
@@ -556,6 +590,65 @@ def test_the_program_finds_the_model_in_its_home(tmp_path: Path, small: Small) -
     args = ["--channel", "cli", "--db", enrolled(tmp_path)]
     done = run_moss(args, f"{LANTERN}\n".encode(), HOME=small.folder.name)
     assert "09:00 Uhr an „die Laterne“ erinnern?" in done.stdout.decode() and done.returncode == 0
+
+
+# ---- roles instead of names --------------------------------------------------------------------------------------
+
+
+def test_of_the_talk_it_reads_roles_and_claude_reads_what_it_always_has(
+    home: Home, small: Small, caplog: pytest.LogCaptureFixture
+) -> None:
+    said = "Jonas holt morgen Kuchen für Mika"
+    with caplog.at_level(logging.DEBUG):
+        home(said)  # without the model
+        home.start(small)
+        home(said)
+    assert small.judged() == ["Elternteil holt morgen Kuchen für Kind"]
+    assert len(home.out.sent) == 2 and home.out.sent[0] == home.out.sent[1]
+    assert not any(word in "".join((*home.out.sent, *home.out.lines, caplog.text)) for word in ("Elternteil", "Kind "))
+
+
+def test_a_title_it_reads_as_it_stands_and_that_says_nothing_of_a_message(home: Home, small: Small) -> None:
+    title, child = "Mika Training fällt aus", "Kind Training fällt aus"
+    events(home, title, "Laterne")
+    home.start(small)
+    home("Hallo")  # from here on the names are known
+    home.see_all(looks_ahead(home.conn))
+    assert title in small.judged() and child not in small.judged()
+    small.asked.clear()
+    model = local.here()
+    assert not model.is_yes("Laterne") and small.judged() == []  # without a name it is the same question
+    assert not model.is_yes(title) and small.judged() == [child]
+    small.asked.clear()
+    home.start(small)
+    home("Hallo")
+    model = local.here()
+    model.judge([title], 60)
+    assert not model.any_stays([title, "Kerzen"]) and not model.is_yes(f"{title}, oder?")
+    assert small.judged() == [title, "Kerzen", f"{child}, oder?"]
+    assert not model.any_stays(["Mika Fußball", "Mika Schach"]) and small.judged()[-1] == "Mika Fußball\nMika Schach"
+    assert not model.is_yes("Mika malt") and model.may_go("Mika malt")  # said and then stored: not asked about again
+
+
+def test_with_another_list_of_names_only_a_no_to_roles_is_forgotten(small: Small) -> None:
+    def name(role: str, called: str) -> Name:
+        return Name("person", called, (), role, None)
+
+    model, mika, ute = local.Model(small.path, FakeClock(1000.0)), name("kind", "Mika"), name("verwandte", "Ute")
+    small.ill = ("schläft",)
+    texts = ["Mika schläft nicht", "Mika malt mit Ute", "Kerzen für Ute", "Kerzen"]
+    found = {}
+    for names in ([mika], [mika], [mika, ute], [ute, mika]):
+        model.begin(lambda names=names: names)
+        assert [model.is_yes(text) for text in texts] == [True, False, False, False]
+        found[len(found)] = small.judged()
+        small.asked.clear()
+    assert found == {
+        0: ["Kind schläft nicht", "Kind malt mit Ute", "Kerzen für Ute"],  # "Kerzen" is a part of that
+        1: [],
+        2: ["Kind malt mit jemand", "Kerzen für jemand"],
+        3: [],
+    }
 
 
 # ---- what it knows stays here ------------------------------------------------------------------------------------

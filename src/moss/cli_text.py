@@ -76,6 +76,7 @@ HELP_ALL_TEXT = message(
             [
                 "Frag mich: Was ist am Samstag? Wie lange reicht das Futter?",
                 "Wissen: Was weißt du?, Vergiss …, Fragen",
+                "Bleibt etwas hier, das Claude lesen darf: frag Claude",
             ],
         ),
         Part(
@@ -119,10 +120,11 @@ FIRST_CONTACT_TEXT = below(
 )
 # Behind the help and the first hello, whenever there is an access to Claude.
 CLAUDE_NOTICE = (
-    "Was ich nicht selbst verstehe oder wobei ich weiterdenken soll, liest Claude, ein "
-    "Sprachmodell von Anthropic in den USA. Namen, die ich kenne, ersetze ich vorher durch "
-    "Platzhalter. Was ich als Gesundheit erkenne, schicke ich nicht. Gespeichert wird nur, was "
-    "du mit ja bestätigst."
+    "Was kein fester Befehl ist oder wobei ich weiterdenken soll, liest Claude, ein "
+    "Sprachmodell von Anthropic in den USA. Dazu schicke ich unser Gespräch von heute, was bei "
+    "euch offen ist und die Termine der nächsten 30 Tage. Namen, die ich kenne, ersetze ich vorher "
+    "durch Platzhalter. Was ich als Gesundheit, als Betreuung eines Kindes, als privat oder als Geschenk "
+    "erkenne, schicke ich nicht. Gespeichert wird nur, was du mit ja bestätigst."
 )
 
 PAUSED_TEXT = "Gut, bis {until} Uhr ist Ruhe, auch keine Erinnerungen. Früher weiter geht es mit: Weiter"
@@ -134,6 +136,10 @@ PAUSE_HINT_TEXT = "Für eine Pause schreib nur: Pause"
 UNKNOWN_TEXT = "Da komme ich nicht mit. Magst du es anders sagen?"
 # the second time in a row
 UNKNOWN_AGAIN_TEXT = f"{UNKNOWN_TEXT} Was alles geht, zeigt: Hilfe. Stört dich das, sag es so: Feedback: …"
+# after "erzähl jonas nichts davon"
+WITH_YOU_TEXT = "Gut, das bleibt bei dir."
+STAYS_STORED_TEXT = "Was ihr beide schon seht, bleibt aber stehen."
+NOT_NOTED_TEXT = "Gemerkt habe ich es mir nicht."
 NOT_YET_TEXT = "Das kann ich noch nicht."  # an intent whose part is not built yet
 HEALTH_TEXT = (
     "Das klingt nach Gesundheit, das schicke ich nicht an Claude. Sag mir Tag, Uhrzeit und Text, "
@@ -143,6 +149,30 @@ HEALTH_LONG_TEXT = (
     "Da geht es auch um Gesundheit, darum schicke ich den Text nicht an Claude. Schreib mir in "
     "einem eigenen Satz, woran ich dich wann erinnern soll."
 )
+# only the small model has said so: it does not say why
+STAYS_HERE_TEXT = (
+    "Das bleibt hier auf dem Gerät, ich schicke es nicht an Claude. Für eine Erinnerung schreib mir Tag, Uhrzeit "
+    "und Text, zum Beispiel: Erinnere mich am Freitag um 14 Uhr an den Schlüssel."
+)
+STAYS_HERE_LONG_TEXT = (
+    "Etwas davon bleibt hier auf dem Gerät, darum schicke ich den Text nicht an Claude. Schreib mir in "
+    "einem eigenen Satz, woran ich dich wann erinnern soll."
+)
+# the same, if only the small model has said so and the parent may decide otherwise
+RELEASE_TEXT = (
+    "Das könnte um Gesundheit oder Betreuung gehen, darum schicke ich es nicht an Claude. Notiert ist noch nichts. "
+    "Soll ich Claude trotzdem fragen?"
+)
+# beside another question: its "ja" is not for this
+RELEASE_HINT = (
+    "An Claude habe ich das nicht geschickt, und notiert ist noch nichts. "
+    "Soll Claude es doch lesen, schreib: frag Claude"
+)
+RELEASE_KEPT_TEXT = "Gut, es bleibt hier."
+RELEASE_LATE_TEXT = "Deine Nachricht ist hier geblieben. Schick sie mir bitte noch einmal."
+RELEASE_REFUSED_TEXT = "Das muss doch hier bleiben, ich habe es nicht an Claude geschickt."
+RELEASE_OVER_TEXT = "Was du freigegeben hattest, bleibt ab jetzt wieder hier."
+RELEASE_NOTHING_TEXT = "Gerade gibt es keine Nachricht, die ich Claude noch zeigen könnte."
 HOUR_OR_HOUSE_TEXT = (
     "„{number}“: Ist das eine Uhrzeit oder eine Hausnummer? Weil ich es nicht weiß, schicke ich "
     "es nicht an Claude. Mit „Uhr“ ist es klar, zum Beispiel: Erinnere mich am Freitag um 19 Uhr "
@@ -200,6 +230,11 @@ QUOTED_SEVERAL_TEXT = (
     "es ohne Zitat, dann nehme ich die letzte."
 )
 WHAT_HOUR_TEXT = "Um wie viel Uhr? Zum Beispiel: um 9"
+REST_UNSURE_TEXT = "Beim Rest bin ich mir nicht sicher."  # behind what is left of a text of Claude
+WHICH_TEXT = "Welches meinst du: {things}?"  # two things have the same name
+UNREAD_TEXT = "„{word}“ kenne ich nicht. Welche Sache meinst du?"  # Claude would have taken another one
+# instead of an answer of Claude that says something nobody knows
+NOT_SURE_TEXT = "Da bin ich mir nicht sicher. Sag mir bitte noch etwas genauer, was du meinst."
 TWO_REMINDERS_TEXT = (
     "Das sind zwei Erinnerungen, ich kann nur eine auf einmal. Schick sie mir bitte einzeln, "
     "gespeichert ist noch nichts."
@@ -219,6 +254,7 @@ NO_TEXT_TEXT = "Woran soll ich dich erinnern? Zum Beispiel: Erinnere mich morgen
 
 # The memory (part V3): the answers to `ja`, `nein` and `ja 14`. No text names the number: one that does not exist and
 # one that belongs to the other parent read the same.
+DONE_SO_TEXT = "Gut, mache ich so."  # only for Claude, for an answer that names what has to stay here
 PLANNED_TEXT = "Gut, eingeplant."  # to a "passt": it is clear which plan is meant
 ACTIVATED_TEXTS = {
     "plan": "Gut, „{text}“ ist eingeplant.",
@@ -250,6 +286,7 @@ ENTRY_PAST_TEXT = "Der Termin ist schon vorbei, eingeplant ist nichts."
 STEP_PAST_TEXT = "Der Tag ist schon vorbei, verschoben ist nichts."
 ENTRY_FAILED_TEXT = "Das hat nicht geklappt, geändert hat sich nichts."
 ENTRY_EXPIRED_PREFIX = "Das ist mehr als 10 Minuten her. "
+NEW_DAY_PREFIX = "Inzwischen hat ein neuer Tag begonnen. "  # a talk ends at midnight
 # What did not happen, by the question that got no `ja` in time.
 UNDONE_TEXTS = {
     "save": "Die Erinnerung von eben ist nicht gespeichert.",
@@ -266,7 +303,11 @@ UNDONE_TEXTS = {
     "care": "Nichts geändert.",
     "goes": "Nichts geändert.",
     "enter": "Eingetragen ist nichts.",
+    "talk": "Davon ist nichts gespeichert.",
 }
+NOT_CHANGED_TEXT = "Darum habe ich nichts geändert. Schreib mir kurz, was jetzt gelten soll."
+KEEP_REST_TEXT = "Bisher nicht gespeichert: {what}. Soll ich mir das merken?"
+NOT_AGREED_TEXT = "Den Vorschlag von eben habe ich nicht gespeichert."  # above the reply to a command instead of a yes
 # After the yes to several things (part W6-0).
 GATHERED_TEXT = "Gut, mache ich so."
 NOT_TOUCHED_TEXT = "Das hat sich inzwischen geändert, ich lasse es so: {left}."

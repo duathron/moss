@@ -34,6 +34,7 @@ from moss import (
     chat_plans,
     checkups,
     confirm,
+    family,
     far_view,
     keep,
     late,
@@ -793,10 +794,10 @@ class Round:
         """One step of the outlook, and twice a year the far view behind it. The day is noted before the first call: a
         restart never pays for it twice."""
         today, now = at.date(), int(at.timestamp())
-        local.here().begin()
+        local.here().begin(partial(family.names, self._conn))
         is_due = scheduler.outlook_due(at, self._day_of("outlook")) or self._is_far_due(at)
         if is_due and self._thinking.is_on and self._is_week_due(at) and local.here().is_starting():
-            return  # what nobody has asked for waits until the small model can say what is about health
+            return  # what nobody has asked for waits until the small model can say what has to stay here
         if scheduler.outlook_due(at, self._day_of("outlook")) and self._is_week_due(at):
             with memory._transaction(self._conn):  # another process may have been faster
                 if not scheduler.outlook_due(at, self._day_of("outlook")):

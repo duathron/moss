@@ -704,7 +704,7 @@ def test_answers_that_lead_nowhere_do_not_stand_before_others(say: Chat, claude:
     say("a: im Garten")
     say(f"antwort {number}: im Garten")
     say.conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (number,))
-    assert "Gesundheit" in say("fertig")
+    assert "bleibt hier auf dem Gerät" in say("fertig")
     claude.answers.append(answer(fragen=[]))
     say("fertig")
     assert "mit Musik" in claude.text
@@ -958,14 +958,13 @@ def test_the_real_hold_lets_no_reminder_pass_on_its_way_to_claude(say: Chat, cla
     assert say(REMINDER).startswith("Soll ich dich am ")
 
 
-def test_the_real_hold_ends_by_itself_after_a_name_got_its_yes(say: Chat, claude: Fake) -> None:
+def test_the_real_hold_ends_once_a_name_got_its_yes(say: Chat, claude: Fake) -> None:
     number = started(say, claude)
     say("Unser Kind heißt Greta")
+    assert "nichts davon gespeichert" in say(f"antwort {number}: 8 Kinder")
+    say("Unser Kind heißt Greta")
     say("ja")
-    for delay in (60, 300, 590):
-        reply = say(f"antwort {number}: 8 Kinder", delay=delay)
-        assert "nichts davon gespeichert" in reply and "heißt" not in reply and "Ich warte" not in reply
-    say(f"antwort {number}: 8 Kinder", delay=661)
+    say(f"antwort {number}: 8 Kinder")
     assert chat_plans._answers(say.conn, M1) == {number: ["8 Kinder"]}
 
 

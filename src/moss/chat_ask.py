@@ -1037,7 +1037,7 @@ def _ready_text(
     Also for a name that moss does not know: it is only looked for here. `said`: the whole question. `thing`: "Geschenk"
     of "Geschenk für Emil". A finished step counts only while its plan still runs: the present of last year is not the
     one of this year. moss never says that there is nothing while a sentence or a proposal here is about it."""
-    if chat_plans._is_health(reader.conn, reader.me, said, asks=False):
+    if chat_plans._has_to_stay(reader.conn, reader.me, said, asks=False):
         return None  # it goes the way of every message about health
     if when is not None:
         beside, more = _without_days(when, reader.now, False)
@@ -1506,6 +1506,13 @@ def _answer(reader: _Reader, text: str) -> str | None:
     if days or form not in (_HOW_LONG, _HOW_MUCH, _SHOE):
         return None
     return _shoe_text(reader, query) if form is _SHOE else _stock_text(reader, rest, query, counted=form is _HOW_MUCH)
+
+
+def has_not_found(reply: str) -> bool:
+    """Is this answer only that there is nothing by the name of the question?"""
+    texts = (NOTHING_ABOUT_TEXT, NOTHING_AHEAD_TEXT, NO_OPEN_STEP_TEXT, NOTHING_OF_IT_TEXT)
+    first = reply.partition("\n")[0]  # below it may stand how far the calendar goes
+    return any(first.startswith(head) and first.endswith(end) for head, end in (one.split("{name}") for one in texts))
 
 
 def claim(

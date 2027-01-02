@@ -947,7 +947,7 @@ def test_only_the_run_with_the_list_mends(home: Any) -> None:
     assert (first, t.texts[0]) == ("UNBEKANNT_1 steht", "Papiertonne steht")
     source = Path(privacy.__file__).parent
     users = {p.name for p in source.rglob("*.py") if "mended(" in p.read_text(encoding="utf-8")}
-    assert users == {"privacy.py", "brain.py"}
+    assert users == {"privacy.py", "brain.py", "talk.py"}
 
 
 def test_after_a_mended_word_the_others_are_numbered_without_a_gap() -> None:
@@ -1242,7 +1242,7 @@ def test_two_times_in_one_sentence_are_no_single_reminder(home: Any) -> None:
 
 
 def test_no_question_about_a_word_below_a_request_to_write_it_again(home: Any, monkeypatch: Any) -> None:
-    shift, text = Reading("verschieben", None, None), "heute wars echt anstrengend"
+    shift, text = Reading("verschieben", None, None), "heute wirkts echt anstrengend"
     said = Talk(home(), shift, quoted("unklar")).say(text)
     assert said == chat_match.NOT_SURE_TEXT
     for answer, is_asked in (("Gut.", True), (chat_match.ONCE_MORE_TEXT.format(pieces="„heute“"), False)):

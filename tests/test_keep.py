@@ -1109,7 +1109,7 @@ def test_no_type_shows_its_content_and_nothing_logs(w: World) -> None:
     assert "Quastenflosser" not in repr(shown)
     source = Path(keep.__file__).read_text(encoding="utf-8")
     kinds = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)]
-    assert len(kinds) == 19 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
+    assert len(kinds) == 20 and all("repr=False" in ast.unparse(n.decorator_list[0]) for n in kinds)
     assert "logging" not in source
 
 

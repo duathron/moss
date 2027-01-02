@@ -42,6 +42,7 @@ SEAMS = {
     "_known": "is_known",
     "_surname": "is_surname",
     "_in_supplement": "is_in_supplement",
+    "_is_spoken": "is_spoken",
     "_name_form": "is_name_form",
     "_on_a_list": "is_listed",
     "_word_stems": "name_stems",

@@ -145,7 +145,7 @@ def test_what_the_small_model_takes_for_health_is_left_out(on: Desk) -> None:
     small = Small()
     small.ill = ("schreit",)
     local.use(local.Model(small.path))
-    assert local.here().health(text) and on.noted(text) == LEFT_OUT
+    assert local.here().stays(text) and on.noted(text) == LEFT_OUT
     small.close()
 
 

@@ -63,7 +63,7 @@ def test_the_text_does_not_hide_a_time(beside: str) -> None:
         "Montag um 9 Uhr",
     ],
 )
-@pytest.mark.parametrize("beside", ["übernächsten", "in zwei Wochen"])
+@pytest.mark.parametrize("beside", ["übernächsten", "in zwei Wochen", "nächste Woche"])
 def test_a_piece_with_its_day_is_too_short_beside_another_word_of_time(beside: str, piece: str) -> None:
     assert weigh(f"Kannst du mich {beside} {piece} an {TEXT} erinnern?", piece, TEXT, NOW) == Ask("time", TEXT)
 

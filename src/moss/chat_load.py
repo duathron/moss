@@ -56,6 +56,16 @@ _LAND_UNTER: Final = re.compile(
 )
 
 
+def is_order(text: str) -> bool:
+    """Decided by the text alone."""
+    return _ordered(text) is not None
+
+
+def _ordered(text: str) -> re.Match[str] | None:
+    m = _LAND_UNTER.match(text.strip())
+    return None if m is None or chat_plans._is_question(text) or _IS_OVER.match(m["rest"]) else m
+
+
 def claim(
     conn: sqlite3.Connection,
     member_id: int,
@@ -66,8 +76,8 @@ def claim(
 ) -> str | None:
     """The answer to a message that begins with "Land unter" and asks nothing. None: not ours. What stands behind it
     never goes to Claude, and the reply says that it was not read."""
-    m = _LAND_UNTER.match(text.strip())
-    if m is None or chat_plans._is_question(text) or _IS_OVER.match(m["rest"]):
+    m = _ordered(text)
+    if m is None:
         return None
     here = datetime.fromtimestamp(now, TZ)
     today, tomorrow = here.date(), here.date() + timedelta(days=1)

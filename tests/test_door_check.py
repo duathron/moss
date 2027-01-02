@@ -60,6 +60,16 @@ def test_t27_what_the_filter_may_send_is_safe(text: str) -> None:
     assert safe(text)
 
 
+def test_only_a_talk_has_its_texts_in_a_list() -> None:
+    """The keys are never read as texts, so no other form may pass."""
+    numbered, listed = body({"Texte": ["Kuchen"]}), json.dumps({"Heute": "Dienstag, 22.12.2026", "Texte": ["Kuchen"]})
+    listed = listed.replace(": ", ":").replace(', "', ',"')
+    assert is_safe(body(listed, claude.TALK), run=claude.TALK) and is_safe(numbered)
+    assert not is_safe(body(listed))
+    assert not is_safe(body({"Texte": ["Kuchen"]}, claude.TALK), run=claude.TALK)
+    assert not is_safe(body({"Texte": {"Laura": "Kuchen"}}, claude.TALK), run=claude.TALK)
+
+
 BAD = [
     # an unknown word, a listed name in every form, a mark, a number, a placeholder that is none
     "Laura kommt",

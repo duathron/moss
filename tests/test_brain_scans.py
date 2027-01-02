@@ -333,13 +333,21 @@ def calls_in(source: str) -> frozenset[tuple[str, str]]:
 
 S3_HOMES: dict[str, set[tuple[str, str]]] = {
     "parse": {("brain.py", "by_code")},
-    "parse_when": {("brain.py", "_time"), ("brain.py", "with_time"), ("parse.py", "parse"), ("chat_plans.py", "_date")},
+    "parse_when": {
+        ("brain.py", "_time"),
+        ("brain.py", "with_time"),
+        ("parse.py", "parse"),
+        ("chat_plans.py", "_date"),
+        ("when.py", "from_now"),
+    },
     "text_ok": {("parse.py", "proposal_of"), ("scheduler.py", "add_reminder"), ("memory.py", "_text")},
     # those of `family` send nothing
     "outgoing": {("brain.py", "_filter"), ("family.py", "_still_ordinary"), ("family.py", "_unknown")},
     "ask": {("brain.py", "_ask_claude"), ("brain.py", "_ask_which"), ("thinking.py", "_ask_claude")},
     "understand": {("chat.py", "_understood_text")},
 }
+S3_HOMES["ask"] |= {("talk.py", "send")}  # a whole answer (part W13-1)
+S3_HOMES["text_ok"] |= {("operations.py", "act_of")}
 S3_HOMES["outgoing"] |= {("thinking.py", "_filtered")}  # the thinking runs (part V5)
 S3_HOMES["outgoing"] |= {("assign_probe.py", "_hiding")}  # of invented words, for a hash: nothing is sent
 S3_HOMES["outgoing"] |= {("protocol.py", "_filtered")}  # for a file on the device: nothing is sent (part W9-3)
@@ -400,7 +408,12 @@ def test_s3_null_control_the_question_to_the_parent_stays_green() -> None:
 
 # ---- the ten minutes after a name (V9): no way to Claude past `chat_facts.hold` ----------------------------------
 
-SENDERS = ("brain", "claude", "thinking")  # these files are the way to Claude: whoever calls them has to ask first
+SENDERS = (
+    "brain",
+    "claude",
+    "talk",
+    "thinking",
+)  # these files are the way to Claude: whoever calls them has to ask first
 # (file, function): why it needs no `hold`. Only for a call that takes no text a parent has just written.
 # Deliberate tricks (`getattr`, a star import, a second name for a module by assignment) are not looked for.
 WITHOUT_HOLD: dict[tuple[str, str], str] = {
@@ -575,4 +588,9 @@ def test_hold_null_control_the_real_check_is_removed() -> None:
     files = real_sources()
     changed = files["chat.py"].replace("held = chat_facts.hold(", "held = chat_facts.claim(")
     assert changed != files["chat.py"]
-    assert calls_past_the_hold(files | {"chat.py": changed}) == {*WITHOUT_HOLD, ("chat.py", "_understood_text")}
+    assert calls_past_the_hold(files | {"chat.py": changed}) == {
+        *WITHOUT_HOLD,
+        ("chat.py", "_understood_text"),
+        ("chat.py", "_talk_with_claude"),
+        ("chat.py", "_release"),
+    }

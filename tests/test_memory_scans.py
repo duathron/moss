@@ -44,6 +44,10 @@ HOMES: dict[str, set[tuple[str, str]]] = {
         ("feedback.py", "_may_i"),  # only the offer to keep the last message as a thought; it comes back afterwards
     },
 }
+# what the yes to a proposal of Claude calls, by the names of the table of operations: `agreed.carry` alone uses it, and
+# only `confirm.answer` calls that (`test_chat_claude`)
+for _name in ("activate", "reject", "carry_out", "carry_out_options"):
+    HOMES[_name].add(("agreed.py", ""))
 CHAT_MODULES = {"chat.py", "chat_plans.py", "chat_family.py", "chat_known.py"}  # may ask the short question
 CHAT_MODULES |= {"chat_match.py", "chat_dates.py"}
 TABLES = ("entry", "plan", "step", "rhythm", "stock", "fact", "word", "question", "notice", "app_meta")
@@ -67,6 +71,8 @@ WITHOUT_PERSON = {
     "checkup_marks",
     "clear_gathered",
     "clear_passing",
+    "drop_talks",  # of both parents: the other one can have spoken of the same thing
+    "free_numbers",  # only numbers, so that moss gives Claude none of something hidden; no text and no owner
 }
 # The same in `keep.py`: what moss offers to both parents.
 KEEP_WITHOUT_PERSON = {"offer_points", "drop_offered", "rule_offers", "offer_rule"}
@@ -155,7 +161,9 @@ def problems_in(name: str, source: str, may_ask_claude: bool) -> tuple[str, ...]
         asks = (isinstance(node, ast.Attribute) and node.attr == "ask") or (
             isinstance(node, ast.ImportFrom)
             and any(a.name == "ask" for a in node.names)
-            and not (name == "brain.py" and node.module == "moss.claude")  # the question to Claude, not to a parent
+            and not (
+                name in ("brain.py", "talk.py") and node.module == "moss.claude"
+            )  # the question to Claude, not to a parent
         )
         if asks and node not in door and name not in CHAT_MODULES:
             out.append(f"{name}: ask")

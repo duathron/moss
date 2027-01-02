@@ -94,7 +94,7 @@ Kind = Literal["plan", "rhythm", "stock", "fact", "word"]
 Status = Literal["proposed", "active", "done", "rejected"]
 Owner = Literal["open", "both", "member"]
 StepAction = Literal["done", "move", "drop", "assign"]
-GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes", "enter"]
+GatheredKind = Literal["thoughts", "later", "away", "care", "forget", "goes", "enter", "talk"]
 Action = Literal["activate", "forget", "choice"] | StepAction | GatheredKind
 OptionAction = Literal["done", "drop", "move", "wait", "take", "give", "forget", "stock", "did"]
 UndoAction = Literal[
@@ -203,6 +203,8 @@ class Entry:
     status: Status
     created_by: int | None
     private: bool
+    # It stays on this device: no word of it ever goes to Claude. The word lists for health have said so, or the small
+    # model, and its yes is no word about health (`thinking.is_ill`).
     health: bool
     created_at: int
     asked_again_at: int | None
@@ -267,13 +269,15 @@ class Give:
 
 @dataclass(frozen=True, repr=False)
 class Journey:
-    """`who`: everybody who is away, empty for the one who says yes. Only that one can have `offers`."""
+    """`who`: everybody who is away, empty for the one who says yes. Only that one can have `offers`. `instead`: the
+    absences whose place it takes. It gets their notes and the steps offered for them."""
 
     first_on: date
     last_on: date
     moves: tuple[PutOff, ...] = ()
     offers: tuple[Give, ...] = ()
     who: tuple[int, ...] = ()
+    instead: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -344,13 +348,23 @@ class AskedGoes(Goes):
 @dataclass(frozen=True, repr=False)
 class Entering:
     """An appointment for the calendar of both parents. `at`: "HH:MM", None for a whole day, and then without
-    `minutes`. `is_health`: no word of it ever goes to Claude."""
+    `minutes`. `stays_here`: no word of it ever goes to Claude."""
 
     title: str
     day: date
     at: str | None
     minutes: int | None
-    is_health: bool
+    stays_here: bool
+
+
+@dataclass(frozen=True, repr=False)
+class Proposed:
+    """What Claude has proposed, for one yes to all of it. `acts` as `operations.pack` writes them, `lines` as the
+    parent has read them. `is_final`: something in it cannot be taken back."""
+
+    acts: str
+    lines: tuple[str, ...]
+    is_final: bool
 
 
 @dataclass(frozen=True, repr=False)
@@ -359,7 +373,7 @@ class Gathered:
     these `thoughts` are something done, and after the yes the other parent reads them too."""
 
     kind: GatheredKind
-    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | Entering | None
+    content: tuple[str, ...] | tuple[PutOff, ...] | Journey | Care | Gone | AskedGoes | Entering | Proposed | None
     for_both: bool = False
 
 
@@ -371,6 +385,7 @@ _GATHERED: Final[dict[str, Any]] = {
     "forget": Gone,
     "goes": AskedGoes,
     "enter": Entering,
+    "talk": Proposed,
 }
 
 
@@ -667,6 +682,27 @@ def _next_number(conn: sqlite3.Connection) -> int:
     return int(row.fetchone()[0])
 
 
+def free_numbers(conn: sqlite3.Connection, now: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Of the numbers with three digits those that lead to nothing, and those of what is over, both in order. What is
+    open has neither, whoever may see it: numbers are never given twice, so the first kind runs out with the time."""
+    tables = ("entry", "step", "thought", "absence", "closure", "reminder")
+    given = {n for table in tables for (n,) in conn.execute(f"SELECT id FROM {table}")}  # noqa: S608 - fixed
+    rows = conn.execute(
+        "WITH running AS (SELECT id FROM entry WHERE status = 'active' OR (status = 'proposed' "
+        "AND (asked_again_at IS NULL OR asked_again_at > :asked))) "
+        "SELECT id FROM running UNION SELECT id FROM step WHERE entry_id IN running "
+        "UNION SELECT id FROM thought UNION SELECT id FROM absence WHERE last_on >= :today "
+        "UNION SELECT id FROM closure WHERE last_on >= :today UNION SELECT id FROM reminder WHERE done_at IS NULL",
+        {
+            "asked": now - int((OPEN_AFTER_ASKING + timedelta(days=1)).total_seconds()),
+            "today": datetime.fromtimestamp(now, scheduler.TZ).date().isoformat(),
+        },
+    )
+    is_open = {n for (n,) in rows}
+    short = range(100, 1000)
+    return tuple(n for n in short if n not in given), tuple(n for n in short if n in given - is_open)
+
+
 def _insert(
     conn: sqlite3.Connection,
     content: Content,
@@ -786,19 +822,25 @@ def _insert_plan(
     for step in plan.steps:
         if step.status != "open" or not _may_own(conn, step.owner, step.member_id, private, created_by):
             raise EntryError from None
-        conn.execute(
-            "INSERT INTO step (id, entry_id, text, due_on, due_fixed, owner, member_id, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
-            (
-                _next_number(conn),
-                number,
-                _text(step.text, 200),
-                _day(step.due_on),
-                step.due_fixed,
-                step.owner,
-                step.member_id,
-            ),
-        )
+        _insert_step(conn, number, step)
+
+
+def _insert_step(conn: sqlite3.Connection, entry_id: int, step: Step) -> int:
+    number = _next_number(conn)
+    conn.execute(
+        "INSERT INTO step (id, entry_id, text, due_on, due_fixed, owner, member_id, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
+        (
+            number,
+            entry_id,
+            _text(step.text, 200),
+            _day(step.due_on),
+            step.due_fixed,
+            step.owner,
+            step.member_id,
+        ),
+    )
+    return number
 
 
 def _check_source(conn: sqlite3.Connection, word: Word, created_by: int | None, private: bool) -> None:
@@ -889,15 +931,15 @@ def share(conn: sqlite3.Connection, actor: int, entry_id: int, now: int) -> int:
     """The same proposal once more, for both parents, instead of a private one; its new number.
 
     Only while it is open, only by its writer, only if moss itself has made it private ("guessed-<number>"), for good or
-    until Claude has judged it, and never one about health.
+    until Claude has judged it. What stays on this device stays here as the new one too.
     """
     with _transaction(conn):
         old = entry(conn, actor, entry_id)  # a private one is there only for its writer
-        if old is None or not old.private or old.health or not is_open(old, now):
+        if old is None or not old.private or not is_open(old, now):
             raise EntryError from None
         if not isinstance(old.content, Plan) or marker(conn, f"guessed-{old.id}") not in ("1", WAITS):
             raise EntryError from None
-        number = _insert(conn, old.content, old.created_by, False, False, now, old.replaces)
+        number = _insert(conn, old.content, old.created_by, False, old.health, now, old.replaces)
         _drop_notes_of(conn, old.id)  # noted for a plan nobody else reads
         _keep_marks(conn, old.id, number, old.content)
         _supersede(conn, old.id, number)
@@ -1653,6 +1695,39 @@ def move_plan(conn: sqlite3.Connection, actor: int, entry_id: int, days: int, no
         return True
 
 
+def add_step(
+    conn: sqlite3.Connection,
+    actor: int,
+    entry_id: int,
+    text: str,
+    now: int,
+    *,
+    due_on: date | None = None,
+    owner: Owner = "open",
+    assignee: int | None = None,
+) -> int | None:
+    """One more step in a running plan, for whoever may see that plan. Its number, or None if there is no such plan, no
+    room, or the day is over or behind the plan.
+
+    Every step has a day. If nobody has named one it is that of the plan, and only a suggestion (`due_fixed`). `zurück`
+    does not take the step back (the table `undo` has no kind for it) and reaches nothing before it: it can fall away
+    like any other.
+    """
+    with _transaction(conn):
+        found = entry(conn, actor, entry_id)
+        if found is None or found.status != "active" or not isinstance(found.content, Plan):
+            return None
+        plan = found.content
+        day = due_on or (last_day(plan) if _is_past(plan.target_on, now) else plan.target_on)
+        if len(plan.steps) >= MAX_STEPS or _is_past(day, now) or day > last_day(plan):
+            return None
+        if not _may_own(conn, owner, assignee, found.private, found.created_by):
+            return None
+        number = _insert_step(conn, entry_id, Step(text, day, due_on is not None, owner, assignee))
+        end_undo(conn, actor)
+        return number
+
+
 def rules(conn: sqlite3.Connection, viewer: Viewer) -> frozenset[int]:
     """The circumstances that are rules of the family, also those that still wait for a yes."""
     numbers = [
@@ -1674,9 +1749,9 @@ def set_note(conn: sqlite3.Connection, actor: int, entry_id: int, note: str, *, 
         return True
 
 
-def mark_health(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> None:
-    """The small model on the device takes a text of this entry to be about health: from now on it counts like one that
-    the word lists have found, for good."""
+def mark_stays(conn: sqlite3.Connection, viewer: Viewer, entry_id: int) -> None:
+    """The small model on the device has said that a text of this entry has to stay here: from now on no word of it goes
+    to Claude, for good."""
     with _transaction(conn):
         if entry(conn, viewer, entry_id) is not None:
             conn.execute("UPDATE entry SET health = 1 WHERE id = ?", (entry_id,))
@@ -1827,7 +1902,7 @@ def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, 
     # `astuple` goes all the way down: lists of lists of numbers, days and words
     plain = astuple(replace(gathered, content=content))[1]
     whole = {_FOR_BOTH: plain} if gathered.for_both else plain
-    stored = None if content is None else json.dumps(whole, default=date.isoformat, ensure_ascii=False)
+    stored = None if content is None else json.dumps(whole, default=_iso_text, ensure_ascii=False)
     with _transaction(conn):
         _drop_questions(conn, member_id)
         conn.execute(
@@ -1835,6 +1910,10 @@ def _put_gathered(conn: sqlite3.Connection, member_id: int, question: Question, 
             (member_id, gathered.kind, question.asked_at, stored),
         )
     return True
+
+
+def _iso_text(value: date | time) -> str:
+    return value.isoformat()
 
 
 def _in_form(content: Any) -> Any:
@@ -1871,7 +1950,7 @@ def _unpacked(value: Any, hint: Any) -> Any:
     if is_dataclass(hint) and isinstance(hint, type):
         hints = get_type_hints(hint)
         return hint(*(_unpacked(one, hints[f.name]) for one, f in zip(value, fields(hint), strict=True)))
-    return date.fromisoformat(value) if hint is date else value
+    return hint.fromisoformat(value) if hint in (date, time) else value
 
 
 def _to_gathered(row: tuple[Any, ...]) -> Question:
@@ -1890,6 +1969,13 @@ def _to_gathered(row: tuple[Any, ...]) -> Question:
 def clear_gathered(conn: sqlite3.Connection, before: int) -> None:
     """Nobody can say yes to these any more, so what they are about goes. That there was one stays, for a late yes."""
     conn.execute("UPDATE gathered SET content = NULL WHERE content IS NOT NULL AND asked_at < ?", (before,))
+
+
+def drop_talks(conn: sqlite3.Connection) -> None:
+    """What Claude has proposed to any parent. Its words leave the file with the next `scrub`."""
+    with _transaction(conn):
+        if conn.execute("DELETE FROM gathered WHERE kind = 'talk'").rowcount:
+            _mark_scrub(conn)
 
 
 def take_question(conn: sqlite3.Connection, member_id: int) -> Question | None:

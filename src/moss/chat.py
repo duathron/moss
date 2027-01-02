@@ -5,6 +5,10 @@ Nothing here saves anything new: only `confirm.answer` does, and only for a yes 
 (`erledigt 8`, `chat_match`), and `zurück` takes that back (`chat_back`). One message is one operation for `zurück`.
 No log line carries a text, an address or an id.
 
+First of all `switch.is_for_code` decides who answers. What is no exact command, no answer to an open question and does
+not have to stay here goes to Claude (`talk.answer`), and what Claude proposes waits for a yes like any question. If
+nobody can ask Claude, or the request is lost, the order below goes on as if nobody had tried, and sends nothing more.
+
 Order (binding): `protocol.answer`, the yes or no to `melden`; `visits.answer`, a simple answer to the
 question after a doctor, if nothing else waits; `sundays.answer`, the same for a question of the first two weeks;
 `_only_a_wish`, "das ist privat" about the last offer or save; `chat_plans.notes_answer`, the same for the question
@@ -38,6 +42,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
 
 from moss import (
+    agreed,
     brain,
     chat_ask,
     chat_back,
@@ -68,6 +73,8 @@ from moss import (
     state,
     store,
     sundays,
+    switch,
+    talk,
     thinking,
     visits,
 )
@@ -87,6 +94,7 @@ from moss.cli_text import (
     CROSSED_TEXT,
     DAMAGED_TEXT,
     DISCARDED_TEXT,
+    DONE_SO_TEXT,
     DOWN_TEXT,
     DROPPED_PREFIX,
     ENTRY_EXPIRED_PREFIX,
@@ -108,9 +116,12 @@ from moss.cli_text import (
     LATER_FAILED_TEXT,
     LATER_TEXT,
     LEFT_TEXT,
+    NEW_DAY_PREFIX,
     NO_TEXT_TEXT,
     NO_TIME_FOR_TEXT,
     NO_TIME_TEXT,
+    NOT_AGREED_TEXT,
+    NOT_NOTED_TEXT,
     NOT_OPEN_TEXT,
     NOT_PAUSED_TEXT,
     NOTHING_KNOWN_TEXT,
@@ -128,10 +139,20 @@ from moss.cli_text import (
     QUOTED_SEVERAL_TEXT,
     RECEIPT_TEXT,
     REJECTED_TEXTS,
+    RELEASE_HINT,
+    RELEASE_KEPT_TEXT,
+    RELEASE_LATE_TEXT,
+    RELEASE_NOTHING_TEXT,
+    RELEASE_OVER_TEXT,
+    RELEASE_REFUSED_TEXT,
+    RELEASE_TEXT,
     RESUMED_TEXT,
     SAVED_FOR_TEXT,
     SAVED_TEXT,
     SNOOZE_UNCLEAR_TEXT,
+    STAYS_HERE_LONG_TEXT,
+    STAYS_HERE_TEXT,
+    STAYS_STORED_TEXT,
     STEP_NUMBER_TEXT,
     STEP_PAST_TEXT,
     STEP_TEXTS,
@@ -145,8 +166,10 @@ from moss.cli_text import (
     UNSURE_FORGET_TEXT,
     WELCOME_TEXT,
     WHAT_HOUR_TEXT,
+    WITH_YOU_TEXT,
     quote,
 )
+from moss.operations import Act
 from moss.parse import Proposal, Unclear, snooze
 from moss.privacy import Name
 from moss.scheduler import TZ
@@ -182,6 +205,7 @@ WHY_TEXTS: Final = MappingProxyType(
         **dict.fromkeys(("code", "asked", "off", "long", "empty", "marker"), UNKNOWN_TEXT),
         **dict.fromkeys(("refusal", "answer", "schema", "length"), UNKNOWN_TEXT),
         "health": HEALTH_TEXT,
+        "stays": STAYS_HERE_TEXT,
         "family": DAMAGED_TEXT,
         **dict.fromkeys(("limit", "budget"), QUOTA_TEXT),
         **dict.fromkeys(("pause", "own", "private", "error"), DOWN_TEXT),
@@ -194,6 +218,7 @@ WHY_TEXTS: Final = MappingProxyType(
 _BY: Final[dict[str, Literal["claude", "nobody", "down"]]] = {
     "asked": "claude",
     "health": "nobody",
+    "stays": "nobody",
     **{reason: "down" for reason, text in WHY_TEXTS.items() if text in (DOWN_TEXT, QUOTA_TEXT)},
 }
 
@@ -223,6 +248,22 @@ class _Turn:
     has_lost_entry: bool = False  # moss has asked for its day or time, and this message is about something else
     takes: tuple[tuple[tuple[int, ...], str], ...] = ()  # of more than one person, see `chat_plans.who_answer`
     asks_which: str = ""  # its `reply`: the message is taken up like the command, but nothing is done
+    talks: bool = False  # Claude may answer a message as a whole
+    says: str = ""  # instead of a text of Claude that did not hold, see `talk.NoTalk`
+    lost: str = ""  # Claude was asked and has not answered, for this reason: nothing more goes out for this message
+    free: str = ""  # what Claude has written in the reply, with the lines and the question below it
+    does: tuple[str, ...] = ()  # the kinds of operations in it, for the protocol
+    short: str = ""  # these four: see `talk.Turn`
+    own: tuple[str, ...] | None = None
+    open: tuple[str, ...] = ()
+    proposed: tuple[str, ...] = ()
+    is_secret: bool = False  # "das ist geheim", "erzähl jonas nichts davon"
+    is_head: bool = False  # a mistyped `Kopf leeren`: what stands behind it never leaves this device
+    has_forgotten: bool = False  # something was deleted for good: the talk ends, it may have named it
+    held: str | None = None  # the message that this one releases: the whole turn is about that one
+    may_release: bool = False  # only the small model keeps it here
+    thought: Callable[[int], str | None] | None = None  # offers to keep it, after a no to that
+    is_released: bool = False  # Claude may read it, though the small model keeps it here
 
 
 def when_text(at: datetime) -> str:
@@ -269,7 +310,7 @@ def entry_text(answered: confirm.Answer) -> str:
     if outcome == "kept" and action is not None:
         return UNDONE_TEXTS[action]
     if outcome == "entry_expired" and action is not None:
-        return ENTRY_EXPIRED_PREFIX + UNDONE_TEXTS[action]
+        return (NEW_DAY_PREFIX if answered.is_new_day else ENTRY_EXPIRED_PREFIX) + UNDONE_TEXTS[action]
     if outcome == "not_open":
         return STEP_NUMBER_TEXT.format(n=answered.step_id) if answered.about == "step" else NOT_OPEN_TEXT
     if outcome == "entry_past":
@@ -281,8 +322,9 @@ def entry_text(answered: confirm.Answer) -> str:
 
 def why_text(reason: str, text: str) -> str:
     """The reply to a message nobody understood."""
-    if reason == "health" and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
-        return HEALTH_LONG_TEXT  # a letter: an example sentence would not help
+    if reason in ("health", "stays") and (len(text.strip().splitlines()) > 1 or len(text) > brain.MAX_PIECE):
+        # a letter: an example sentence would not help
+        return HEALTH_LONG_TEXT if reason == "health" else STAYS_HERE_LONG_TEXT
     if reason == "blocked" and (number := _AN_H.search(text)) is not None:
         return HOUR_OR_HOUSE_TEXT.format(number=number[0])
     return WHY_TEXTS[reason]
@@ -338,6 +380,10 @@ def _answered_text(
         return core, PAUSE_NOTE.format(until=hhmm(end)) if end is not None and answered.due_at < end else None
     if answered.outcome in ALARM_TEXTS:
         return ALARM_TEXTS[answered.outcome], None
+    if answered.agreed is not None:
+        return _agreed_text(conn, member_id, answered.agreed, now)
+    if answered.action == "talk" and answered.outcome == "kept":
+        return DISCARDED_TEXT, None
     if answered.outcome == "unsure":
         return UNSURE_FORGET_TEXT if answered.text is None else UNSURE_ALARM_TEXT.format(text=answered.text), None
     if answered.outcome == "unseen" and answered.entry_id is not None:
@@ -370,6 +416,208 @@ def _answered_text(
     return core, more
 
 
+def _agreed_text(conn: sqlite3.Connection, member_id: int, did: confirm.Agreed, now: int) -> tuple[str, str | None]:
+    """The reply to the yes to a proposal of Claude. The service of the calendar is called in here."""
+    says = [
+        _safely(conn, member_id, partial(chat_enter.answered, conn, member_id, one, now), None) for one in did.entered
+    ]
+    more = None
+    if did.accepted is not None:
+        yes = confirm.Answer("activated", None, "activate", kind="plan", about="entry", entry_id=did.accepted)
+        more = _safely(conn, member_id, partial(chat_plans.after, conn, member_id, yes, now), None)
+    is_alone = len(did.done) == 1  # else the line above it has said already that it is done
+    return agreed.text(did, [one if is_alone else one.removeprefix(chat_enter.GOOD_TEXT) for one in says if one]), more
+
+
+def _talk_with_claude(
+    conn: sqlite3.Connection,
+    member_id: int,
+    now_heard: Callable[[], switch.Heard],
+    engine: brain.Engine | None,
+    turn: _Turn,
+) -> talk.Talk | talk.NoTalk | None:
+    """None: this message is for the code."""
+    if not turn.talks:
+        return None
+    if switch.is_for_code(heard := now_heard()):
+        return talk.NoTalk("private") if switch.leaves_in_no_form(heard) else None
+    local.here().hold(store.titles_that_stay(conn))
+    text, now = heard.one, heard.now
+    if re.search(r"\w", text) is None and confirm.read_answer(text) is not None and switch.has_claude_asked(heard):
+        text = "ja"  # a thumbs-up: no sign gets through the filter
+    held = chat_facts.hold(conn, member_id, text, now, is_message=True)
+    if held is not None:
+        return None
+    chat_facts.passed_over(conn, member_id)
+    turn.is_released = talk.is_released(member_id, text, now)  # the same once more
+    return talk.answer(conn, member_id, text, now, engine, is_released=turn.is_released)
+
+
+def _release(
+    conn: sqlite3.Connection,
+    member_id: int,
+    asked: confirm.Held,
+    heard: switch.Heard,
+    engine: brain.Engine | None,
+    turn: _Turn,
+) -> talk.Talk | talk.NoTalk:
+    """`heard`: this message. With it the parent has said that Claude may read the one that only the small model has
+    held. Every rule of the code is asked once more, now, and that message keeps the time at which it was written."""
+    turn.held = asked.text
+    turn.is_kept = turn.is_secret = chat_plans.is_to_keep(asked.text, chat_plans.called(conn, member_id))
+    confirm.drop_since(conn, member_id, 0)  # what moss has offered itself is over, and not private for that
+    if not turn.talks:
+        return talk.NoTalk("pause")
+    heard = replace(heard, text=asked.text, now=asked.at, is_kept=heard.is_kept or turn.is_kept)
+    local.here().hold(store.titles_that_stay(conn))
+    if not switch.may_be_released(heard):
+        return talk.NoTalk("private")
+    text = heard.one
+    held = chat_facts.hold(conn, member_id, text, asked.at, is_message=True)
+    if held is not None:
+        return talk.NoTalk("private")
+    talk.let_go(member_id, asked.at)
+    protocol.let_go(member_id, asked.at)
+    found = talk.answer(conn, member_id, text, asked.at, engine, is_released=True)
+    turn.is_released = isinstance(found, talk.Talk) or found.reason not in _STAYS
+    return found
+
+
+# by a rule of the code
+_STAYS: Final = frozenset({"private", "health", "family", "marker", "blocked", "empty", "long"})
+
+
+def _not_released_text(reason: str, text: str) -> str:
+    if reason in _STAYS - {"family", "blocked"}:
+        return RELEASE_REFUSED_TEXT
+    why = why_text(reason, text)
+    return DOWN_TEXT if why == UNKNOWN_TEXT else why
+
+
+def _about_the_release(
+    conn: sqlite3.Connection,
+    member_id: int,
+    now_heard: Callable[[], switch.Heard],
+    engine: brain.Engine | None,
+    turn: _Turn,
+) -> talk.Talk | str | None:
+    """Is this message the answer to "Soll ich Claude trotzdem fragen?", or the command for it? None: neither. Else what
+    Claude says to the message before, or the reply of moss."""
+    heard = now_heard()
+    is_order = chat_facts.command(heard.one) == "release"
+    said = confirm.release(conn, member_id, heard.text, heard.now, heard.knew, is_order=is_order)
+    if said is None:
+        return RELEASE_NOTHING_TEXT if is_order else None
+    answer, held = said
+    if answer == "crossed":
+        return CROSSED_QUESTION_TEXT.format(text=_named(heard.one))
+    if answer == "no":
+        offered = None if held.thought is None else held.thought(heard.now)
+        return f"{RELEASE_KEPT_TEXT} {NOT_NOTED_TEXT}" if offered is None else below(RELEASE_KEPT_TEXT, offered)
+    if answer != "yes":
+        return (NEW_DAY_PREFIX if answer == "new day" else ENTRY_EXPIRED_PREFIX) + RELEASE_LATE_TEXT
+    found = _release(conn, member_id, held, heard, engine, turn)
+    if isinstance(found, talk.Talk):
+        return found
+    chat_plans.end_talk(member_id)
+    return _not_released_text(found.reason, held.text)
+
+
+def _ends_the_releases(text: str) -> bool:
+    """ "zurück", "vergiss das", "Vergiss 12": what the parent has released stays here again."""
+    if chat_plans.command(text, ()) == chat_plans.Command("zurück") or chat_talk.is_forget_that(text):
+        return True
+    return chat_facts.forget_wish(text) is not None
+
+
+_STAYS_HERE_TEXTS: Final = (STAYS_HERE_TEXT, STAYS_HERE_LONG_TEXT, f"{chat_plans.STAYS_HERE} ", UNKNOWN_TEXT)
+
+
+def _asks_no_further(reply: str) -> str:
+    """Claude has read what this parent has released: then no sentence may say that it was not sent. What stands here
+    instead is true of any other text too. About health nothing is released, so that sentence stays."""
+    for said, instead in (
+        (chat_plans.STAYS_HERE, "Dazu frage ich Claude jetzt nicht."),
+        (" bleibt hier auf dem Gerät, das schicke ich nicht an Claude", ": Dazu frage ich Claude jetzt nicht"),
+        (
+            "Etwas davon bleibt hier auf dem Gerät, darum schicke ich den Text nicht an Claude.",
+            "Dazu frage ich Claude jetzt nicht.",
+        ),
+    ):
+        reply = reply.replace(said, instead) if said in reply else reply
+    return reply
+
+
+def _with_the_release(
+    member_id: int, text: str, now: int, reply: str, thought: Callable[[int], str | None] | None, *, by_yes: bool
+) -> str:
+    """How the parent lets Claude read this message: with a yes, or with the command if something else waits for the
+    yes."""
+    confirm.hold(member_id, confirm.Held(text, now, by_yes, thought))
+    for said in _STAYS_HERE_TEXTS:
+        if said in reply:
+            reply = reply.replace(said, "").strip()
+    return below(reply, RELEASE_TEXT) if by_yes else below(RELEASE_HINT, reply)
+
+
+def _talked(conn: sqlite3.Connection, member_id: int, text: str, found: talk.Talk, now: int, turn: _Turn) -> str:
+    """What Claude says, and below it what it proposes, with the one question for the yes."""
+    turn.by, asked = "claude", None
+    wanted = (*found.acts, *(() if found.plan is None else (found.plan,)))
+    talk.settle(member_id, now, lambda one: talk.is_in(one, wanted) or talk.is_refused(one, text))
+    chat_plans.end_talk(member_id)
+    if found.acts:
+        asked = agreed.ask(conn, member_id, found.acts, found.desk, now)
+    elif found.plan is not None:
+        asked = _shall_think(member_id, found.plan, now) if found.plan.day else _for_the_day(found.plan, found.text)
+    elif found.text is None and found.open:
+        asked, turn.is_unread = agreed.ask_for_the_rest(conn, member_id, found.open, now), True
+    turn.proposed = found.lines
+    turn.open = () if turn.is_unread and asked is not None else found.open
+    turn.free = below(found.text, asked) or UNKNOWN_TEXT
+    turn.own = None if found.own is None else (*found.own, *found.lines)
+    turn.asks = asked is not None or "?" in (found.text or "")
+    turn.does = tuple(act.name for act in wanted)
+    if asked is None or (found.plan is not None and found.plan.day is None):
+        turn.said = receipt.LastText("info", now, about="talk" if turn.asks else "")
+    return turn.free
+
+
+_A_QUESTION_FOR_THE_DAY: Final = re.compile(r"\b(?:wann|tag|datum|termin)\b[^.!?\n]*\?", re.IGNORECASE)
+
+
+def _for_the_day(plan: Act, said: str | None) -> str | None:
+    """Without a day nothing can be thought through. What the parent has written waits as a mark on this turn, and
+    Claude reads it beside the answer. None: Claude has asked for the day itself."""
+    if said and _A_QUESTION_FOR_THE_DAY.search(said):
+        return None
+    return f"{quote(plan.text)}: {chat_talk.WHICH_DAY_TEXT}"
+
+
+def _shall_think(member_id: int, plan: Act, now: int) -> str:
+    """Something new that needs steps goes the way of every such question, see `chat_talk.belongs`."""
+    day = None if plan.day is None else f"{plan.day:%d.%m.%Y}"
+    chat_plans._state(member_id).belongs = chat_plans.Belongs(now, None, f"{plan.text} am {day}" if day else plan.text)
+    today = datetime.fromtimestamp(now, TZ).date()
+    when = "" if plan.day is None else f", {chat_plans.day_words(plan.day, today)}"
+    return f"{quote(plan.text)}{when}: {chat_talk.THINK_ALONG_TEXT}"
+
+
+def _is_offered_anew(conn: sqlite3.Connection, member_id: int, found: talk.Talk, now: int) -> bool:
+    """moss has asked "Soll ich dich ... erinnern?", and "um 7" makes it anew. If not, it is not stored."""
+    offered = confirm.offered(conn, member_id, now)
+    return offered is not None and not offered.is_private and talk.is_in(offered.text, found.acts)
+
+
+def _ask_for_the_rest(conn: sqlite3.Connection, member_id: int, now: int) -> str | None:
+    """After a yes moss asks once for what the parent has named besides."""
+    open_words = talk.open_words(member_id, now)
+    asked = agreed.ask_for_the_rest(conn, member_id, open_words, now)
+    if asked is not None:
+        talk.settle(member_id, now, open_words.__contains__)
+    return asked
+
+
 def _understood_text(
     conn: sqlite3.Connection,
     member_id: int,
@@ -384,7 +632,7 @@ def _understood_text(
     # taken long: a yes compares the two. Only a day or an hour of the parent is read by the clock after it.
     now_ts = int(now.timestamp())
     # here and nowhere earlier: whatever sent the message this way, the next line can send it to Claude
-    local.here().hold(store.health_titles(conn))
+    local.here().hold(store.titles_that_stay(conn))
     held = chat_facts.hold(conn, member_id, text, now_ts, is_message=True)
     if held is not None:
         if held == NO_TIME_TEXT:
@@ -398,6 +646,8 @@ def _understood_text(
         understood = brain.understand(text, now, None, names, local.here())
     else:
         understood = brain.understand(text, now, engine, names)
+    if turn.lost and understood.reason == "off":
+        understood = replace(understood, reason=turn.lost)  # it is not off: this one request was lost
     if local.here().holds(text):
         engine = None  # nothing behind this may send it either: no second look, no plan, no question that leads there
     outcome, read = understood.outcome, None
@@ -408,7 +658,10 @@ def _understood_text(
             outcome = understood.outcome
     turn.by = "code" if understood.is_here else _BY.get(understood.reason, "code")
     turn.is_by_small = understood.is_here
-    if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # about health, but the code has got it
+    if turn.says and not isinstance(outcome, brain.Offer | brain.Ask | brain.Help | brain.PauseHint):
+        turn.by, turn.is_unread = "nobody", True
+        return turn.says, None
+    if turn.by == "nobody" and not isinstance(outcome, brain.NoReminder):  # it stays here, but the code has got it
         turn.by = "code"
     if isinstance(outcome, brain.Offer) and (
         both := _two_reminders(text, outcome.proposal, understood.now, is_kept=turn.is_kept)
@@ -488,7 +741,14 @@ def _understood_text(
         news = partial(_news, conn, member_id, text, now_ts, turn)
         if taken is None and (question := _safely(conn, member_id, news, None)) is not None:
             return question, None
-        if taken is None:
+        if taken is None and turn.may_release:  # first moss asks whether Claude may read it
+
+            def thought(at: int) -> str | None:
+                offered = _taken_up(conn, member_id, text, at, understood.reason, found)
+                return None if offered is None else offered.said
+
+            turn.thought = thought
+        elif taken is None:
             taken = _taken_up(conn, member_id, text, now_ts, understood.reason, found)
         if taken is not None and not taken.is_kept:
             turn.by = "claude" if turn.by == "claude" else "code"
@@ -500,7 +760,10 @@ def _understood_text(
         core = why_text(understood.reason, text)
         # not after "marker" and "empty": there the text cannot go to Claude
         still_open = partial(chat_talk.not_understood, conn, member_id, text, now_ts)
-        if core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
+        if core == UNKNOWN_TEXT and turn.is_secret:
+            turn.is_unread = not turn.is_only_a_wish
+            core = _stays_text(conn, member_id, now_ts, is_noted=turn.is_only_a_wish or taken is not None)
+        elif core == UNKNOWN_TEXT and (named := _safely(conn, member_id, still_open, None)) is not None:
             core = named
         elif core == UNKNOWN_TEXT and engine is not None and understood.reason not in ("marker", "empty"):
             core = below(core, chat_plans.about_a_letter(text))
@@ -522,6 +785,16 @@ def _understood_text(
     return core, _safely(conn, member_id, about_a_word, None)
 
 
+def _stays_text(conn: sqlite3.Connection, member_id: int, now: int, *, is_noted: bool) -> str:
+    """ "erzähl jonas nichts davon": the message goes nowhere. What was stored before it may be open to both."""
+    last = receipt.last_text(conn, member_id, now)
+    is_new = any(now - one.at <= confirm.TTL_SECONDS for one in memory.undos(conn, member_id, now))
+    has_stored = is_new or (last is not None and last.about == "enter")
+    return " ".join(
+        (WITH_YOU_TEXT, *(() if is_noted else (NOT_NOTED_TEXT,)), *((STAYS_STORED_TEXT,) if has_stored else ()))
+    )
+
+
 def _news(conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn) -> str | None:
     """Shall moss enter the appointment that this message tells of?"""
     said = chat_enter.offer(conn, member_id, text, now, is_kept=turn.is_kept, stays_here=_stays_here(turn))
@@ -539,7 +812,7 @@ def _entering(conn: sqlite3.Connection, member_id: int, said: chat_enter.Said, n
 
 
 def _stays_here(turn: _Turn) -> bool:
-    return turn.was.stays_here or turn.is_only_a_wish
+    return turn.was.stays_here or turn.is_only_a_wish or turn.is_head
 
 
 class _Nothing(Exception):
@@ -549,14 +822,14 @@ class _Nothing(Exception):
 def _read_here(conn: sqlite3.Connection, member_id: int, text: str, now: int, wish: brain.Wish) -> str | None:
     """The answer to a wish that the small model on the device has read. None: it leads to nothing here. Then nothing of
     the try is left, no question and no end of a talk either, and the parent gets the answer as without that model."""
-    talk, half = copy(chat_plans._states.get(member_id)), chat_family._halves.get(member_id)
+    running, half = copy(chat_plans._states.get(member_id)), chat_family._halves.get(member_id)
     try:
         with confirm.undone_on_error(conn, member_id), memory._transaction(conn):
             if (said := _tried_here(conn, member_id, text, now, wish)) is None:
                 raise _Nothing
             return said
     except _Nothing:
-        for kept, was in ((chat_plans._states, talk), (chat_family._halves, half)):
+        for kept, was in ((chat_plans._states, running), (chat_family._halves, half)):
             kept.pop(member_id, None)
             if was is not None:
                 kept[member_id] = was
@@ -846,6 +1119,9 @@ def _way_out(answered: confirm.Answer) -> str | None:
     """The command that removes what this yes has stored, for a `zurück` that cannot do it."""
     if answered.outcome == "saved" and answered.for_member is None and answered.saved_id is not None:
         return f"Vergiss Erinnerung {answered.saved_id}"
+    if answered.agreed is not None:
+        ways = () if answered.agreed.can_go_back else answered.agreed.way_out
+        return ", dann ".join(ways) if 0 < len(ways) < 4 else None
     if answered.done is not None and answered.done.kind in ("thoughts", "away", "care"):
         numbers = answered.done.numbers
         return ", dann ".join(f"Vergiss {number}" for number in numbers) if 0 < len(numbers) < 4 else None
@@ -872,9 +1148,7 @@ def _new_text(
     if turn.takes:
         return chat_plans.hand_out(conn, member_id, turn.takes, now_ts), None, True
     if answered.outcome == "none":
-        if receipt.has_asked_about_private(member_id):
-            last = receipt.last_text(conn, member_id, now_ts, turn.knew)
-            turn.is_kept |= last is not None and last.is_kept and 0 <= now_ts - last.at <= confirm.TTL_SECONDS
+        turn.is_kept |= _asks_about_private(conn, member_id, now_ts, turn.knew)
         timed = _with_time(conn, member_id, text, now, turn.knew)
         if isinstance(timed, brain.Ask):
             turn.asks = True
@@ -976,6 +1250,16 @@ def _new_text(
     return *_understood_text(conn, member_id, text, now, engine, send_now, turn), False
 
 
+def _asks_about_private(conn: sqlite3.Connection, member_id: int, now: int, knew: Knew | None) -> bool:
+    """Has moss just asked for a missing piece of something private? Then the next message stays here, whatever it
+    says: "wenn jonas aus dem haus ist" is an answer too, and no rule can tell it from a message about something
+    else."""
+    if not receipt.has_asked_about_private(member_id):
+        return False
+    last = receipt.last_text(conn, member_id, now, knew)
+    return last is not None and last.is_kept and 0 <= now - last.at <= confirm.TTL_SECONDS
+
+
 def _with_the_mark(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply: str) -> str:
     """The one place where the offer in this reply becomes private: the message says so, or it corrects an offer that
     was. The question says it too, so that a parent sees at once if moss has missed it."""
@@ -1072,7 +1356,13 @@ def may_repeat(text: str, now: datetime) -> bool:
 
 
 def _crossed_text(
-    conn: sqlite3.Connection, member_id: int, typed: str, now: datetime, knew: Knew, quote_of: str | None
+    conn: sqlite3.Connection,
+    member_id: int,
+    typed: str,
+    now: datetime,
+    knew: Knew,
+    quote_of: str | None,
+    is_free: Callable[[], bool],
 ) -> str | None:
     """The one place for a message that has crossed a text of moss. None: it means what it means in the terminal.
 
@@ -1080,6 +1370,7 @@ def _crossed_text(
     its writer could know, if that is clear. Everything else is not done, and the reply asks for it again.
     What a warning or the questions of a plan have left in memory is judged in `chat_plans.heard`, by the same `knew`.
     `quote_of`: the message it is a reply to. A receipt settles that very one, whatever else was sent.
+    `is_free`: it is for Claude, who reads it with the talk so far: nobody has to send it again.
     """
     text, now_ts = one_form(typed), int(now.timestamp())
     with confirm.undone_on_error(conn, member_id):
@@ -1119,6 +1410,10 @@ def _crossed_text(
             return (BEFORE_ANSWER_TEXT if found.was_out else BEFORE_ALARM_TEXT).format(text=quote(found.newest))
         if found is not None and (is_unread or not found.is_newest):
             return settle(found.reminder_id)
+    if not answers and is_free():
+        return None
+    last = receipt.last_text(conn, member_id, now_ts)
+    is_unread |= last is not None and last.about == "talk" and not knew.text(last.at)  # Claude has asked, in free words
     if is_unread:
         return BEFORE_QUESTION_TEXT if answers else CROSSED_QUESTION_TEXT.format(text=_named(text))
     take = chat_forms.read(text, member_id, now_ts)
@@ -1141,7 +1436,10 @@ def _note_reply(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn)
             kind = "choice"
         elif confirm.asked_at(conn, member_id, now):
             # `about`: the question is only the offer to keep what nobody has understood, or what moss does not have
-            is_offer = turn.is_unread or bool(confirm.thoughts_asked_about(conn, member_id, for_both=True))
+            held = confirm.held(member_id)
+            is_release = held is not None and held.by_yes
+            is_offer = bool(confirm.thoughts_asked_about(conn, member_id, for_both=True))
+            is_offer |= turn.is_unread and not is_release
             receipt.note_text(member_id, receipt.LastText("question", now, about="?" if is_offer else "", asks_who=who))
             return
         elif turn.said is not None:
@@ -1164,6 +1462,19 @@ def _has_asked(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn) 
     return turn.asks or (choice is not None and choice.asked_at == now)
 
 
+def _has_forgotten(
+    conn: sqlite3.Connection, member_id: int, answered: confirm.Answer, choice: memory.Question | None
+) -> bool:
+    """Was something deleted for good? `choice`: what waited to be chosen from before this message."""
+    was_chosen = choice is not None and confirm.asked_choice(conn, member_id) is None
+    return (
+        answered.outcome == "forgotten"
+        or (answered.done is not None and answered.done.kind == "forget")
+        or (answered.agreed is not None and answered.agreed.is_final)
+        or (was_chosen and choice is not None and any(one.action == "forget" for one in choice.options))
+    )
+
+
 # Beside the word itself: what somebody types who does not know it.
 _ASKS_FOR_HELP: Final = re.compile(
     r"\?+|(?:hilfe|help)(?: bitte)?|(?:was|wie) kann ich (?:(?:dir|dich|hier|alles|denn) )*(?:schreiben|sagen|fragen)"
@@ -1183,8 +1494,8 @@ def _asks_for_help(text: str) -> str | None:
 def _with_the_help(member_id: int, reply: str, *, is_lost: bool) -> str:
     """How to see what moss can do stands in the second reply in a row that says it has not understood. Not beside
     another command: one is enough."""
-    talk = chat_plans._state(member_id)
-    was_lost, talk.is_lost = talk.is_lost, is_lost
+    running = chat_plans._state(member_id)
+    was_lost, running.is_lost = running.is_lost, is_lost
     is_told = was_lost and is_lost and "Schreib: " not in reply
     return reply.replace(UNKNOWN_TEXT, UNKNOWN_AGAIN_TEXT) if is_told else reply
 
@@ -1211,17 +1522,52 @@ def _write_down(
     """The entry in the protocol of this parent, if they want one, and in memory the message to which a `Feedback: …`
     may belong. A message about the protocol itself is neither."""
     if was is None or turn.reply is None or turn.is_protocol:
-        return None
+        return _go_on_with_the_talk(conn, member_id, text, now, turn, may_stand=False)
+    text = text if turn.held is None else turn.held
     asked = _has_asked(conn, member_id, now, turn)
     is_kept = turn.is_entering or sundays.is_only_for_the_writer(text, turn.reply, turn.was, by_code=turn.by == "code")
-    heard = protocol.Heard(text, turn.reply, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept)
+    written = turn.reply.replace(turn.free, protocol.free_answer(turn.does)) if turn.free else turn.reply
+    heard = protocol.Heard(
+        text, written, turn.by, asked, turn.is_unread, turn.was.empties_head, is_kept, turn.is_released
+    )
     texts, is_answer = protocol.note(conn, member_id, now, was, heard), is_bare_answer(text)
-    if texts is not None and (before is not None or not is_answer):  # a "nein" by itself says nothing
+    # a "nein" by itself says nothing, and what was released is for Claude, not for a file
+    if texts is not None and not turn.is_released and (before is not None or not is_answer):
         by = "small" if turn.is_by_small and turn.by == "code" else turn.by
         answered = before if is_answer else None
         offered = confirm.thoughts_asked_about(conn, member_id) if turn.is_unread else ()
         feedback.remember(member_id, now, texts[0], turn.reply, by, asked=asked, answered=answered, offered=offered)
-    return None
+    return _go_on_with_the_talk(conn, member_id, text, now, turn, may_stand=texts is not None)
+
+
+def _go_on_with_the_talk(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, turn: _Turn, *, may_stand: bool
+) -> None:
+    """The one place where the talk for Claude goes on or ends."""
+    if not turn.talks:
+        return
+    if chat_facts.command(one_form(text)) == "release":  # it has released nothing: nothing that Claude could use
+        return
+    if turn.has_forgotten or (
+        turn.is_protocol and not _safely(conn, member_id, _keeps_protocol(conn, member_id, now), False)
+    ):
+        talk.end()
+        memory.drop_talks(conn)
+        memory.scrub(conn)
+        return
+    may_stand &= not switch.stays_by_form(conn, member_id, text, now)
+    may_stand &= chat_facts.hold(conn, member_id, one_form(text), now, is_message=True) is None
+    reply = turn.free if turn.is_released and turn.free else turn.reply  # only what Claude knows is released with it
+    beside = "" if turn.own is None else " ".join((reply or "").replace(turn.free, " ").split())
+    said = talk.Turn(
+        text, reply, turn.own, turn.open, turn.proposed, now, turn.is_released, short=turn.short, beside=beside
+    )
+    people = chat_plans._names(conn, member_id).values() if turn.is_secret else ()
+    talk.note(member_id, said, may_stand=may_stand, is_secret=turn.is_secret, people=people)
+
+
+def _keeps_protocol(conn: sqlite3.Connection, member_id: int, now: int) -> Callable[[], bool]:
+    return partial(protocol.is_on, conn, member_id, now)
 
 
 def _feedback_text(
@@ -1290,10 +1636,17 @@ def _asks(conn: sqlite3.Connection, member_id: int, now: int, turn: _Turn, reply
 
 
 @contextmanager
-def _one_message(conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None) -> Iterator[_Turn]:
+def _one_message(
+    conn: sqlite3.Connection, member_id: int, text: str, now: int, knew: Knew | None, *, talks: bool
+) -> Iterator[_Turn]:
     """All that is changed in here belongs together for `zurück`, and the reply is the last text of moss afterwards."""
     is_kept = chat_plans.is_to_keep(text, chat_plans.called(conn, member_id))
-    turn, was = _Turn(knew, is_kept=is_kept), protocol.before(conn, member_id, now)
+    turn, was = (
+        _Turn(
+            knew, is_kept=is_kept, is_secret=is_kept, talks=talks, is_head=settling.is_nearly_the_head(one_form(text))
+        ),
+        protocol.before(conn, member_id, now),
+    )
     before = feedback.take_last(member_id)
     with memory.one_operation(conn, member_id):
         yield turn
@@ -1325,16 +1678,18 @@ def respond(
 ) -> list[Outbound]:
     """`knew`: what the writer of this message could know. None: everything, as in the terminal."""
     now_ts = int(now.timestamp())
-    local.here().begin()
+    local.here().begin(partial(family.names, conn))
     left = _left_text(conn, member_id, msg.text, now, knew)
     about_moss = _feedback_text(conn, member_id, msg.text, now, knew)
     if isinstance(about_moss, feedback.Normal):
         msg = replace(msg, text=about_moss.text, quoted=None)
     elif about_moss is not None:
+        confirm.let_held_go(member_id)
         return [Outbound(msg.sender, below(left, about_moss))]
     was_offered = receipt.has_offered_to_keep(member_id)
     for_both = {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}
-    with _one_message(conn, member_id, msg.text, now_ts, knew) as turn:
+    has_claude = engine is not None
+    with _one_message(conn, member_id, msg.text, now_ts, knew, talks=engine is not None and engine.talks) as turn:
         if (which := _asks_for_help(msg.text)) is not None:
             msg, turn.help = replace(msg, text="Hilfe"), which
         whose = _safely(conn, member_id, partial(_who_answer, conn, member_id, msg, now_ts, knew), None)
@@ -1348,22 +1703,56 @@ def respond(
         if has_asked and not (is_unsure and settling.before(conn, member_id, now_ts, knew).topic is not None):
             is_later = snooze(one_form(msg.text), now) is not None
             if (about := protocol.answer(conn, member_id, msg.text, now_ts, knew, is_later=is_later)) is not None:
+                confirm.let_held_go(member_id)
                 return [Outbound(msg.sender, below(left, _after_report(conn, member_id, about, now_ts, turn)))]
+
+        def heard() -> switch.Heard:
+            is_private = turn.is_kept or _asks_about_private(conn, member_id, now_ts, knew)
+            was = settling.before(conn, member_id, now_ts, knew)
+            is_time = _with_time(conn, member_id, one_form(msg.text), now, knew) != one_form(msg.text)
+            is_taken = which is not None or bool(turn.takes or turn.asks_which)
+            return switch.Heard(conn, member_id, msg.text, now_ts, was, knew, engine, is_private, is_time, is_taken)
+
+        def is_free() -> bool:
+            return turn.talks and not switch.is_for_code(heard())
+
         if (
             knew is not None
-            and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted)) is not None
+            and (crossed := _crossed_text(conn, member_id, msg.text, now, knew, msg.quoted, is_free)) is not None
         ):
             turn.reply = below(left, _with_the_mark(conn, member_id, now_ts, turn, crossed))
             return [Outbound(msg.sender, turn.reply)]
+        ended: tuple[str, ...] = ()
+        released = _about_the_release(conn, member_id, heard, engine, turn)
+        if isinstance(released, str):
+            turn.by, turn.reply = "code", below(left, released)
+            return [Outbound(msg.sender, turn.reply)]
+        if released is not None and turn.held is not None:
+            msg = replace(msg, text=turn.held, quoted=None)
+        elif turn.talks and _ends_the_releases(one_form(msg.text)):
+            for gone in (ended := talk.end_releases(member_id, now_ts)):
+                protocol.leave_out(member_id, now_ts, gone, by_model=True)
+        asked = confirm.asks_about_a_talk(conn, member_id)
+        # "lösch das" is no no to "Soll ich den Gedanken „…“ löschen?"
+        if asked is not None and released is None and chat_talk.is_no_more(msg.text):
+            msg = replace(msg, text="ok" if asked.is_final and chat_talk.is_forget_that(msg.text) else "nein")
         chat_plans.heard(member_id, msg.text, None if knew is None else knew.text)
         turn.by = "code"  # unless `_understood_text` finds out something else
         turn.first = first = state.first_contact(conn, member_id, now_ts)
         settling.begin(conn, member_id, now_ts)
         turn.was = settling.before(conn, member_id, now_ts, knew)
         end = state.paused_until(conn, member_id, now_ts)
-        whole, family = None, list[confirm.Answer]()
-        visit = visits.answer(conn, member_id, msg.text, now_ts, knew)
-        done = visit
+        whole, asked_of = None, list[confirm.Answer]()
+        found = released or _talk_with_claude(conn, member_id, heard, engine, turn)
+        is_talk, is_anew = isinstance(found, talk.Talk), False
+        turn.may_release = isinstance(found, talk.NoTalk) and found.may_release
+        if isinstance(found, talk.NoTalk) and found.was_asked:
+            engine, turn.lost, turn.says = None, found.reason, found.says
+        elif isinstance(found, talk.NoTalk) and found.reason == "private":
+            engine = None  # not in another form either
+        choice = confirm.asked_choice(conn, member_id)
+        visit = None if is_talk else visits.answer(conn, member_id, msg.text, now_ts, knew)
+        done = "" if is_talk else visit
         settled = sundays.answer(conn, member_id, msg.text, now_ts, turn.was) if done is None else None
         if settled is not None:
             done = settled.text
@@ -1391,16 +1780,26 @@ def respond(
             done = None if whole is None else whole.reply
         if done is None:
             typed = msg.text if whole is None else whole.instead
-            family = [confirm.answer(conn, member_id, f"ja {n}", now_ts) for n in (whole.family if whole else ())]
+            asked_of = [confirm.answer(conn, member_id, f"ja {n}", now_ts) for n in (whole.family if whole else ())]
             read = partial(chat_plans.before_yes, conn, member_id, typed, now_ts)
-            answered = confirm.answer(conn, member_id, _safely(conn, member_id, read, None) or typed, now_ts)
+            typed = _safely(conn, member_id, read, None) or typed
+            answered = confirm.answer(conn, member_id, typed, now_ts, agreed.carry)
+        elif isinstance(found, talk.Talk):  # whatever waited was not answered
+            is_anew = _is_offered_anew(conn, member_id, found, now_ts)
+            answered = confirm.answer(conn, member_id, msg.text, now_ts)
         else:
             answered = confirm.Answer("none", None)
         beside = (
-            "" if whole is None or done is not None else "\n".join([*map(entry_text, family), whole.beside]).strip()
+            "" if whole is None or done is not None else "\n".join([*map(entry_text, asked_of), whole.beside]).strip()
         )
+        is_settled = answered.outcome == "kept" or (answered.agreed is not None and answered.agreed.done)
+        if answered.proposed is not None and is_settled:
+            talk.settle(member_id, now_ts, answered.proposed.lines.__contains__)
+        turn.has_forgotten = _has_forgotten(conn, member_id, answered, choice)
         core, more, claimed = done or "", None, False
-        if done is not None:
+        if isinstance(found, talk.Talk):
+            core, claimed = _talked(conn, member_id, msg.text, found, now_ts, turn), True
+        elif done is not None:
             pass  # nothing else reads it
         elif answered.outcome in ("none", "dropped"):
             core, more, claimed = _new_text(conn, member_id, msg.text, answered, now, engine, send_now, turn)
@@ -1421,10 +1820,18 @@ def respond(
             if (how := _way_out(answered)) is not None:
                 own = answered.saved_id if answered.for_member is None else None
                 turn.said = receipt.LastText("info", now_ts, own, thing=how)
+            elif answered.agreed is not None and answered.agreed.entered and not answered.agreed.can_go_back:
+                turn.said = receipt.LastText("info", now_ts, about="enter")
             elif answered.done is not None and answered.done.kind == "enter":
                 turn.is_entering = True
                 if answered.done.days:
                     turn.said = receipt.LastText("info", now_ts, about="enter")
+            if answered.agreed is not None and answered.agreed.done:
+                turn.short = DONE_SO_TEXT
+            if more is None and turn.short:
+                left_over = partial(_ask_for_the_rest, conn, member_id, now_ts)
+                more = _safely(conn, member_id, left_over, None)
+                turn.is_unread = turn.asks = more is not None
         waited = partial(chat_talk.go_on_waiting, conn, member_id, now_ts, engine, send_now)
         more = below(more, _safely(conn, member_id, waited, None)) or None
         core = _with_the_mark(conn, member_id, now_ts, turn, core)
@@ -1433,7 +1840,7 @@ def respond(
         if visit is None and not is_help_text:
             chat_plans.end_visits_after(member_id, f"{core}\n{more or ''}")
         # with every access: thinking may send without the release for understanding
-        notice = CLAUDE_NOTICE if engine is not None else ""
+        notice = CLAUDE_NOTICE if has_claude else ""
         reply = below(core, notice) if is_help_text else core
         if more is not None:
             reply = below(reply, more)
@@ -1447,15 +1854,16 @@ def respond(
             if turn.is_protocol and not turn.was.thoughts:  # the protocol brings only those back
                 is_passed_over = False
             is_passed_over |= answered.lost == "enter" and turn.is_entering  # "nein, um 11": asked again
+            is_passed_over |= answered.lost == "talk" and is_talk  # Claude has read it beside this message
             if not is_passed_over and (answered.lost != "activate" or not (claimed or word)):
                 # the command may have changed something: "Nichts geändert." above its reply would be wrong
-                said = UNDONE_TEXTS[answered.lost]
+                said = NOT_AGREED_TEXT if answered.lost == "talk" else UNDONE_TEXTS[answered.lost]
                 if claimed and said == UNDONE_TEXTS["done"]:
                     said = LAPSED_TEXT
                 reply = below(said, reply)
             elif for_both and (now_asked := {*confirm.thoughts_asked_about(conn, member_id, for_both=True)}):
                 reply = below(chat_over.NOT_KEPT_TEXT, reply) if for_both != now_asked else reply
-        elif answered.outcome == "dropped":
+        elif answered.outcome == "dropped" and not is_anew:
             reply = below(DROPPED_PREFIX.strip(), reply)
         elif turn.has_lost_entry and not turn.is_entering:
             reply = below(UNDONE_TEXTS["enter"], reply)
@@ -1473,6 +1881,10 @@ def respond(
         if turn.is_protocol and turn.said is not None:  # not what stands in an entry that it shows
             is_report = turn.said.about == "report"
             asks = is_report or turn.said.kind == "question"
+        # not below something that is done already
+        may_release = turn.may_release and keep.changed_at(conn, member_id, now_ts) != now_ts
+        by_yes = may_release and not asks
+        asks |= by_yes
         # beside the question about a report another one stays open, unless a yes could mean both
         if asks and not (is_report and turn.was.topic not in settling.ASK_YES_OR_NO):
             _safely(conn, member_id, partial(settling.passed, conn, member_id, now_ts), None)
@@ -1482,9 +1894,17 @@ def respond(
         elif turn.is_kind and not asks and now_ts not in chat_facts.asked_at(conn, member_id, now_ts):
             again = _safely(conn, member_id, partial(settling.still_open, conn, member_id, now_ts, turn.was), None)
             reply = below(reply, again)
+        if may_release:
+            by_yes = by_yes and not switch.is_asked(heard())
+            reply = _with_the_release(member_id, msg.text, now_ts, reply, turn.thought, by_yes=by_yes)
+        elif talk.has_released(member_id, now_ts):
+            reply = _asks_no_further(reply)
+        if ended:
+            reply = below(RELEASE_OVER_TEXT, reply)
         if has_asked and not turn.is_protocol:
             reply = below(protocol.PASSED_TEXT, reply)
-        reply = below(left, _with_the_help(member_id, reply, is_lost=turn.is_unread or UNKNOWN_TEXT in reply))
+        is_lost = not may_release and (turn.is_unread or UNKNOWN_TEXT in reply)
+        reply = below(left, _with_the_help(member_id, reply, is_lost=is_lost))
         turn.reply = reply
         chat_talk.note_said(member_id, reply, now_ts)
         return [Outbound(msg.sender, text) for text in (hello, reply) if text]

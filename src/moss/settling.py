@@ -550,18 +550,15 @@ def take(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Be
         if command is not None or was.topic is None:
             return command
         words = chat_plans._words(typed)
-        has_no_opinion = {*words} <= _NO_OPINION and bool({*words} & {"egal", "ahnung", "weiss"})
-        if chat_facts.command(typed) == "skip" or has_no_opinion:
+        if _skips(typed):
             _settle(conn, member_id, was.topic, now, "skipped")
             return Reply(SKIPPED_TEXT)
-        if chat_facts.command(typed) == "end" or ({*words} <= _LATER | _AROUND_LATER and {*words} & _LATER):
+        if _puts_off(typed):
             return Reply(_postpone(conn, member_id, was.topic, now))
         if was.topic in _AREAS and (who := _who(conn, member_id, typed)) is not None:
             return _take_who(conn, member_id, was.topic, who, now)
-        if was.topic == "time" and (at := _clock(typed)) is not None:
+        if was.topic == "time" and (at := _clock(typed) or _as_it_is(typed)) is not None:
             return _take_time(conn, member_id, at, now)
-        if was.topic == "time" and {*words} & _AS_IT_IS and {*words} <= _AS_IT_IS | _AROUND_CLOCK:
-            return _take_time(conn, member_id, "as it is", now)
         if was.topic == "counts" and (said := confirm.read_answer(typed)) is not None:
             # moss must not count without a clear yes
             is_clear = said.is_plain or not said.yes
@@ -576,6 +573,39 @@ def take(conn: sqlite3.Connection, member_id: int, typed: str, now: int, was: Be
         if said is not None and not receipt.waiting(conn, member_id, now):  # else it is for the reminder, as always
             return Reply(_again(conn, member_id, was.topic, now))
     return None
+
+
+def _skips(typed: str) -> bool:
+    words = {*chat_plans._words(typed)}
+    return chat_facts.command(typed) == "skip" or (words <= _NO_OPINION and bool(words & {"egal", "ahnung", "weiss"}))
+
+
+def _puts_off(typed: str) -> bool:
+    words = {*chat_plans._words(typed)}
+    return chat_facts.command(typed) == "end" or (words <= _LATER | _AROUND_LATER and bool(words & _LATER))
+
+
+def _as_it_is(typed: str) -> Literal["as it is"] | None:
+    words = {*chat_plans._words(typed)}
+    return "as it is" if words & _AS_IT_IS and words <= _AS_IT_IS | _AROUND_CLOCK else None
+
+
+def is_answer(conn: sqlite3.Connection, member_id: int, typed: str, was: Before) -> bool:
+    """Would `take` read this as the answer to the open question? Without a yes and a no. Changes nothing."""
+    if was.topic is None:
+        return False
+    if _skips(typed) or _puts_off(typed):
+        return True
+    if was.topic in _AREAS:
+        return _who(conn, member_id, typed) is not None
+    return was.topic == "time" and (_clock(typed) or _as_it_is(typed)) is not None
+
+
+def is_setting(conn: sqlite3.Connection, member_id: int, typed: str) -> bool:
+    """A command that `take` follows at any time. Changes nothing."""
+    briefing = _BRIEFING.fullmatch(typed.strip())
+    is_time = briefing is not None and _clock(briefing["when"]) is not None
+    return is_time or _counting(typed) is not None or _area(conn, member_id, typed) is not None
 
 
 def _counting(typed: str) -> re.Match[str] | None:
@@ -594,13 +624,19 @@ def _command(conn: sqlite3.Connection, member_id: int, typed: str, now: int) -> 
     briefing = _BRIEFING.fullmatch(typed.strip())
     if briefing is not None and (at := _clock(briefing["when"])) is not None:
         return _take_time(conn, member_id, at, now)
+    found = _area(conn, member_id, typed)
+    return None if found is None else _take_who(conn, member_id, *found, now)
+
+
+def _area(conn: sqlite3.Connection, member_id: int, typed: str) -> tuple[Topic, Who] | None:
+    """`Einkauf: beide`."""
     named = _AREA_FIRST.fullmatch(typed)
     if named is not None and (who := _who(conn, member_id, named["who"])) is not None:
         asked, area = _asked(conn, member_id), chat_plans.key(named["area"])
         for topic, words in _AREAS.items():
             may_be_said = topic in asked or _is_there(conn, member_id, topic)  # the overview names those not asked too
             if may_be_said and area in chat_plans._words(words) and area not in _AROUND_WHO | {"eure"}:
-                return _take_who(conn, member_id, topic, who, now)
+                return topic, who
     return None
 
 
@@ -731,6 +767,13 @@ def _begins_like_an_answer(topic: Topic | None, text: str) -> bool:
 def _looks_like(text: str, commands: Iterable[str]) -> bool:
     plain = " ".join(chat_plans._words(text))
     return any(difflib.SequenceMatcher(None, plain, one).ratio() >= _ALIKE for one in commands)
+
+
+def is_nearly_the_head(text: str) -> bool:
+    """Does the message begin with a mistyped `Kopf leeren`? "Kopf leer gefegt" is written correctly."""
+    found = _TWO_WORDS.fullmatch(text)
+    is_empty = re.match(r"\s*kopf\s+leer\s+\w", text, re.IGNORECASE) is not None
+    return found is not None and not is_empty and _looks_like(found[1], ("kopf leeren",))
 
 
 def to_the_head(conn: sqlite3.Connection, member_id: int, text: str, now: int, was: Before) -> str | None:

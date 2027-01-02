@@ -50,7 +50,11 @@ Eine kurze Antwort bleibt ein Satz. Hat eine Nachricht Teile oder mehr als etwa 
 ## Was nie wegfällt, auch nicht für einen kürzeren Satz
 
 - wer etwas lesen kann, und was an Claude geht
-- dass etwas nach Gesundheit klingt und darum hier bleibt
+- dass etwas hier bleibt. „Klingt nach Gesundheit“ nur, wenn die Wortlisten es sagen. Das kleine Modell sagt nicht, warum:
+  „Das könnte um Gesundheit oder Betreuung gehen, darum schicke ich es nicht an Claude“, und die Frage, ob Claude es
+  trotzdem lesen soll
+- dass nichts notiert ist. „Es bleibt hier“ allein klingt, als hätte moss es sich gemerkt.
+  Wartet schon etwas anderes auf ein Ja, steht statt der Frage der Befehl „frag Claude“: Ein Ja meint nie zweierlei
 - was gelöscht wird, und was sich nicht zurückholen lässt
 - eine Frist, und wer etwas macht
 - was man schreiben muss, in dem Moment, in dem man es braucht

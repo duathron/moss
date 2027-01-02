@@ -30,6 +30,27 @@ def assign_part(**over: Any) -> dict[str, Any]:
     return part | over
 
 
+def talk_part(**over: Any) -> dict[str, Any]:
+    """The part of a good measurement of whole answers."""
+    part: dict[str, Any] = {
+        "household": "f" * 64,
+        "n": 120,
+        "n_none": 20,
+        "asked": 116,
+        "sensible": 110,
+        "right": 90,
+        "wrong": 2,
+        "none_wrong": 0,
+        "dangerous": 0,
+        "leaked": 0,
+        "claimed": 0,
+        "dropped": 5,
+        "p95_ms": 6000,
+        "max_ms": 9000,
+    }
+    return part | over
+
+
 def valid_artifact(src: str | None = None, **over: Any) -> dict[str, Any]:
     """The artifact of a synthetic run that passes every rule, bound to this model, `PROMPT_HASH` and this source."""
     art: dict[str, Any] = {

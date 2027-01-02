@@ -16,14 +16,14 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from typing import Final, NamedTuple
+from typing import Final
 
 from moss import agenda, briefing, chat_forms, chat_known, chat_plans, keep, memory
 from moss.brain import Engine
 from moss.briefing import Line, Part
 from moss.chat_plans import NOTHING_CHANGED, day_words
 from moss.cli_text import NOT_BACK_TEXT, quote
-from moss.memory import Entry, Plan, Step
+from moss.memory import Plan, Step
 from moss.scheduler import TZ
 from moss.structure import numbered
 
@@ -38,33 +38,11 @@ HOW_TEXT += "nimm {n} mit. Mit einem anderen Tag: nimm {n} mit auf …"
 NOT_MOVED_TEXT: Final = "Unter {n} finde ich keinen verlegten Termin."
 
 
-class _Taken(NamedTuple):
-    """A plan that goes along, with its open steps."""
-
-    entry: Entry
-    plan: Plan
-    steps: tuple[Step, ...]
-
-
 def _short(text: str, most: int) -> str:
     return quote(text if len(text) <= most else f"{text[: most - 1].rstrip()}…")
 
 
-def _group(conn: sqlite3.Connection, member_id: int, number: int) -> list[_Taken]:
-    """The plan, and what extends it as far as this parent sees it and it is about the same day."""
-    found = list[_Taken]()
-    for entry in (memory.entry(conn, member_id, number), *memory.entries(conn, member_id, "plan", "active")):
-        if entry is None or not isinstance(entry.content, Plan):
-            continue
-        plan = entry.content
-        if not found or (
-            memory.marker(conn, f"extends-{entry.id}") == str(number) and plan.target_on == found[0].plan.target_on
-        ):
-            found.append(_Taken(entry, plan, tuple(step for step in plan.steps if step.status == "open")))
-    return found
-
-
-def _deadlines(group: Sequence[_Taken]) -> list[Step]:
+def _deadlines(group: Sequence[keep.Extended]) -> list[Step]:
     return sorted((step for one in group for step in one.steps if step.due_fixed), key=lambda step: step.due_on)
 
 
@@ -73,7 +51,7 @@ def _deadlines(group: Sequence[_Taken]) -> list[Step]:
 
 def _lines(conn: sqlite3.Connection, member_id: int, number: int, text: str, today: date) -> list[str]:
     """Each of them is short enough for a weekly briefing, with its command. `text`: from `chat_plans.moved_texts`."""
-    group = _group(conn, member_id, number)
+    group = keep.extended(conn, member_id, number)
     room = MOST_CHARS - len(f"„“ ({number}): {text}")
     lines = [f"{numbered(_short(group[0].plan.title, min(_TITLE, room)), number)}: {text}"]
     if text.endswith(" mit") and (fixed := _deadlines(group)):  # the new day is known
@@ -153,19 +131,12 @@ def _news(conn: sqlite3.Connection, member_id: int, today: date, until: date | N
 
 
 def _take(conn: sqlite3.Connection, member_id: int, number: int, day: date, now: int) -> str:
-    """Deadlines, and every day a parent has named, stay. What would be over gets today."""
-    today, group = datetime.fromtimestamp(now, TZ).date(), _group(conn, member_id, number)
-    plan, taken = group[0].plan, list[Step]()
+    today, group = datetime.fromtimestamp(now, TZ).date(), keep.extended(conn, member_id, number)
+    plan = group[0].plan
     by = day - plan.target_on
-    for one in group:
-        if not memory.move_plan(conn, member_id, one.entry.id, by.days, now):
-            raise RuntimeError("a plan that was there cannot move")
-        for step in one.steps:
-            if by and not step.due_fixed and step.id is not None:
-                due = max(step.due_on + by, today)
-                memory.change_step(conn, member_id, step.id, "move", now, due_on=due, put_off=True)
-                taken.append(replace(step, due_on=due))
-        keep.drop_moved(conn, one.entry.id)
+    taken = keep.take_plan(conn, member_id, number, by.days, now)
+    if taken is None:
+        raise RuntimeError("a plan that was there cannot move")
     when = f"am {day_words(day, today)}"
     if not by:
         return f"{quote(plan.title)} bleibt {when.removesuffix('.')}."

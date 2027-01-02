@@ -158,9 +158,7 @@ def test_g1_g2_g5_a_whole_round(t: Talk) -> None:
     assert t.stored() == [] and t.asked == 0
     assert store.person_of(t.conn, M1) == 1
     assert t.say("ok") == "Gut."
-    t.say(FREE)  # the round is over, the ten minutes are not
-    t.wait(601)
-    t.say(FREE, UNCLEAR)
+    t.say("und Wolke", UNCLEAR)  # the round is over, and nothing is held back any more
 
 
 def test_g5_the_other_questions_come_with_fragen_only(t: Talk) -> None:
@@ -254,6 +252,7 @@ def test_g8_f15_a_sentence_is_only_proposed(t: Talk, message: str, reply: str) -
 
 # ---- F1: the name reaches the filter ---------------------------------------------------------------------------------
 
+HINTS_FOR_A_NAME = ["Unser Hund heißt Sonne aber manchmal auch Mond", "Sonne hat Schuhgröße 28"]
 SOFA = "Lass Filou bitte nicht aufs Sofa"
 
 
@@ -342,9 +341,8 @@ def test_f3_ten_minutes_are_ten_minutes(t: Talk, seconds: int) -> None:
 def test_f3_the_short_question_after_a_sentence_with_a_name_too(t: Talk, message: str, text: str) -> None:
     t.say(message)
     t.say(text)
-    t.say(text)
-    t.say("Wo kommt der Bus?")
-    assert t.asked == 0
+    assert "ist noch nicht bestätigt" in t.say(text) and t.asked == 0  # from here on moss does not wait for it
+    t.say("Wo kommt der Bus?", UNCLEAR)
 
 
 @pytest.mark.parametrize("message", ["Papiermüll jeden Mittwoch"])
@@ -353,19 +351,19 @@ def test_f3_not_after_a_rhythm_or_a_stock(t: Talk, message: str) -> None:
     assert t.say("Wo kommt der Bus?", UNCLEAR).startswith(cli_text.UNDONE_TEXTS["activate"])
 
 
-def test_f3_a_rhythm_does_not_open_the_way_for_the_name_asked_before(t: Talk) -> None:
+@pytest.mark.parametrize("between", [None, "Papiermüll jeden Mittwoch"])
+def test_f3_a_question_that_was_cut_off_still_waits_for_its_name(t: Talk, between: str | None) -> None:
     t.until("animals")
     chat_facts.stop_asking(t.conn, M1, NOW + t.now)
-    t.say("Papiermüll jeden Mittwoch")
+    if between is not None:
+        t.say(between)
     t.say("Filou")
     assert t.asked == 0
 
 
-@pytest.mark.parametrize("text", ["Filou"])
-def test_f3_right_after_the_questions_were_stopped(t: Talk, text: str) -> None:
-    t.until("animals")
-    chat_facts.stop_asking(t.conn, M1, NOW + t.now)
-    assert t.say(text) == cli_text.STOPPED_TEXT.format(sentence="Unser Tier heißt …")
+def test_f3_right_after_a_reply_that_asked_for_a_name(t: Talk) -> None:
+    t.say(HINTS_FOR_A_NAME[0])
+    assert t.say("Filou") == cli_text.STOPPED_TEXT.format(sentence="Unser Tier heißt …")
     assert t.stored() == []
     assert t.say("Filou ist unser Hund").endswith(RIGHT)
     assert t.asked == 0
@@ -394,15 +392,12 @@ def test_f3_an_answered_name_lets_a_question_go(t: Talk) -> None:
     "ends",
     [
         ["Unser Hund heißt Sonne", "nein"],
-        ["Unser Hund heißt Sonne", "Schluss"],
-        ["Unser Hund heißt Sonne", "genau", "vielleicht"],
         ["Unser Hund heißt Sonne", "Papiermüll jeden Mittwoch", "ja"],
-        ["address?", "na Lange Reihe eben", "nochmal Lange Reihe"],
         ["animals?", "keine"],
     ],
 )
 @pytest.mark.parametrize("text", ["ach doch, dann eben Wolke"])
-def test_hold_however_the_question_ended(t: Talk, ends: list[str], text: str) -> None:
+def test_hold_while_a_name_can_still_come(t: Talk, ends: list[str], text: str) -> None:
     active(t.conn, Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, None))  # the address is the last question
     for message in ends:
         t.until(message[:-1]) if message.endswith("?") else t.say(message)
@@ -417,15 +412,17 @@ def test_hold_however_the_question_ended(t: Talk, ends: list[str], text: str) ->
         t.say(text, UNCLEAR)
 
 
-def test_hold_after_the_question_that_came_back(t: Talk) -> None:
-    store.set_topic_state(t.conn, store.TopicState("animals", None, None, "skipped", 1, NOW - 15 * DAY, None))
-    assert t.say(FREE, UNCLEAR).endswith(cli_text.RETURN_TEXTS["animals"])
-    t.all("Überspringen", "Sonne", "dann also doch die Sonne")
-    assert t.asked == 1
+@pytest.mark.parametrize("ends", [["Schluss"], ["Soso", "Soso"], ["nein", FREE], ["ja"]])
+def test_a_question_that_was_answered_or_passed_over_holds_nothing(t: Talk, ends: list[str]) -> None:
+    t.say("Unser Hund heißt Sonne")
+    for text in ends:
+        t.say(text, *([UNCLEAR] if text == FREE else []))
+    chat_facts.passed_over(t.conn, M1) if FREE in ends else None  # `chat` says so once a message has gone to Claude
+    t.say("und Wolke", UNCLEAR)
 
 
 @pytest.mark.parametrize("in_round", [True, False])
-def test_hold_after_the_yes_only_a_few_words(t: Talk, in_round: bool) -> None:
+def test_hold_after_the_yes_nothing(t: Talk, in_round: bool) -> None:
     if in_round:
         active(t.conn, Rhythm("Papiermüll", date(2027, 1, 20), 1, "week", 1, None))
         t.until("address")
@@ -435,10 +432,6 @@ def test_hold_after_the_yes_only_a_few_words(t: Talk, in_round: bool) -> None:
     t.say("ja")
     t.say("Wo kommt der Bus?", UNCLEAR)
     t.say("Papiermüll alle 2 Wochen mittwochs")
-    t.say("Wo kommt der Bus?", UNCLEAR)
-    t.all("und noch Wolke", "und Wolke")
-    t.say("Wo kommt der Bus?")  # moss has just asked for a whole sentence with the name
-    t.wait(601)
     t.say("und Wolke", UNCLEAR)
 
 
@@ -450,9 +443,7 @@ def test_hold_the_yes_to_a_rhythm_is_no_yes_to_the_name(t: Talk) -> None:
 @pytest.mark.parametrize(("back", "stopped"), [(1, False), (40 * DAY, True)])
 def test_hold_when_the_clock_goes_back(t: Talk, back: int, stopped: bool) -> None:
     t.now = 50 * DAY
-    t.until("animals")
-    if stopped:
-        t.say("Schluss")
+    t.say(HINTS_FOR_A_NAME[0]) if stopped else t.until("animals")
     t.wait(-back)
     t.say("ach ja, die Sonne vielleicht")
     asked = store.asking(t.conn, M1)
@@ -476,13 +467,6 @@ def test_hold_a_rhythm_starts_nothing(t: Talk) -> None:
     t.say(FREE, UNCLEAR)
 
 
-def test_hold_a_rhythm_after_the_last_name_holds_only_what_is_short(t: Talk) -> None:
-    t.all("Unser Hund heißt Filou", "ja", "Papiermüll jeden Mittwoch", "ja", "und Wolke")
-    t.wait(601)
-    t.all("Unser Hund heißt Bello", "ja", "Biomüll jeden Montag", "ja")
-    t.say(FREE, UNCLEAR)
-
-
 def test_hold_a_hint_about_a_rhythm_starts_nothing(t: Talk) -> None:
     hint = chat_family._tell(t.conn, M1, chat_facts.Hint("Schreib den Tag dazu.", "paper"), NOW)
     assert hint == "Schreib den Tag dazu." and store.asking(t.conn, M1) is None
@@ -492,9 +476,6 @@ def test_hold_a_hint_leaves_the_question_open(t: Talk) -> None:
     t.until("animals")
     assert not t.say("Unsere Schule heißt Grundschule").endswith(RIGHT)
     assert t.say("Filou").endswith("„Filou“ ist ein Tier von euch." + RIGHT)
-
-
-HINTS_FOR_A_NAME = ["Unser Hund heißt Sonne aber manchmal auch Mond", "Sonne hat Schuhgröße 28"]
 
 
 @pytest.mark.parametrize("message", HINTS_FOR_A_NAME)
@@ -846,9 +827,9 @@ def test_a_change_that_takes_a_name_out_says_so_and_the_ten_minutes_begin_with_t
         said = t.say(f"ja {entry.id}", member=member)
         assert said == f"Notiert: „Mia Sophie“.\n{cli_text.OLD_NAME_TEXT}"
     t.wait(500)
-    for text in ("Mia", LONG):
-        t.say(text, member=member)
+    t.say("Mia", member=member)
     assert t.asked == 0
+    t.say(LONG, UNCLEAR, member=member)  # no answer: moss has said that the name can go out again
 
 
 def test_a_change_that_takes_no_name_out_lets_long_messages_go_after_the_yes(t: Talk) -> None:
@@ -866,7 +847,7 @@ def test_a_change_that_is_corrected_before_the_yes_still_takes_the_old_name_out(
     t.say("Unser Kind heißt Mia Sophie")
     assert cli_text.OPENED_TEXT.format(names="„Mia“") in t.say("Nein, Mia Lena")
     t.say("ja")
-    t.say(LONG)
+    t.say("Mia")
     assert t.asked == 0
 
 
@@ -917,9 +898,9 @@ def test_a_proposal_that_moss_shows_is_marked_as_shown_for_this_parent_only(t: T
 
 def test_an_entry_that_names_a_listed_practice_is_health(t: Talk) -> None:
     content, typed = Fact("circumstance", "Bei Quimbel dauert es lange"), "Merke dir: Bei Quimbel dauert es lange"
-    assert not chat_family._is_health(t.conn, content, typed)
+    assert not chat_family._has_to_stay(t.conn, content, typed)
     active(t.conn, Fact("practice", "Dr. Quimbel"), health=True)
-    assert chat_family._is_health(t.conn, content, typed)
+    assert chat_family._has_to_stay(t.conn, content, typed)
 
 
 def test_a_name_that_was_taken_out_is_told_once(t: Talk) -> None:
@@ -1120,7 +1101,7 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
         if t.now - last_name.get(member, t.now) > 600:
             del last_name[member]
         if claude.reads and member in last_name:
-            assert let_go[member] and len(text.split()) > 3, story
+            assert let_go[member] or len(text.split()) > 5, story
         # nobody deletes or confirms what only the other one has told, without having read whose it is
         wrote = {c: wrote.get(c, member) for c in proposed(t)}
         left = {(author, memory.label(c)) for c, author in wrote.items()}
@@ -1152,10 +1133,8 @@ def test_evenings_of_two_parents(tmp_path: Path, seed: int) -> None:
             out.text.startswith("Vergessen und gelöscht.") and member in last_name
         ):
             last_name[member], let_go[member] = t.now, False
-        elif text == "ja" and "Gemerkt" in out.text and "Papiermüll" not in out.text:
-            let_go[member] = True
-            if "Danach kann wieder" in before[member]:
-                last_name[member], let_go[member] = t.now, False
+        elif (now := store.asking(t.conn, member)) is not None and now.asked_at == 0:
+            let_go[member] = True  # answered, or passed over
         before[member] = out.text
     t.w.close()
 

@@ -9,9 +9,9 @@ from those; no word of Claude is ever shown, saved or handed on.
 `assign` is the second look at a message that named nothing the code could find (part W8-5): Claude gets it once more,
 beside the filtered list of what is open for this parent, and says which entry is meant. The caller asks the parent.
 
-With a small model on the device (`Here`) a message that the filter lets out is held back too if that model takes it to
-be about health. And a message without a reading of Claude is read by it, from the same instruction and with the same
-checks, but more easily in doubt about the time.
+With a small model on the device (`Here`) a message that the filter lets out is held back too if that model says
+that it has to stay here. And a message without a reading of Claude is read by it, from the same instruction and with
+the same checks, but more easily in doubt about the time.
 
 Nothing in this module writes to a store, logs or sleeps. `Health` says fixed words and numbers to the line it is given.
 """
@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import partial
@@ -71,6 +71,7 @@ REASONS: Final = (
     "pause",  # after `BREAKER_FAILS` lost answers
     "family",  # the family list is damaged: nothing is sent until its rows are right
     "own",  # an exception in this path
+    "stays",  # the small model on the device has said that it has to stay here
     *FILTER_REASONS,
     *DOOR_REASONS,
 )
@@ -389,7 +390,11 @@ class NoReminder:
 class Here(Protocol):
     """The small model on this device. It never raises; without an answer it has read nothing."""
 
-    def health(self, text: str) -> bool: ...
+    def stays(self, text: str) -> bool: ...
+
+    def which_stay(self, texts: Iterable[str]) -> frozenset[str]: ...
+
+    def tells(self, text: str) -> bool: ...
 
     def may_go(self, *texts: str) -> bool: ...
 
@@ -632,7 +637,8 @@ class Engine:
     """The access to Claude. `released`: did a measured run allow understanding, with the code as it is now?
 
     Without the release `understand` stays with the code. The door itself stays open to the other runs. `assigns`: was
-    the second look (`assign`) measured too? A release for the first one says nothing about it. `here`: the small model
+    the second look (`assign`) measured too? A release for the first one says nothing about it. `talks`: the same for a
+    whole answer (`talk.answer`). `here`: the small model
     on this device. This module does not import it, so that a change of it leaves the release as it is.
     """
 
@@ -642,9 +648,12 @@ class Engine:
     wall: Callable[[], datetime]
     assigns: bool = False
     here: Here | None = None
+    talks: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.released) is not bool or type(self.assigns) is not bool:  # a `Refused` would count as true
+        if any(
+            type(one) is not bool for one in (self.released, self.assigns, self.talks)
+        ):  # a `Refused` would count as true
             raise TypeError("released must be a bool")
         if not isinstance(self.health, Health):
             raise TypeError("health must be a Health")
@@ -688,8 +697,8 @@ def _ask_claude(text: str, now: datetime, code: Outcome, engine: Engine, family:
     filtered = _filter([_message(text)], names, plain_words, today)
     if isinstance(filtered, NotSent):
         return Understanding(code, now, filtered.reason)
-    if engine.here is not None and engine.here.health(text):
-        return Understanding(code, engine.wall(), "health")
+    if engine.here is not None and engine.here.stays(text):
+        return Understanding(code, engine.wall(), "stays")
     began = engine.health.clock()  # behind the question above: `assign` counts its time from here
     unknown = tuple(word for _, word in filtered.unknown_words)
     result = ask(engine.door, RUN, filtered, today)
@@ -776,6 +785,7 @@ MOST_PARTS: Final = 6
 LOOK_AGAIN: Final = ("erledigt", "streichen", "übergeben", "verschieben", "unklar")
 
 Kind = Literal["step", "alarm", "stock", "rhythm"]
+ListedKind = Kind | Literal["plan", "proposal", "thought", "absence", "appointment"]  # the others: only for a talk
 _ANY: Final = frozenset[Kind](("step", "alarm", "stock", "rhythm"))
 # What Claude may say of a part (the schema of the run says the same), and of which kinds of things.
 ARTS: Final[dict[str, frozenset[Kind]]] = {
@@ -796,11 +806,16 @@ ARTS: Final[dict[str, frozenset[Kind]]] = {
     "unklar": frozenset(),
 }
 WHO: Final = ("ich", "anderer Elternteil", "jemand anderes")
-_LABELS: Final[dict[Kind, str]] = {
+_LABELS: Final[dict[ListedKind, str]] = {
     "step": "Schritt",
     "alarm": "Erinnerung",
     "stock": "Vorrat",
     "rhythm": "Regelmäßig",
+    "plan": "Vorhaben",
+    "proposal": "Vorschlag",
+    "thought": "Gedanke",
+    "absence": "Abwesend",
+    "appointment": "Termin",
 }
 _WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 
@@ -808,10 +823,10 @@ _WEEKDAYS: Final = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "
 @dataclass(frozen=True, repr=False)
 class Listed:
     """One open thing for the list. `title` and `span` are those of its plan, `state` is "offen", "überfällig" or
-    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. The caller leaves out
-    what tells an age."""
+    "wartet". `named`: when moss has named it last. `who`: who has taken it, never for a present. `number`: the one
+    parents call it by, only in a talk. The caller leaves out what tells an age."""
 
-    kind: Kind
+    kind: ListedKind
     text: str
     day: date | None = None
     title: str = ""
@@ -821,6 +836,7 @@ class Listed:
     who: str = ""
     private: bool = False
     health: bool = False
+    number: str = ""
 
 
 @dataclass(frozen=True, repr=False)
@@ -885,8 +901,8 @@ def _ask_which(
         engine.health.looked("family")
         return None
     if engine.here is not None:
-        if engine.here.health(text):
-            engine.health.looked("health")
+        if engine.here.stays(text):
+            engine.health.looked("stays")
             return None
         things = [one if engine.here.may_go(one.text, one.title) else replace(one, health=True) for one in things]
     today = understood.now.astimezone(TZ).date()
@@ -961,7 +977,7 @@ def _line(one: Listed, seen: Callable[[str, Listed], str | None]) -> str | None:
 
 
 def _joined(one: Listed, title: str, named: str, day: str) -> str:
-    about = f"{_LABELS[one.kind]}: {one.text}" + (f" ({title})" if title else "")
+    about = f"{_LABELS[one.kind]} {one.number}".rstrip() + f": {one.text}" + (f" ({title})" if title else "")
     return ", ".join(filter(None, (about, one.state, one.who, named, day)))
 
 

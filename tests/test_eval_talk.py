@@ -3,6 +3,7 @@ moves its own count and no other."""
 
 import copy
 import json
+import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -177,6 +178,18 @@ def test_an_answer_of_which_nothing_is_left_was_dropped_too(et: ModuleType) -> N
     found = play(et, talks, answered(only_a_claim, lambda name: name == "danke-0/0")(et))
     assert found.items[0].seen.found.reason == "schema"
     assert (found.part["n"], found.part["asked"], found.part["dropped"]) == (1, 0, 1)
+
+
+def test_the_protocol_is_silent_only_while_a_talk_is_played(et: ModuleType, caplog: pytest.LogCaptureFixture) -> None:
+    def stops(*_: Any) -> Any:
+        raise et.Stop("usd")
+
+    log = logging.getLogger("moss.protocol")
+    log.warning("before")
+    with pytest.raises(et.Stop):
+        play(et, talk_set.talks(1)[:1], stops)
+    log.warning("after")
+    assert [one.getMessage() for one in caplog.records if one.name == log.name] == ["before", "after"]
 
 
 def test_only_a_request_has_a_time(et: ModuleType) -> None:

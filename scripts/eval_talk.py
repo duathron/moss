@@ -103,7 +103,6 @@ def _load(name: str) -> ModuleType:
     return module
 
 
-logging.getLogger("moss.protocol").disabled = True  # a store in memory has no file for it beside itself
 core = _load("eval_core")
 eg = _load("eval_git")
 prices = _load("assign_case")
@@ -725,8 +724,11 @@ class Player:
 
     @contextmanager
     def in_place(self) -> Iterator[None]:
-        """The three places where moss asks Claude, and the one entry of a talk."""
+        """The three places where moss asks Claude, and the one entry of a talk. The protocol says nothing meanwhile: a
+        store in memory has no file for it beside itself."""
         was = talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read
+        protocol_log = logging.getLogger("moss.protocol")
+        was_silent = protocol_log.disabled
 
         def answer(*args: Any, is_released: bool = False) -> talk.Talk | talk.NoTalk:
             found = self._found = was[3](*args, is_released=is_released)
@@ -748,8 +750,10 @@ class Player:
         try:
             talk.ask = brain.ask = thinking._ask_claude = self._ask
             talk.answer, talk.read = answer, read
+            protocol_log.disabled = True
             yield
         finally:
+            protocol_log.disabled = was_silent
             talk.ask, brain.ask, thinking._ask_claude, talk.answer, talk.read = was
             local.use(local.Model())
 

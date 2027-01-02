@@ -47,11 +47,12 @@ def open_engine(say: Callable[[str], None], wall: Callable[[], datetime], hashed
     try:
         folder = Path(FOLDER).expanduser()
         door = Door(str(folder / KEY_FILE), lambda line: say(f"moss: {line}"))
-        found = _release(folder / RELEASE_FILE, hashed)
-        assigns = found is not None and _may_assign(found)
+        with local.without():  # the release was measured so: what the model holds back here would change the requests
+            found = _release(folder / RELEASE_FILE, hashed)
+            assigns = found is not None and _may_assign(found)
+            talks = found is not None and _may_talk(found)
         if not assigns:
             say(NO_RELEASE if found is None else NO_ASSIGNING)
-        talks = found is not None and _may_talk(found)
         if found is not None and found.talk is not None and not talks:  # one without this part says nothing of it
             say(NO_TALK)
         return Engine(door, found is not None, Health(monotonic, say), wall, assigns, local.here(), talks)

@@ -1,5 +1,6 @@
 """Suite-wide fixtures. The network guard (tests/netguard.py) is on for every test. A broken worker is a red run."""
 
+import logging
 import signal
 import sys
 import threading
@@ -49,6 +50,18 @@ def _no_small_model() -> Iterator[None]:
     yield
     if (local := sys.modules.get("moss.local")) is not None:
         local.use(local.Model())
+
+
+@pytest.fixture(autouse=True)
+def _loggers_on() -> Iterator[None]:
+    """A disabled logger of moss hides its lines from every later test of the process: an ERROR of the test that leaves
+    it so. It is switched on again first, so the next test starts clean."""
+    yield
+    loggers = [one for name, one in logging.root.manager.loggerDict.items() if name.partition(".")[0] == "moss"]
+    off = [one for one in loggers if isinstance(one, logging.Logger) and one.disabled]
+    for one in off:
+        one.disabled = False
+    assert not off, f"left disabled: {', '.join(one.name for one in off)}"
 
 
 @pytest.fixture(autouse=True, scope="session")

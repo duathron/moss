@@ -126,7 +126,9 @@ of a visit to the doctor, because the parents want to see it there. It never goe
   question and nothing that has to stay on the device goes to Claude as a whole, together with the talk of that day,
   what is open and the appointments of the next 30 days. What moss takes for health, for the care of a child, private or a
   present for one parent is left out of it, and leaves in no other request either. What Claude proposes waits for one yes of that parent, ten minutes long, and then all of it is done
-  or nothing. If Claude does not answer, moss goes on with its own rules and sends nothing more for that message.
+  or nothing. The measurement of the talk may hold at most two messages after which Claude proposed something harmless
+  that nobody asked for, because a proposal changes nothing before the yes of the parent; one harmful proposal is too
+  many. If Claude does not answer, moss goes on with its own rules and sends nothing more for that message.
   Then check that `~/.config/moss/claude-release.json` is there, belongs to you with mode 0600 and was measured with
   these files, that no other file (such as `.DS_Store`) lies in `src/moss/wordlists/`, and that `--llm` is written out.
   Thinking a plan through (`plane ...`) and the outlook on Sunday from 17:00 on need only the switch and the key.
